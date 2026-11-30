@@ -75,7 +75,7 @@ try:
 except Exception:
     百度网盘 = None
 
-from Crypto.Cipher import AES, DES
+from Crypto.Cipher import AES, DES, DES3
 from Crypto.Hash import MD2, MD4
 from Crypto.Util import Counter
 
@@ -6109,399 +6109,176 @@ async def 生成QQ阅读下载文件流(
 
 
 class QQ阅读扫码登录客户端:
-    """复用 QQ阅读当前 QQConnect 登录链；每个实例持有独立 Cookie 会话。"""
+    """QQ阅读 App 扫码协议；签名由 Python 生成，临时会话仅属于本实例。"""
 
-    _允许主机 = frozenset({
-        "login.book.qq.com", "book.qq.com", "passport.yuewen.com",
-        "ptlogin.yuewen.com", "ptlogin.qidian.com", "passport.qidian.com",
-        "graph.qq.com", "xui.ptlogin2.qq.com", "ssl.ptlogin2.qq.com",
-        "ssl.ptlogin2.graph.qq.com",
-        "ptlogin2.qq.com", "ui.ptlogin2.qq.com",
-    })
+    # 官网手机号登录和既有网页登录续期仍复用此浏览器 UA。
     _UA = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
     )
+    _接口地址 = "https://ptlogin.yuewen.com"
+    _签名密钥 = b"sewxf03hhz3ew9qcCXMHiDMk"
+    _签名IV = b"sh331nt1"
 
     def __init__(self) -> None:
         self._session: aiohttp.ClientSession | None = None
+        self._session_key = ""
         self._closed = False
+        self._polling = False
         self._expires_at = 0.0
-        self._oauth: dict[str, str] = {}
-        self._renewal_config: dict[str, Any] = {}
-        self._graph_url = ""
-        self._oauth_openapi = "#"
-        self._xlogin_url = ""
-        self._pt: dict[str, str] = {}
         self.status = "created"
         self.诊断阶段 = "created"
         self.HTTP状态: int | None = None
         self.轮询状态: str | None = None
         self.业务码: str | None = None
-        self.跳转主机 = "unknown"
-        self.跳转协议 = "unknown"
 
     def _设置诊断阶段(self, 阶段: str) -> None:
         self.诊断阶段 = 阶段
         self.HTTP状态 = None
         self.业务码 = None
 
-    def _记录业务码(self, value: Any) -> None:
-        if type(value) is int and -10**12 < value < 10**12:
-            value = str(value)
-        self.业务码 = value if type(value) is str and re.fullmatch(r"-?[0-9]{1,12}", value) else None
-
     @staticmethod
-    def _提取授权选项(text: str) -> str:
-        from html.parser import HTMLParser
-
-        class 授权选项解析器(HTMLParser):
-            def __init__(self) -> None:
-                super().__init__(convert_charrefs=True)
-                self.values: list[str] = []
-
-            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-                fields = dict(attrs)
-                if tag != "input" or fields.get("name") != "api_choose":
-                    return
-                if "checked" not in fields and "disabled" not in fields:
-                    return
-                value = fields.get("value")
-                if value is None or not re.fullmatch(r"[0-9]{1,12}", value):
-                    raise RuntimeError("qqreader_qr_provider_fields_missing")
-                self.values.append(value)
-
-        parser = 授权选项解析器()
-        parser.feed(text)
-        parser.close()
-        return "_".join(parser.values) or "#"
+    def _数字码(value: Any) -> str | None:
+        if type(value) is int and -10**12 < value < 10**12:
+            return str(value)
+        if type(value) is str and re.fullmatch(r"-?[0-9]{1,12}", value):
+            return value
+        return None
 
     @classmethod
-    def _校验地址(cls, value: str) -> str:
-        try:
-            parsed = urlsplit(value)
-            if (
-                parsed.scheme != "https" or parsed.hostname not in cls._允许主机
-                or parsed.username or parsed.password or parsed.port not in (None, 443)
-                or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
-            ):
-                raise ValueError
-        except (TypeError, ValueError):
-            raise RuntimeError("qqreader_qr_redirect_invalid") from None
-        return value
+    def _生成签名(cls) -> str:
+        # 官方未取得设备标识时的缺省值；不采集或伪造真实设备 ID。
+        plaintext = f"|qqreader-|{int(time.time())}|qqreader36-".encode("ascii")
+        padding = 8 - len(plaintext) % 8
+        encrypted = DES3.new(cls._签名密钥, DES3.MODE_CBC, cls._签名IV).encrypt(
+            plaintext + bytes([padding]) * padding
+        )
+        encoded = base64.b64encode(encrypted).decode("ascii")
+        full_groups_end = len(encrypted) // 3 * 4
+        # SDK Base64 每 60 字符插入空格；返回原值，由 HTTP 表单仅编码一次。
+        return "".join(
+            encoded[offset:offset + 60] + (" " if offset + 60 <= full_groups_end else "")
+            for offset in range(0, len(encoded), 60)
+        )
 
-    async def _请求(
-        self, method: str, url: str, *, data: Any = None,
-        headers: dict[str, str] | None = None,
-    ) -> tuple[str, bytes, list[tuple[str, bytes]]]:
+    def _基础参数(self) -> dict[str, str]:
+        # QQ阅读 8.5.8.888 / YWLogin 401 的固定协议字段；ibex 关闭路径已实测。
+        return {
+            "appid": "1450000219", "areaid": "1", "source": "10000382",
+            "version": "8.5.8.888", "sdkversion": "401", "devicetype": "Python",
+            "osversion": "Android+35+8.5.8.888+427", "ibex": "",
+            "auto": "1", "autotime": "30", "ticket": "0", "format": "json",
+            "returnurl": "http://www.qidian.com", "referer": "http://android.qidian.com",
+            "signature": self._生成签名(),
+        }
+
+    async def _请求JSON(self, endpoint: str) -> dict[str, Any]:
+        if endpoint not in {"scanQRCode", "scanQRCodeLogin"}:
+            raise RuntimeError("qqreader_qr_endpoint_invalid")
         if self._closed or self._session is None:
             raise RuntimeError("qqreader_qr_closed")
-        frames: list[tuple[str, bytes]] = []
-        for _ in range(10):
-            self._校验地址(url)
-            self.HTTP状态 = None
-            async with self._session.request(
-                method, url, data=data, headers=headers, allow_redirects=False,
-            ) as response:
-                self.HTTP状态 = response.status
-                chunks: list[bytes] = []
-                size = 0
-                async for chunk in response.content.iter_chunked(64 * 1024):
-                    size += len(chunk)
-                    if size > 1024 * 1024:
-                        raise RuntimeError("qqreader_qr_response_large")
-                    chunks.append(chunk)
-                body = b"".join(chunks)
-                if response.status in {301, 302, 303, 307, 308}:
-                    location = response.headers.get("Location", "")
-                    if not location or (method != "GET" and response.status in {307, 308}):
-                        raise RuntimeError("qqreader_qr_redirect_invalid")
-                    frames.append((str(response.url), body))
-                    url = self._校验地址(urljoin(str(response.url), location))
-                    method, data, headers = "GET", None, None
-                    continue
-                if response.status != 200:
-                    raise RuntimeError("qqreader_qr_http_error")
-                frames.append((str(response.url), body))
-                return str(response.url), body, frames
-        raise RuntimeError("qqreader_qr_redirect_limit")
-
-    def _读取Cookie(self, name: str, url: str) -> str:
-        if self._session is None:
-            return ""
-        from yarl import URL
-
-        cookie = self._session.cookie_jar.filter_cookies(URL(url)).get(name)
-        return cookie.value if cookie else ""
-
-    @staticmethod
-    def _解析回调(text: str) -> list[str]:
-        import ast
-
-        match = re.fullmatch(r"\s*ptuiCB\((.{0,16384})\)\s*;?\s*", text, re.S)
-        if not match:
-            raise RuntimeError("qqreader_qr_callback_invalid")
+        params = self._基础参数()
+        if endpoint == "scanQRCodeLogin":
+            if not self._session_key:
+                raise RuntimeError("qqreader_qr_not_started")
+            params["sessionKey"] = self._session_key
+        async with self._session.post(
+            self._接口地址 + "/sdkv2/" + endpoint, data=params, allow_redirects=False,
+        ) as response:
+            self.HTTP状态 = response.status
+            if response.status != 200:
+                raise RuntimeError("qqreader_qr_http_error")
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in response.content.iter_chunked(64 * 1024):
+                size += len(chunk)
+                if size > 1024 * 1024:
+                    raise RuntimeError("qqreader_qr_response_large")
+                chunks.append(chunk)
+        if self._closed:
+            raise RuntimeError("qqreader_qr_closed")
         try:
-            values = ast.literal_eval("(" + match.group(1) + ",)")
-        except (SyntaxError, ValueError, TypeError, RecursionError):
-            raise RuntimeError("qqreader_qr_callback_invalid") from None
-        if not isinstance(values, tuple) or not 5 <= len(values) <= 10 or not all(
-            isinstance(value, str) for value in values
-        ):
-            raise RuntimeError("qqreader_qr_callback_invalid")
-        return list(values)
-
-    @staticmethod
-    def _提取页面数据(text: str) -> dict[str, Any] | None:
-        match = re.search(r"\bvar\s+data\s*=\s*(\{)", text)
-        if not match:
-            return None
-        try:
-            data, _ = json.JSONDecoder().raw_decode(text[match.start(1):])
-        except (ValueError, TypeError, RecursionError):
-            return None
-        return data if isinstance(data, dict) else None
+            result = json.loads(b"".join(chunks).decode("utf-8"))
+        except (ValueError, UnicodeError, RecursionError):
+            raise RuntimeError("qqreader_qr_json_invalid") from None
+        if not isinstance(result, dict):
+            raise RuntimeError("qqreader_qr_json_invalid")
+        self.业务码 = self._数字码(result.get("code"))
+        if self.业务码 != "0":
+            raise RuntimeError("qqreader_qr_request_rejected")
+        if not isinstance(result.get("data"), dict):
+            raise RuntimeError("qqreader_qr_data_invalid")
+        return result["data"]
 
     async def 获取登录二维码(self) -> bytes:
         if self._closed or self._session is not None:
             raise RuntimeError("qqreader_qr_session_started")
         self._session = aiohttp.ClientSession(
-            headers={"User-Agent": self._UA},
-            timeout=aiohttp.ClientTimeout(total=20, sock_connect=8, sock_read=15),
+            headers={"Referer": "http://android.qidian.com"},
+            timeout=aiohttp.ClientTimeout(total=15, sock_connect=5, sock_read=10),
             connector=aiohttp.TCPConnector(limit=2, ttl_dns_cache=300),
-            cookie_jar=aiohttp.CookieJar(),
+            cookie_jar=aiohttp.DummyCookieJar(),
         )
         try:
-            login_params = {
-                "appId": "1450000219", "areaId": "10", "tab": "qq",
-                "returnurl": "https://book.qq.com/loginSuccess", "popup": "1",
-                "ticket": "1", "target": "iframe", "version": "1.0",
-                "unionshow": "00001", "auto": "1", "autotime": "14",
-            }
-            self._设置诊断阶段("login_page")
-            _, body, _ = await self._请求(
-                "GET", "https://passport.yuewen.com/yuewen.html?" + urlencode(login_params),
-            )
-            page = body.decode("utf-8", "replace")
-            init = re.search(r"\bLoginV1\.init\(\s*(\{)", page)
-            if init:
-                try:
-                    config, _ = json.JSONDecoder().raw_decode(page[init.start(1):])
-                    if _QQ阅读网页登录参数(config):
-                        self._renewal_config = config
-                except (ValueError, TypeError, RecursionError):
-                    pass
-            button = re.search(
-                r'href-value="([^"]{1,8192})"\s+id="qqLoginButton"', page,
-            )
-            if not button:
-                raise RuntimeError("qqreader_qr_entry_missing")
-            entry = self._校验地址(html.unescape(button.group(1)))
-            if urlsplit(entry).hostname != "ptlogin.yuewen.com" or urlsplit(entry).path != "/login/qqconnectlogin":
-                raise RuntimeError("qqreader_qr_entry_invalid")
-            self._设置诊断阶段("qq_entry")
-            self._graph_url, body, _ = await self._请求("GET", entry)
-            self.诊断阶段 = "oauth_page"
-            graph = urlsplit(self._graph_url)
-            if graph.hostname != "graph.qq.com" or graph.path != "/oauth2.0/show":
-                raise RuntimeError("qqreader_qr_oauth_entry_invalid")
-            self._oauth = {key: value[-1] for key, value in parse_qs(graph.query).items() if value}
-            if self._oauth.get("client_id") != "101481755" or self._oauth.get("response_type") != "code":
-                raise RuntimeError("qqreader_qr_oauth_app_invalid")
-            redirect = self._校验地址(self._oauth.get("redirect_uri", ""))
-            if urlsplit(redirect).hostname != "ptlogin.qidian.com" or urlsplit(redirect).path != "/login/qqconnectcallback":
-                raise RuntimeError("qqreader_qr_oauth_callback_invalid")
-            graph_text = body.decode("utf-8", "replace")
-            if not re.search(r"xlogin\?appid=716027609&daid=383", graph_text):
-                raise RuntimeError("qqreader_qr_provider_changed")
-            self._oauth_openapi = self._提取授权选项(graph_text)
-            params = {
-                "appid": "716027609", "daid": "383", "style": "33",
-                "login_text": "登录", "hide_title_bar": "1", "hide_border": "1",
-                "target": "self", "s_url": "https://graph.qq.com/oauth2.0/login_jump",
-                "pt_3rd_aid": self._oauth["client_id"], "theme": "2",
-            }
-            self._设置诊断阶段("ptlogin_page")
-            self._xlogin_url, body, _ = await self._请求(
-                "GET", "https://xui.ptlogin2.qq.com/cgi-bin/xlogin?" + urlencode(params),
-            )
-            pt_page = body.decode("utf-8", "replace")
-            version = re.search(r'ptui_version:encodeURIComponent\("(\d{4,32})"\)', pt_page)
-            style = re.search(r'style:encodeURIComponent\("(\d{1,3})"\)', pt_page)
-            if not version or not style or not self._读取Cookie("pt_login_sig", self._xlogin_url):
-                raise RuntimeError("qqreader_qr_provider_fields_missing")
-            self._pt = {"version": version.group(1), "style": style.group(1)}
-            qr_params = {
-                "appid": "716027609", "e": "2", "l": "M", "s": "3",
-                "d": "72", "v": "4", "t": str(secrets.randbelow(10**15) / 10**15),
-                "daid": "383", "pt_3rd_aid": self._oauth["client_id"],
-                "u1": "https://graph.qq.com/oauth2.0/login_jump",
-            }
             self._设置诊断阶段("qr_image")
-            _, image, _ = await self._请求(
-                "GET", "https://xui.ptlogin2.qq.com/ssl/ptqrshow?" + urlencode(qr_params),
-                headers={"Referer": self._xlogin_url},
-            )
-            if not image.startswith(b"\x89PNG\r\n\x1a\n") or not self._读取Cookie(
-                "qrsig", "https://xui.ptlogin2.qq.com/ssl/ptqrlogin",
-            ):
+            result = await self._请求JSON("scanQRCode")
+            image = result.get("image")
+            session_key = result.get("sessionKey")
+            if (not isinstance(session_key, str) or not 1 <= len(session_key) <= 8192
+                    or any(ord(ch) < 33 or ord(ch) == 127 for ch in session_key)):
+                raise RuntimeError("qqreader_qr_session_missing")
+            if not isinstance(image, str):
                 raise RuntimeError("qqreader_qr_image_invalid")
-            self.status = "waiting"
+            if image.startswith("data:") and "," in image:
+                image = image.split(",", 1)[1]
+            try:
+                raw = base64.b64decode(image, validate=True)
+            except (ValueError, binascii.Error):
+                raise RuntimeError("qqreader_qr_image_invalid") from None
+            if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise RuntimeError("qqreader_qr_image_invalid")
+            self._session_key = session_key
             self._expires_at = time.monotonic() + 300
-            return image
+            self.status = "waiting"
+            return raw
         except BaseException:
             await self.关闭()
             raise
 
-    async def _交换阅读登录态(self, jump_url: str) -> dict[str, str]:
-        self.status = "authorizing"
-        self._设置诊断阶段("login_jump")
-        try:
-            jump = urlsplit(jump_url)
-            self.跳转主机 = jump.hostname if jump.hostname in self._允许主机 else "unknown"
-            self.跳转协议 = jump.scheme if jump.scheme in {"https", "http"} else "unknown"
-        except (TypeError, ValueError):
-            self.跳转主机 = self.跳转协议 = "unknown"
-        _, _, frames = await self._请求("GET", self._校验地址(jump_url))
-        skey = self._读取Cookie("p_skey", "https://graph.qq.com/")
-        if not skey:
-            raise RuntimeError("qqreader_qr_oauth_cookie_missing")
-        token = 5381
-        for char in skey:
-            token = (token * 33 + ord(char)) & 0x7FFFFFFF
-        data = {key: self._oauth.get(key, "") for key in (
-            "response_type", "client_id", "redirect_uri", "scope", "state", "switch",
-        )}
-        data.update({
-            "from_ptlogin": "1", "src": "1", "update_auth": "1", "openapi": self._oauth_openapi,
-            "g_tk": str(token), "auth_time": str(int(time.time() * 1000)),
-            "ui": secrets.token_hex(16).upper(),
-        })
-        # 授权 POST 只提交一次；错误及取消均不自动重放。
-        self._设置诊断阶段("oauth_authorize")
-        final_url, body, more = await self._请求(
-            "POST", "https://graph.qq.com/oauth2.0/authorize", data=data,
-            headers={"Referer": self._graph_url, "Origin": "https://graph.qq.com"},
-        )
-        frames.extend(more)
-        if urlsplit(final_url).hostname == "graph.qq.com":
-            text = body.decode("utf-8", "replace")
-            code = re.search(r'"ret"\s*:\s*"?(-?[0-9]{1,12})"?(?=\s*[,}])', text)
-            self._记录业务码(code.group(1) if code else None)
-            match = re.search(r'"callback"\s*:\s*("(?:[^"\\]|\\.){1,16384}")', text)
-            if not match:
-                raise RuntimeError("qqreader_qr_oauth_authorize_failed")
-            callback = json.loads(match.group(1))
-            if urlsplit(self._校验地址(callback)).hostname != "ptlogin.qidian.com":
-                raise RuntimeError("qqreader_qr_oauth_callback_invalid")
-            self._设置诊断阶段("reader_callback")
-            final_url, body, more = await self._请求("GET", callback)
-            frames.extend(more)
-        guid, key, ticket = "", "", ""
-        renewal_data: dict[str, Any] = {}
-        landing = ""
-        for frame_url, frame_body in frames:
-            parsed_url = urlsplit(frame_url)
-            if parsed_url.hostname == "book.qq.com" and parsed_url.path == "/loginSuccess":
-                query = parse_qs(parsed_url.query)
-                guid = (query.get("ywguid") or [guid])[-1]
-                ticket = (query.get("ticket") or [ticket])[-1]
-                landing = frame_url
-            if parsed_url.hostname not in {"ptlogin.qidian.com", "ptlogin.yuewen.com", "passport.yuewen.com", "passport.qidian.com"}:
-                continue
-            page_data = self._提取页面数据(frame_body.decode("utf-8", "replace"))
-            if not page_data:
-                continue
-            self.诊断阶段 = "reader_callback"
-            callback_data = page_data.get("callbackData")
-            self._记录业务码(callback_data.get("code") if isinstance(callback_data, dict) else None)
-            if not isinstance(callback_data, dict) or str(callback_data.get("code")) != "0":
-                raise RuntimeError("qqreader_qr_reader_callback_failed")
-            details = callback_data.get("data")
-            if not isinstance(details, dict):
-                raise RuntimeError("qqreader_qr_reader_callback_invalid")
-            guid = str(details.get("ywGuid") or guid)
-            key = str(details.get("ywKey") or key)
-            if parsed_url.hostname in {"ptlogin.yuewen.com", "passport.yuewen.com"}:
-                renewal_data = details
-            ticket = str(details.get("ticket") or ticket)
-            redirect = details.get("302url") or callback_data.get("302url")
-            if redirect and not key:
-                redirect = self._校验地址(str(redirect))
-                _, _, extra = await self._请求("GET", redirect)
-                for target_url, _ in extra:
-                    target = urlsplit(target_url)
-                    if target.hostname == "book.qq.com" and target.path == "/loginSuccess":
-                        query = parse_qs(target.query)
-                        guid = (query.get("ywguid") or [guid])[-1]
-                        ticket = (query.get("ticket") or [ticket])[-1]
-                        landing = target_url
-        if not key and guid and ticket:
-            self._设置诊断阶段("ticket_exchange")
-            _, body, _ = await self._请求(
-                "GET", "https://book.qq.com/api/authen/getKeyByTicket",
-                headers={"ywguid": guid, "ywTicket": ticket, "Referer": landing or "https://book.qq.com/loginSuccess"},
-            )
-            try:
-                result = json.loads(body)
-            except (ValueError, TypeError):
-                raise RuntimeError("qqreader_qr_ticket_invalid") from None
-            self._记录业务码(result.get("code") if isinstance(result, dict) else None)
-            if not isinstance(result, dict) or str(result.get("code")) != "0" or not isinstance(result.get("data"), dict):
-                raise RuntimeError("qqreader_qr_ticket_failed")
-            key = str(result["data"].get("ywkey") or "")
-        self.诊断阶段 = "credentials"
-        if not re.fullmatch(r"[1-9]\d{5,31}", guid) or not re.fullmatch(
-            r"[^\s;,\"']{6,256}", key
-        ) or any(ord(char) < 33 or ord(char) == 127 for char in key):
-            raise RuntimeError("qqreader_qr_reader_credentials_missing")
-        self.status = "confirmed"
-        self.诊断阶段 = "confirmed"
-        result = {"ywguid": guid, "ywkey": key}
-        renewal = _提取QQ阅读网页登录续期(self._session, self._renewal_config, renewal_data, guid)
-        if renewal:
-            result["renewal"] = renewal
-        return result
-
     async def 等待登录并获取登录态(self, timeout: float = 300, interval: float = 2) -> dict[str, str]:
-        if self.status != "waiting" or self._session is None or self._closed:
+        if (self._closed or self._session is None or not self._session_key
+                or self.status != "waiting" or self._polling):
             raise RuntimeError("qqreader_qr_not_started")
-        deadline = min(self._expires_at, time.monotonic() + max(1, min(float(timeout), 300)))
-        qrsig = self._读取Cookie("qrsig", "https://xui.ptlogin2.qq.com/ssl/ptqrlogin")
-        token = 0
-        for char in qrsig:
-            token = (token * 33 + ord(char)) & 0x7FFFFFFF
+        self._polling = True
         try:
+            deadline = min(self._expires_at, time.monotonic() + max(1, min(float(timeout), 300)))
             while not self._closed and time.monotonic() < deadline:
-                params = {
-                    "u1": "https://graph.qq.com/oauth2.0/login_jump", "ptqrtoken": str(token),
-                    "ptredirect": "0", "h": "1", "t": "1", "g": "1", "from_ui": "1",
-                    "ptlang": "2052", "action": "0-0-" + str(int(time.time() * 1000)),
-                    "js_ver": self._pt["version"], "js_type": "1",
-                    "login_sig": self._读取Cookie("pt_login_sig", self._xlogin_url),
-                    "pt_uistyle": self._pt["style"], "aid": "716027609", "daid": "383",
-                    "pt_3rd_aid": self._oauth["client_id"],
-                }
                 self._设置诊断阶段("poll")
-                _, body, _ = await self._请求(
-                    "GET", "https://xui.ptlogin2.qq.com/ssl/ptqrlogin?" + urlencode(params),
-                    headers={"Referer": self._xlogin_url},
+                result = await asyncio.wait_for(
+                    self._请求JSON("scanQRCodeLogin"), timeout=max(0, deadline - time.monotonic()),
                 )
-                result = self._解析回调(body.decode("utf-8", "replace"))
-                self.轮询状态 = result[0] if re.fullmatch(r"-?[0-9]{1,12}", result[0]) else None
-                if result[0] == "0":
-                    return await self._交换阅读登录态(result[2])
-                if result[0] == "65":
+                state = self._数字码(result.get("scanStatus"))
+                self.轮询状态 = state
+                if state == "5":
+                    self.诊断阶段 = "credentials"
+                    guid, key = result.get("ywGuid"), result.get("ywKey")
+                    if type(guid) is int:
+                        guid = str(guid)
+                    if (not isinstance(guid, str) or not re.fullmatch(r"[1-9]\d{5,31}", guid)
+                            or not isinstance(key, str) or not re.fullmatch(r"[^\s;,\"']{6,256}", key)
+                            or any(ord(ch) < 33 or ord(ch) == 127 for ch in key)):
+                        raise RuntimeError("qqreader_qr_reader_credentials_missing")
+                    self.status = "confirmed"
+                    self.诊断阶段 = "confirmed"
+                    return {"ywguid": guid, "ywkey": key}
+                if state == "4":
                     self.status = "expired"
                     raise TimeoutError("qqreader_qr_expired")
-                if result[0] == "67":
-                    self.status = "scanned"
-                elif result[0] == "66":
-                    self.status = "waiting"
-                else:
-                    self.status = "failed"
-                    raise RuntimeError("qqreader_qr_authorization_required")
-                await asyncio.sleep(max(2, min(float(interval), 10)))
+                # 官方对 1/2/3 和 UNKNOWN 均继续等待；取消确认仍可重新扫描。
+                self.status = "scanned" if state in {"1", "2"} else "waiting"
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    await asyncio.sleep(min(max(1, min(float(interval), 10)), remaining))
             self.status = "expired"
             raise TimeoutError("qqreader_qr_expired")
         finally:
@@ -6509,14 +6286,14 @@ class QQ阅读扫码登录客户端:
 
     async def 关闭(self) -> None:
         self._closed = True
-        if self._session is not None:
-            self._session.cookie_jar.clear()
-            await self._session.close()
-            self._session = None
-        self._oauth.clear()
-        self._oauth_openapi = "#"
-        self._pt.clear()
-
+        self._session_key = ""
+        self._expires_at = 0.0
+        session, self._session = self._session, None
+        if session is not None:
+            try:
+                session.cookie_jar.clear()
+            finally:
+                await session.close()
 
 
 class QQ阅读手机号登录客户端:

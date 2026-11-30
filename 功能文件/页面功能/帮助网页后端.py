@@ -3626,8 +3626,8 @@ def _QQ阅读扫码响应(scan_id: str, 状态: dict[str, Any]) -> dict[str, Any
     if 当前状态 == "waiting" and getattr(状态["client"], "status", "") == "scanned":
         当前状态 = "scanned"
     文案 = {
-        "waiting": "请使用手机QQ扫码并确认登录QQ阅读。",
-        "scanned": "二维码已扫描，请在手机QQ确认登录。",
+        "waiting": "请使用QQ、微信或QQ阅读扫码并确认登录。",
+        "scanned": "二维码已扫描，请在扫码的应用中确认登录。",
         "saving": "登录成功，正在保存账号。",
         "success": "账号已重新登录" if 状态.get("target_account_id") else "QQ阅读账号已添加并设为当前账号。",
         "relogin_rejected": QQ阅读重登失败文案,
@@ -3644,17 +3644,12 @@ def _QQ阅读扫码响应(scan_id: str, 状态: dict[str, Any]) -> dict[str, Any
 def _记录QQ阅读扫码失败(客户端: Any, exc: BaseException, 阶段: str) -> None:
     """只记录固定阶段、已知错误标识和数字状态，不输出异常或远端原文。"""
     允许原因 = {
-        "qqreader_qr_redirect_invalid", "qqreader_qr_closed", "qqreader_qr_response_large",
-        "qqreader_qr_http_error", "qqreader_qr_redirect_limit", "qqreader_qr_callback_invalid",
-        "qqreader_qr_session_started", "qqreader_qr_entry_missing", "qqreader_qr_entry_invalid",
-        "qqreader_qr_oauth_entry_invalid", "qqreader_qr_oauth_app_invalid",
-        "qqreader_qr_oauth_callback_invalid", "qqreader_qr_provider_changed",
-        "qqreader_qr_provider_fields_missing", "qqreader_qr_image_invalid",
-        "qqreader_qr_oauth_cookie_missing", "qqreader_qr_oauth_authorize_failed",
-        "qqreader_qr_reader_callback_failed", "qqreader_qr_reader_callback_invalid",
-        "qqreader_qr_ticket_invalid", "qqreader_qr_ticket_failed",
+        "qqreader_qr_closed", "qqreader_qr_response_large", "qqreader_qr_http_error",
+        "qqreader_qr_session_started", "qqreader_qr_image_invalid",
         "qqreader_qr_reader_credentials_missing", "qqreader_qr_not_started",
-        "qqreader_qr_authorization_required",
+        "qqreader_qr_endpoint_invalid", "qqreader_qr_json_invalid",
+        "qqreader_qr_request_rejected", "qqreader_qr_data_invalid",
+        "qqreader_qr_session_missing",
     }
     原因 = "unexpected_error"
     if isinstance(exc, RuntimeError) and len(exc.args) == 1:
@@ -3665,9 +3660,7 @@ def _记录QQ阅读扫码失败(客户端: Any, exc: BaseException, 阶段: str)
         阶段 = "unknown"
     客户端阶段 = getattr(客户端, "诊断阶段", "unknown")
     if type(客户端阶段) is not str or 客户端阶段 not in {
-        "created", "login_page", "qq_entry", "oauth_page", "ptlogin_page", "qr_image",
-        "poll", "login_jump", "oauth_authorize", "reader_callback", "ticket_exchange",
-        "credentials", "confirmed", "closed",
+        "created", "qr_image", "poll", "credentials", "confirmed",
     }:
         客户端阶段 = "unknown"
     HTTP状态 = getattr(客户端, "HTTP状态", None)
@@ -3679,20 +3672,10 @@ def _记录QQ阅读扫码失败(客户端: Any, exc: BaseException, 阶段: str)
         if type(值) is int and -10**12 < 值 < 10**12:
             值 = str(值)
         状态码.append(值 if type(值) is str and re.fullmatch(r"-?[0-9]{1,12}", 值) else "none")
-    跳转主机 = getattr(客户端, "跳转主机", None)
-    if type(跳转主机) is not str or 跳转主机 not in {
-        "login.book.qq.com", "book.qq.com", "passport.yuewen.com", "ptlogin.yuewen.com",
-        "ptlogin.qidian.com", "passport.qidian.com", "graph.qq.com", "xui.ptlogin2.qq.com",
-        "ssl.ptlogin2.qq.com", "ptlogin2.qq.com", "ui.ptlogin2.qq.com", "ssl.ptlogin2.graph.qq.com",
-    }:
-        跳转主机 = "unknown"
-    跳转协议 = getattr(客户端, "跳转协议", None)
-    if type(跳转协议) is not str or 跳转协议 not in {"https", "http"}:
-        跳转协议 = "unknown"
     日志 = logger.debug if 阶段 == "refresh_profile" else logger.warning
     日志(
-        "帮助控制台 QQ阅读扫码失败：阶段=%s，客户端阶段=%s，原因=%s，HTTP状态=%s，轮询码=%s，业务码=%s，跳转主机=%s，跳转协议=%s，错误类型=%s",
-        阶段, 客户端阶段, 原因, HTTP状态, *状态码, 跳转主机, 跳转协议, type(exc).__name__,
+        "帮助控制台 QQ阅读扫码失败：阶段=%s，客户端阶段=%s，原因=%s，HTTP状态=%s，轮询码=%s，业务码=%s，错误类型=%s",
+        阶段, 客户端阶段, 原因, HTTP状态, *状态码, type(exc).__name__,
     )
 
 
