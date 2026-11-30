@@ -3362,13 +3362,8 @@ QQ阅读登录态命名空间 = "qq_reader_auth"
 QQ阅读登录态状态键 = "login_state"
 _QQ阅读账号状态锁 = globals().get("_QQ阅读账号状态锁") or threading.RLock()
 
-_QQ阅读网页续期间隔 = 24 * 60 * 60
-_QQ阅读网页续期冷却 = 5 * 60
-_QQ阅读网页续期Cookie名 = frozenset({"alk", "ywguid", "ywkey", "ywopenid", "ywtab"})
-_QQ阅读网页续期参数名 = (
-    "appId", "areaId", "source", "returnurl", "version", "imei", "qimei",
-    "target", "ticket", "autotime", "jumpdm", "ajaxdm", "auto", "sdkversion",
-)
+_QQ阅读App续期间隔 = 24 * 60 * 60
+_QQ阅读App续期冷却 = 5 * 60
 
 
 def _QQ阅读续期Cookie值(value: Any) -> bool:
@@ -3376,78 +3371,34 @@ def _QQ阅读续期Cookie值(value: Any) -> bool:
             and not any(ord(ch) < 33 or ord(ch) == 127 or ch in ';,\"\\' for ch in value))
 
 
-def _QQ阅读网页登录参数(config: Any) -> dict[str, str]:
-    if not isinstance(config, dict) or config.get("secureDomain") != ".yuewen.com":
+def _规范QQ阅读App续期(value: Any, guid: str) -> dict[str, Any]:
+    if (not isinstance(value, dict) or value.get("protocol") != "yuewen-app-v1"
+            or value.get("ywguid") != guid
+            or not _QQ阅读续期Cookie值(value.get("auto_login_session_key"))):
         return {}
-    if (str(config.get("appId")) != "1450000219" or str(config.get("areaId")) != "10"
-            or config.get("baseUrl") != "https://ptlogin.yuewen.com"
-            or config.get("returnUrl") != "https://book.qq.com/loginSuccess"):
-        return {}
-    values = {key: str(config.get(key) or "") for key in _QQ阅读网页续期参数名}
-    values.update(returnurl=config["returnUrl"], auto="1", autotime="14", ticket="1")
-    values["target"] = str(config.get("target") or "iframe")
-    return values
-
-
-def _规范QQ阅读网页登录续期(value: Any, guid: str) -> dict[str, Any]:
-    if not isinstance(value, dict) or value.get("protocol") != "yuewen-web-v1":
-        return {}
-    raw_params, raw_cookies = value.get("params"), value.get("cookies")
-    if not isinstance(raw_params, dict) or not isinstance(raw_cookies, dict):
-        return {}
-    params = {}
-    for name in _QQ阅读网页续期参数名:
-        item = raw_params.get(name, "")
-        if type(item) not in (str, int):
-            return {}
-        item = str(item)
-        if len(item) > 512 or any(ord(ch) < 32 or ord(ch) == 127 for ch in item):
-            return {}
-        params[name] = item
-    if (params["appId"] != "1450000219" or params["areaId"] != "10"
-            or params["returnurl"] != "https://book.qq.com/loginSuccess"
-            or params["auto"] != "1" or params["autotime"] != "14"
-            or params["ticket"] != "1" or params["target"] not in {"top", "iframe"}):
-        return {}
-    cookies = {name: item for name, item in raw_cookies.items()
-               if name in _QQ阅读网页续期Cookie名 and _QQ阅读续期Cookie值(item)}
-    if not cookies.get("alk") or (cookies.get("ywguid") and cookies["ywguid"] != guid):
-        return {}
-    result = {"protocol": "yuewen-web-v1", "params": params, "cookies": cookies}
-    for name in ("expires_at", "last_success", "last_attempt"):
+    result = {"protocol": "yuewen-app-v1", "ywguid": guid,
+              "auto_login_session_key": value["auto_login_session_key"]}
+    for name in ("last_success", "last_attempt"):
         result[name] = max(0, _安全整数(value.get(name), 0))
-    if not result["expires_at"]:
-        return {}
     claim = value.get("claim")
     if isinstance(claim, str) and re.fullmatch(r"[0-9a-f]{32}", claim):
         result["claim"] = claim
     return result
 
 
-def _提取QQ阅读网页登录续期(
-    session: aiohttp.ClientSession, config: dict[str, Any], data: dict[str, Any], guid: str,
-) -> dict[str, Any]:
-    params = _QQ阅读网页登录参数(config)
-    if not params or (data.get("ywGuid") not in (None, "") and str(data["ywGuid"]) != guid):
+def _QQ阅读续期可用(renewal: dict[str, Any]) -> bool:
+    # SDK 普通续期只要求长期会话；未核实的时间字段不能当作 Key 寿命。
+    return renewal.get("protocol") == "yuewen-app-v1" and bool(renewal.get("auto_login_session_key"))
+
+
+def _提取QQ阅读App续期(data: dict[str, Any], guid: str) -> dict[str, Any]:
+    if str(data.get("ywGuid") or "") != guid:
         return {}
-    from yarl import URL
-    jar = session.cookie_jar.filter_cookies(URL("https://ptlogin.yuewen.com/"))
-    cookies = {name: item.value for name, item in jar.items() if name in _QQ阅读网页续期Cookie名}
-    if "alk" in data:
-        if not _QQ阅读续期Cookie值(data["alk"]):
-            return {}
-        cookies["alk"] = data["alk"]
-        # 仅复现 secureDomain=.yuewen.com 的官方成功分支，不把 .qq.com 票据迁入。
-        for name, source in (("ywguid", "ywGuid"), ("ywkey", "ywKey"), ("ywopenid", "ywOpenId")):
-            if data.get(source) not in (None, ""):
-                cookies[name] = str(data[source])
-    days = _安全整数(data.get("alkts") or 15, 0)
-    if not 1 <= days <= 366:
-        return {}
-    now = int(time.time())
-    return _规范QQ阅读网页登录续期({
-        "protocol": "yuewen-web-v1", "params": params, "cookies": cookies,
-        "expires_at": now + days * 86400, "last_success": now, "last_attempt": 0,
+    # 不把扫码临时 sessionKey 或网页 alk 别名冒充 App 长期会话。
+    return _规范QQ阅读App续期({
+        "protocol": "yuewen-app-v1", "ywguid": guid,
+        "auto_login_session_key": data.get("autoLoginSessionKey"),
+        "last_success": 0, "last_attempt": 0,
     }, guid)
 
 
@@ -3472,9 +3423,9 @@ def _认领QQ阅读续期(配置: Any, 凭据: dict[str, Any]) -> dict[str, Any]
             return None
         renewal = 账号.get("renewal") or {}
         now = int(time.time())
-        if (not renewal or renewal["expires_at"] <= now
-                or (renewal["last_success"] and now - renewal["last_success"] < _QQ阅读网页续期间隔)
-                or (renewal["last_attempt"] and now - renewal["last_attempt"] < _QQ阅读网页续期冷却)):
+        if (not _QQ阅读续期可用(renewal)
+                or (renewal["last_success"] and now - renewal["last_success"] < _QQ阅读App续期间隔)
+                or (renewal["last_attempt"] and now - renewal["last_attempt"] < _QQ阅读App续期冷却)):
             return None
         renewal.update(last_attempt=now, claim=secrets.token_hex(16))
         new_raw = json.dumps(状态, ensure_ascii=True, separators=(",", ":"))
@@ -3485,7 +3436,7 @@ def _认领QQ阅读续期(配置: Any, 凭据: dict[str, Any]) -> dict[str, Any]
                 "renewal": renewal, "scope": scope}
 
 
-async def _读取QQ阅读续期JSON(response: Any, *, jsonp: bool = False) -> dict[str, Any]:
+async def _读取QQ阅读续期JSON(response: Any) -> dict[str, Any]:
     chunks, size = [], 0
     async for chunk in response.content.iter_chunked(64 * 1024):
         size += len(chunk)
@@ -3495,76 +3446,49 @@ async def _读取QQ阅读续期JSON(response: Any, *, jsonp: bool = False) -> di
     if response.status != 200:
         raise ValueError("renewal_http_error")
     text = b"".join(chunks).decode("utf-8", "strict")
-    if jsonp:
-        wrapper = re.fullmatch(r"\s*LoginV1\.checkStatusCallback\((.*)\)\s*;?\s*", text, re.S)
-        if wrapper is None:
-            raise ValueError("renewal_jsonp_invalid")
-        text = wrapper.group(1)
     result = json.loads(text)
     if not isinstance(result, dict) or type(result.get("code")) is not int or result["code"] != 0 or not isinstance(result.get("data"), dict):
         raise ValueError("renewal_rejected")
     return result["data"]
 
 
-async def _请求QQ阅读网页续期(凭据: dict[str, Any]) -> dict[str, Any]:
-    from yarl import URL
-    renewal = 凭据["renewal"]
-    params = {**renewal["params"], "format": "jsonp", "method": "LoginV1.checkStatusCallback"}
+async def _请求QQ阅读App续期(凭据: dict[str, Any]) -> dict[str, Any]:
+    renewal = _规范QQ阅读App续期(凭据.get("renewal"), 凭据["ywguid"])
+    login = 解析QQ阅读Cookie(json.dumps({"ywguid": 凭据["ywguid"], "ywkey": 凭据["ywkey"]}))
+    if (not renewal or not login or not _QQ阅读续期Cookie值(login["ywkey"])):
+        raise ValueError("renewal_credentials_invalid")
+    # SDK URLEncoder.encode + addEncoded 对应原始值普通表单编码一次。
+    params = {**QQ阅读扫码登录客户端._基础参数(), "alk": renewal["auto_login_session_key"]}
     async with aiohttp.ClientSession(
-        headers={"User-Agent": QQ阅读扫码登录客户端._UA},
+        headers={"Referer": "http://android.qidian.com"},
         timeout=aiohttp.ClientTimeout(total=20, sock_connect=5, sock_read=12),
-        connector=aiohttp.TCPConnector(limit=2), cookie_jar=aiohttp.CookieJar(),
+        connector=aiohttp.TCPConnector(limit=2), cookie_jar=aiohttp.DummyCookieJar(),
     ) as session:
         if hasattr(session, "_retry_connection"):
             session._retry_connection = False
-        async with session.get(
-            "https://ptlogin.yuewen.com/login/checkStatus", params=params, allow_redirects=False,
-            headers={"Cookie": "; ".join(f"{name}={value}" for name, value in renewal["cookies"].items()),
-                     "Referer": "https://passport.yuewen.com/yuewen.html"},
+        async with session.post(
+            "https://ptlogin.yuewen.com/sdk/checkstatus", data=params, allow_redirects=False,
+            headers={"Cookie": f"ywguid={login['ywguid']};ywkey={login['ywkey']};"},
         ) as response:
-            data = await _读取QQ阅读续期JSON(response, jsonp=True)
-        guid = str(data.get("ywGuid") or 凭据["ywguid"])
-        if guid != 凭据["ywguid"] or not _QQ阅读续期Cookie值(data.get("ticket")):
-            raise ValueError("renewal_identity_invalid")
-        for name in ("ywGuid", "ywguid", "uid"):
-            if data.get(name) not in (None, "") and str(data[name]) != guid:
-                raise ValueError("renewal_identity_invalid")
-        async with session.get(
-            "https://book.qq.com/api/authen/getKeyByTicket", allow_redirects=False,
-            headers={"ywguid": guid, "ywTicket": data["ticket"], "Referer": "https://book.qq.com/loginSuccess"},
-        ) as response:
-            exchanged = await _读取QQ阅读续期JSON(response)
-        for name in ("ywGuid", "ywguid", "uid"):
-            if exchanged.get(name) not in (None, "") and str(exchanged[name]) != guid:
-                raise ValueError("renewal_identity_invalid")
-        if not _QQ阅读续期Cookie值(exchanged.get("ywkey")) or len(exchanged["ywkey"]) > 256:
-            raise ValueError("renewal_key_invalid")
-        login = 解析QQ阅读Cookie(json.dumps({"ywguid": guid, "ywkey": exchanged["ywkey"]}))
-        if not login:
-            raise ValueError("renewal_key_invalid")
-        updated = {**renewal, "cookies": dict(renewal["cookies"])}
-        for name, item in session.cookie_jar.filter_cookies(URL("https://ptlogin.yuewen.com/")).items():
-            if name == "ywguid" and item.value != guid:
-                raise ValueError("renewal_identity_invalid")
-            if name in _QQ阅读网页续期Cookie名 and _QQ阅读续期Cookie值(item.value):
-                updated["cookies"][name] = item.value
-        if "alk" in data:
-            if not _QQ阅读续期Cookie值(data["alk"]):
-                updated = {}
-            else:
-                days = _安全整数(data.get("alkts") or 15, 0)
-                if not 1 <= days <= 366:
-                    raise ValueError("renewal_lifetime_invalid")
-                updated["cookies"]["alk"] = data["alk"]
-                updated["expires_at"] = int(time.time()) + days * 86400
-        if updated:
-            for name, source in (("ywguid", "ywGuid"), ("ywkey", "ywKey"), ("ywopenid", "ywOpenId")):
-                if data.get(source) not in (None, ""):
-                    updated["cookies"][name] = str(data[source])
-            updated.pop("claim", None)
-            updated["last_success"] = int(time.time())
-            updated = _规范QQ阅读网页登录续期(updated, guid)
-        return {"id": 凭据["id"], **login, "renewal": updated}
+            data = await _读取QQ阅读续期JSON(response)
+    # 官方 optInt 的缺省为 0；非零动作须交回正常登录，不能自动完成认证。
+    action = data.get("nextAction")
+    if action is not None and (type(action) not in (int, str) or str(action) != "0"):
+        raise ValueError("renewal_action_required")
+    guid, key = data.get("ywGuid"), data.get("ywKey")
+    if type(guid) is int:
+        guid = str(guid)
+    if (guid != login["ywguid"] or not _QQ阅读续期Cookie值(key) or len(key) > 256):
+        raise ValueError("renewal_identity_invalid")
+    renewed = 解析QQ阅读Cookie(json.dumps({"ywguid": guid, "ywkey": key}))
+    if not renewed:
+        raise ValueError("renewal_key_invalid")
+    updated = _提取QQ阅读App续期(data, guid)
+    if updated:
+        updated["last_success"] = int(time.time())
+        updated["last_attempt"] = renewal["last_attempt"]
+    # 未返回有效长期会话时不继续复用旧值，也不伪造新的有效期。
+    return {"id": 凭据["id"], **renewed, "renewal": updated}
 
 
 def _提交QQ阅读续期(配置: Any, 领用: dict[str, Any], 新凭据: dict[str, Any]) -> bool:
@@ -3585,12 +3509,12 @@ def _提交QQ阅读续期(配置: Any, 领用: dict[str, Any], 新凭据: dict[s
 
 
 async def 尝试续期QQ阅读账号(配置: Any, 凭据: dict[str, Any]) -> dict[str, Any]:
-    """只用已保存的官方网页长期会话换票；未知结果保留旧值并遵守冷却。"""
+    """用已保存的官方 App 长期会话换票；未知结果保留旧值并遵守冷却。"""
     try:
         领用 = await _平台同步调用(_认领QQ阅读续期, 配置, 凭据)
         if 领用 is None:
             return 凭据
-        新凭据 = await _请求QQ阅读网页续期(领用)
+        新凭据 = await _请求QQ阅读App续期(领用)
         if await _平台同步调用(_提交QQ阅读续期, 配置, 领用, 新凭据):
             return 新凭据
     except Exception as exc:
@@ -3940,7 +3864,7 @@ def _解析QQ阅读账号项(数据: Any) -> dict[str, Any] | None:
     return {
         "id": 账号ID,
         **凭据,
-        "renewal": _规范QQ阅读网页登录续期(数据.get("renewal"), 凭据["ywguid"]),
+        "renewal": _规范QQ阅读App续期(数据.get("renewal"), 凭据["ywguid"]),
         "enabled": 数据.get("enabled") is not False,
         "nickname": str(资料.get("nickname") or "")[:120],
         "avatar_url": 规范QQ阅读头像地址(资料.get("avatar_url")),
@@ -4002,7 +3926,7 @@ def _QQ阅读账号摘要(状态: dict[str, Any]) -> dict[str, Any]:
         资料 = {键: 账号[键] for 键 in ("id", "ywguid", "enabled", "nickname", "avatar_url", "phone",
                                     "updated_at", "profile_updated_at", "auth_status", "auth_checked_at")}
         续期 = 账号.get("renewal") or {}
-        资料["renewal_available"] = bool(续期 and 续期.get("expires_at", 0) > time.time())
+        资料["renewal_available"] = _QQ阅读续期可用(续期)
         资料["vip"] = dict(账号["vip"])
         资料["selected"] = 账号["id"] == 状态["selected_id"]
         if not 资料["nickname"]:
@@ -6111,11 +6035,6 @@ async def 生成QQ阅读下载文件流(
 class QQ阅读扫码登录客户端:
     """QQ阅读 App 扫码协议；签名由 Python 生成，临时会话仅属于本实例。"""
 
-    # 官网手机号登录和既有网页登录续期仍复用此浏览器 UA。
-    _UA = (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-    )
     _接口地址 = "https://ptlogin.yuewen.com"
     _签名密钥 = b"sewxf03hhz3ew9qcCXMHiDMk"
     _签名IV = b"sh331nt1"
@@ -6161,7 +6080,8 @@ class QQ阅读扫码登录客户端:
             for offset in range(0, len(encoded), 60)
         )
 
-    def _基础参数(self) -> dict[str, str]:
+    @classmethod
+    def _基础参数(cls) -> dict[str, str]:
         # QQ阅读 8.5.8.888 / YWLogin 401 的固定协议字段；ibex 关闭路径已实测。
         return {
             "appid": "1450000219", "areaid": "1", "source": "10000382",
@@ -6169,7 +6089,7 @@ class QQ阅读扫码登录客户端:
             "osversion": "Android+35+8.5.8.888+427", "ibex": "",
             "auto": "1", "autotime": "30", "ticket": "0", "format": "json",
             "returnurl": "http://www.qidian.com", "referer": "http://android.qidian.com",
-            "signature": self._生成签名(),
+            "signature": cls._生成签名(),
         }
 
     async def _请求JSON(self, endpoint: str) -> dict[str, Any]:
@@ -6245,7 +6165,7 @@ class QQ阅读扫码登录客户端:
             await self.关闭()
             raise
 
-    async def 等待登录并获取登录态(self, timeout: float = 300, interval: float = 2) -> dict[str, str]:
+    async def 等待登录并获取登录态(self, timeout: float = 300, interval: float = 2) -> dict[str, Any]:
         if (self._closed or self._session is None or not self._session_key
                 or self.status != "waiting" or self._polling):
             raise RuntimeError("qqreader_qr_not_started")
@@ -6270,7 +6190,11 @@ class QQ阅读扫码登录客户端:
                         raise RuntimeError("qqreader_qr_reader_credentials_missing")
                     self.status = "confirmed"
                     self.诊断阶段 = "confirmed"
-                    return {"ywguid": guid, "ywkey": key}
+                    login: dict[str, Any] = {"ywguid": guid, "ywkey": key}
+                    renewal = _提取QQ阅读App续期(result, guid)
+                    if renewal:
+                        login["renewal"] = renewal
+                    return login
                 if state == "4":
                     self.status = "expired"
                     raise TimeoutError("qqreader_qr_expired")
@@ -6294,238 +6218,3 @@ class QQ阅读扫码登录客户端:
                 session.cookie_jar.clear()
             finally:
                 await session.close()
-
-
-class QQ阅读手机号登录客户端:
-    """当前官网手机号登录；Cookie 和两阶段 sessionKey 只保留于本实例。"""
-
-    _回调 = "mantouReaderSms"
-    # login.book.qq.com 当前会将手机号登录页重定向到 Passport；直接使用
-    # 已核实的官方最终入口，避免在禁止任意跳转的读取层放宽重定向规则。
-    _官网地址 = "https://passport.yuewen.com/yuewen.html"
-    _接口地址 = "https://ptlogin.yuewen.com"
-
-    def __init__(self) -> None:
-        self._session: aiohttp.ClientSession | None = None
-        self._closed = False
-        self._phone = ""
-        self._challenge_key = ""
-        self._sms_key = ""
-        self._captcha_app_id = ""
-        self._config: dict[str, Any] = {}
-        self._deadline = 0.0
-        self._lock = asyncio.Lock()
-        self.status = "created"
-
-    def _检查有效(self) -> None:
-        if self._closed or self._session is None:
-            raise RuntimeError("qqreader_sms_closed")
-        if self._deadline and time.monotonic() >= self._deadline:
-            self.status = "expired"
-            self._challenge_key = self._sms_key = ""
-            raise TimeoutError("qqreader_sms_expired")
-
-    async def _读取(self, url: str) -> bytes:
-        self._检查有效()
-        parsed = urlsplit(url)
-        if (parsed.scheme != "https" or parsed.hostname not in {
-            "login.book.qq.com", "passport.yuewen.com", "ptlogin.yuewen.com", "book.qq.com",
-            "ywloginstatic.yuewen.com",
-        } or parsed.username or parsed.password or parsed.port not in (None, 443)):
-            raise RuntimeError("qqreader_sms_address_invalid")
-        assert self._session is not None
-        async with self._session.get(
-            url, allow_redirects=False,
-            headers={"Referer": self._官网地址},
-        ) as response:
-            if response.status != 200:
-                raise RuntimeError("qqreader_sms_http_error")
-            chunks: list[bytes] = []
-            size = 0
-            async for chunk in response.content.iter_chunked(64 * 1024):
-                size += len(chunk)
-                if size > 1024 * 1024:
-                    raise RuntimeError("qqreader_sms_response_large")
-                chunks.append(chunk)
-        self._检查有效()
-        return b"".join(chunks)
-
-    async def _初始化(self) -> None:
-        params = {
-            "appId": "1450000219", "areaId": "10", "tab": "phone",
-            "returnurl": "https://book.qq.com/loginSuccess", "popup": "1",
-            "ticket": "1", "target": "iframe", "version": "1.0",
-            "unionshow": "00001", "auto": "1", "autotime": "14",
-        }
-        page = (await self._读取(self._官网地址 + "?" + urlencode(params))).decode("utf-8", "replace")
-        match = re.search(r"\bLoginV1\.init\(\s*(\{)", page)
-        if not match:
-            raise RuntimeError("qqreader_sms_config_missing")
-        try:
-            config, _ = json.JSONDecoder().raw_decode(page[match.start(1):])
-        except (ValueError, TypeError, RecursionError):
-            raise RuntimeError("qqreader_sms_config_invalid") from None
-        if not isinstance(config, dict) or (
-            str(config.get("appId")) != "1450000219"
-            or str(config.get("areaId")) != "10"
-            or config.get("baseUrl") != self._接口地址
-            or config.get("returnUrl") != "https://book.qq.com/loginSuccess"
-            or not _是真值(config.get("usePhone"))
-        ):
-            raise RuntimeError("qqreader_sms_provider_changed")
-        script = re.search(
-            r'<script\b[^>]*\bsrc=["\']((?:https:)?//ywloginstatic\.yuewen\.com/js4/login\.js(?:\?[^"\']*)?)["\']',
-            page, re.I,
-        )
-        if not script:
-            raise RuntimeError("qqreader_sms_script_missing")
-        script_url = html.unescape(script.group(1))
-        if script_url.startswith("//"):
-            script_url = "https:" + script_url
-        javascript = (await self._读取(script_url)).decode("utf-8", "replace")
-        captcha = re.search(r'\bcaptchaAppId\s*:\s*["\'](\d{6,14})["\']', javascript)
-        if not captcha or not all(re.search(pattern, javascript) for pattern in (
-            r'["\']phoneSendMsg["\']\s*:\s*["\']/userSdk/sendmsgnew["\']',
-            r'["\']phoneCodeLogin["\']\s*:\s*["\']/userSdk/phonecodelogin["\']',
-        )):
-            raise RuntimeError("qqreader_sms_script_changed")
-        self._config = config
-        self._captcha_app_id = captcha.group(1)
-
-    def _基础参数(self) -> dict[str, str]:
-        config = self._config
-        return {
-            "appId": "1450000219", "areaId": "10",
-            "source": str(config.get("source") or ""),
-            "returnurl": "https://book.qq.com/loginSuccess",
-            "version": str(config.get("version") or "1.0"),
-            "imei": str(config.get("imei") or ""),
-            "qimei": str(config.get("qimei") or ""),
-            "target": str(config.get("target") or "iframe"),
-            "ticket": str(config.get("ticket") or "1"),
-            "autotime": "14",
-            "jumpdm": str(config.get("jumpdm") or ""),
-            "ajaxdm": str(config.get("ajaxdm") or "yuewen"),
-            "auto": "1",
-            "sdkversion": str(config.get("sdkversion") or ""),
-            "format": "jsonp", "method": self._回调,
-        }
-
-    async def _请求JSONP(self, endpoint: str, params: dict[str, str]) -> dict[str, Any]:
-        if endpoint not in {"sendmsgnew", "phonecodelogin"}:
-            raise RuntimeError("qqreader_sms_endpoint_invalid")
-        payload = (await self._读取(
-            self._接口地址 + "/userSdk/" + endpoint + "?" + urlencode(params)
-        )).decode("utf-8", "strict")
-        wrapper = re.fullmatch(r"\s*" + re.escape(self._回调) + r"\((.*)\)\s*;?\s*", payload, re.S)
-        try:
-            data = json.loads(wrapper.group(1) if wrapper else payload)
-        except (ValueError, TypeError, RecursionError):
-            raise RuntimeError("qqreader_sms_json_invalid") from None
-        if not isinstance(data, dict) or str(data.get("code")) != "0":
-            if isinstance(data, dict) and str(data.get("code")) in {"-11003", "-10092"}:
-                self.status = "expired"
-                self._challenge_key = self._sms_key = ""
-            raise ValueError("qqreader_sms_request_rejected")
-        result = data.get("data")
-        if not isinstance(result, dict):
-            raise RuntimeError("qqreader_sms_data_invalid")
-        return result
-
-    def _处理发送结果(self, result: dict[str, Any]) -> dict[str, Any]:
-        key = result.get("sessionKey")
-        if not isinstance(key, str) or not 1 <= len(key) <= 8192 or any(ord(ch) < 32 for ch in key):
-            raise RuntimeError("qqreader_sms_session_missing")
-        action = str(result.get("nextAction"))
-        self._sms_key = ""
-        if action == "0":
-            self._challenge_key = ""
-            self._sms_key = key
-            self.status = "sent"
-            self._deadline = time.monotonic() + 300
-            return {"challenge_required": False, "sent": True}
-        if action == "11":
-            script = str(result.get("imgSrc") or "")
-            if "TCaptcha.js" not in script:
-                raise RuntimeError("qqreader_sms_challenge_changed")
-            self._challenge_key = key
-            self.status = "challenge"
-            return {"challenge_required": True, "sent": False,
-                    "captcha_app_id": self._captcha_app_id}
-        raise RuntimeError("qqreader_sms_challenge_unrecognized")
-
-    async def 预请求(self, 手机号: str) -> dict[str, Any]:
-        phone = str(手机号 or "").strip()
-        if not re.fullmatch(r"1\d{10}", phone):
-            raise ValueError("qqreader_sms_phone_invalid")
-        async with self._lock:
-            if self._closed or self._session is not None:
-                raise RuntimeError("qqreader_sms_already_started")
-            self._phone = phone
-            self._deadline = time.monotonic() + 300
-            self._session = aiohttp.ClientSession(
-                headers={"User-Agent": QQ阅读扫码登录客户端._UA},
-                timeout=aiohttp.ClientTimeout(total=15, sock_connect=5, sock_read=10),
-                connector=aiohttp.TCPConnector(limit=2, ttl_dns_cache=300),
-                cookie_jar=aiohttp.CookieJar(),
-            )
-            try:
-                await self._初始化()
-                params = self._基础参数()
-                params.update({"phoneIsAbroad": "0", "auto": "",
-                               "inputUserId": "+86" + phone, "sessionKey": "",
-                               "type": "1", "validateCode": "", "needRegister": "0"})
-                return self._处理发送结果(await self._请求JSONP("sendmsgnew", params))
-            except BaseException:
-                await self.关闭()
-                raise
-
-    async def 确认发送(self, ticket: str, randstr: str) -> dict[str, Any]:
-        async with self._lock:
-            self._检查有效()
-            if self.status != "challenge" or not self._challenge_key:
-                raise RuntimeError("qqreader_sms_challenge_required")
-            values = (ticket, randstr)
-            if any(not isinstance(value, str) or not 1 <= len(value) <= 8192
-                   or any(ord(ch) < 33 or ord(ch) == 127 or ch == ";" for ch in value)
-                   for value in values):
-                raise ValueError("qqreader_sms_challenge_invalid")
-            params = self._基础参数()
-            params.update({"phoneIsAbroad": "0", "mobilePhone": self._phone,
-                           "inputUserId": "+86" + self._phone,
-                           "sessionKey": self._challenge_key, "type": "1",
-                           "validateCode": randstr + ";" + ticket, "needRegister": "0"})
-            return self._处理发送结果(await self._请求JSONP("sendmsgnew", params))
-
-    async def 验证登录(self, 验证码: str) -> dict[str, str]:
-        code = str(验证码 or "").strip()
-        if not re.fullmatch(r"\d{4,8}", code):
-            raise ValueError("qqreader_sms_code_invalid")
-        async with self._lock:
-            self._检查有效()
-            if self.status != "sent" or not self._sms_key:
-                raise RuntimeError("qqreader_sms_not_sent")
-            params = self._基础参数()
-            params.update({"inputUserId": self._phone, "sessionKey": self._sms_key,
-                           "validateCode": code})
-            result = await self._请求JSONP("phonecodelogin", params)
-            login = 解析QQ阅读Cookie(json.dumps({
-                "ywguid": result.get("ywGuid"), "ywkey": result.get("ywKey"),
-            }))
-            if not login:
-                raise RuntimeError("qqreader_sms_credentials_missing")
-            renewal = _提取QQ阅读网页登录续期(self._session, self._config, result, login["ywguid"])
-            if renewal:
-                login["renewal"] = renewal
-            self.status = "confirmed"
-            await self.关闭()
-            return login
-
-    async def 关闭(self) -> None:
-        self._closed = True
-        self._phone = self._challenge_key = self._sms_key = ""
-        self._config.clear()
-        if self._session is not None:
-            self._session.cookie_jar.clear()
-            await self._session.close()
-            self._session = None

@@ -332,11 +332,8 @@
      .qq-reader-modal-close:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
      .qq-reader-modal-body { min-height:0; padding:22px 24px 24px; overflow:auto; overscroll-behavior:contain; }
      .qq-reader-detail,.qq-reader-add-panel { display:grid; gap:16px; min-width:0; }
-     .qq-reader-captcha-frame { max-width:100%; overflow:auto; overscroll-behavior:contain; }
-     .qq-reader-captcha { width:300px; min-height:230px; margin-inline:auto; }
-     .qq-reader-captcha-frame[hidden] { display:none; }
      @media(max-width:520px) { .qq-reader-modal { width:calc(100vw - 20px); max-height:calc(100vh - 24px); max-height:calc(100dvh - 24px); border-radius:13px; } .qq-reader-modal-head { padding:15px 16px; } .qq-reader-modal-body { padding:17px 16px 20px; } }
-     #qq-reader-list[hidden],.qq-reader-detail[hidden],.qq-reader-add-panel[hidden],#qq-reader-phone-panel[hidden],#qq-reader-manual-panel[hidden],.qq-reader-scan-panel[hidden],.qq-reader-qr-image[hidden] { display:none !important; }
+     #qq-reader-list[hidden],.qq-reader-detail[hidden],.qq-reader-add-panel[hidden],#qq-reader-manual-panel[hidden],.qq-reader-scan-panel[hidden],.qq-reader-qr-image[hidden] { display:none !important; }
      .qq-reader-detail-head { display:flex; align-items:center; gap:11px; min-width:0; }
      .qq-reader-detail-head .qq-reader-avatar { width:46px; height:46px; flex-basis:46px; }
      .qq-reader-detail-copy { display:grid; gap:3px; min-width:0; flex:1; }
@@ -356,11 +353,6 @@
      .qq-reader-key-row input:focus,.qq-auth-row input:focus,.qq-reader-cookie:focus { border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-soft); }
      .qq-reader-delete { min-height:32px; margin-left:auto; padding:0 9px; border:0; border-radius:6px; background:transparent; color:var(--danger); font-size:11px; }
      .qq-reader-delete:hover { background:var(--pink); }
-     .qq-reader-phone-panel { display:grid; gap:9px; }
-     .qq-reader-phone-row { display:flex; align-items:stretch; gap:8px; min-width:0; }
-     .qq-reader-phone-row input { flex:1; width:100%; min-width:0; min-height:38px; padding:8px 10px; border:1px solid var(--line); border-radius:7px; background:var(--panel); color:var(--ink); font-size:12px; outline:none; }
-     .qq-reader-phone-row button { flex:0 0 auto; min-height:38px; }
-     .qq-reader-phone-row input:focus { border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-soft); }
      .qq-auth-tabs { display:flex; flex-wrap:wrap; gap:7px; padding-bottom:10px; border-bottom:1px solid var(--line); }
      .qq-auth-tab { padding:7px 12px; border:0; border-radius:7px; background:transparent; color:var(--muted); font-size:12px; font-weight:650; }
      .qq-auth-tab.active { background:var(--primary-soft); color:var(--primary-dark); }
@@ -700,7 +692,7 @@
       :root[data-theme="dark"] .runtime-detail .status-item { background:var(--raised); }
       :root[data-theme="dark"] .config-group { border-color:var(--line); background:var(--raised); }
       :root[data-theme="dark"] .config-field label { color:var(--muted); }
-      :root[data-theme="dark"] .config-field input,:root[data-theme="dark"] .config-field textarea,:root[data-theme="dark"] .config-field select,:root[data-theme="dark"] .account-add input,:root[data-theme="dark"] .group-account input,:root[data-theme="dark"] .group-account select,:root[data-theme="dark"] .pan-directory input,:root[data-theme="dark"] .qq-auth-row input,:root[data-theme="dark"] .qq-reader-key-row input,:root[data-theme="dark"] .qq-reader-phone-row input,:root[data-theme="dark"] .qq-reader-cookie { border-color:var(--line); background:var(--input); color:var(--ink); }
+      :root[data-theme="dark"] .config-field input,:root[data-theme="dark"] .config-field textarea,:root[data-theme="dark"] .config-field select,:root[data-theme="dark"] .account-add input,:root[data-theme="dark"] .group-account input,:root[data-theme="dark"] .group-account select,:root[data-theme="dark"] .pan-directory input,:root[data-theme="dark"] .qq-auth-row input,:root[data-theme="dark"] .qq-reader-key-row input,:root[data-theme="dark"] .qq-reader-cookie { border-color:var(--line); background:var(--input); color:var(--ink); }
       :root[data-theme="dark"] .config-field input:focus,:root[data-theme="dark"] .config-field textarea:focus,:root[data-theme="dark"] .config-field select:focus,:root[data-theme="dark"] .account-add input:focus,:root[data-theme="dark"] .group-account input:focus,:root[data-theme="dark"] .pan-directory input:focus { border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-soft); }
       :root[data-theme="dark"] input::placeholder,:root[data-theme="dark"] textarea::placeholder { color:var(--soft); opacity:1; }
       :root[data-theme="dark"] .settings-hint { background:var(--raised); }
