@@ -1259,7 +1259,8 @@
           if (zlibraryRequestCurrent(request, appid, generation)) { state.loading = false; renderZLibraryAccount(); void loadZLibraryVisibleProfiles(force); }
         }
       };
-      const qqReader = {auth:null, detailId:'', adding:false, method:'cookie', scanId:'', image:'', scanMessage:'', scanStatus:'', scanTimer:null, scanSchedule:null, scanGeneration:0, scanIntent:0, scanStarting:false, scanCancel:null, keyRequest:0, keyShown:false, request:0, mutation:false, modalFocus:null, modalGeneration:0, modalOverflow:null, modalRestoreFocus:true};
+      const qqReader = {auth:null, detailId:'', adding:false, method:'cookie', scanId:'', image:'', scanMessage:'', scanStatus:'', scanTimer:null, scanSchedule:null, scanGeneration:0, scanIntent:0, scanStarting:false, scanCancel:null, keyRequest:0, keyShown:false, request:0, mutation:false, modalFocus:null, modalGeneration:0, modalOverflow:null, modalRestoreFocus:true, appOperation:'', appAppid:'', appGeneration:0, appBusy:false, appStatus:'', appMessage:'', appRetryAt:0, appExpiresAt:0, appTimer:null, appCaptcha:null, appCaptchaLoading:false, appCancel:null};
+      const qqReaderMethods = ['cookie', 'scan', 'phone', 'password'];
       const qqReaderAccount = (id = qqReader.detailId) => (qqReader.auth?.accounts || []).find((account) => String(account.id) === String(id));
       const qqReaderEditable = () => Boolean(qqReader.auth?.editable);
       const qqReaderDate = (value) => {
@@ -1325,6 +1326,190 @@
           await previousCancel;
         }
       };
+      const clearQQReaderAppInputs = () => {
+        ['qq-reader-phone', 'qq-reader-phone-code', 'qq-reader-app-account', 'qq-reader-app-password'].forEach((id) => { if ($(id)) $(id).value = ''; });
+      };
+      const destroyQQReaderAppCaptcha = () => {
+        try { qqReader.appCaptcha?.destroy(); } catch (_) {}
+        qqReader.appCaptcha = null;
+        const container = $('qq-reader-app-captcha');
+        if (container) { container.replaceChildren(); container.hidden = true; }
+      };
+      const updateQQReaderApp = () => {
+        clearTimeout(qqReader.appTimer); qqReader.appTimer = null;
+        const appMethod = ['phone', 'password'].includes(qqReader.method);
+        const remaining = Math.max(0, Math.ceil((qqReader.appRetryAt - Date.now()) / 1000));
+        const disabled = !qqReaderEditable() || qqReader.mutation || qqReader.appBusy || Boolean(qqReader.appCancel);
+        if ($('qq-reader-app-status')) { $('qq-reader-app-status').hidden = !appMethod; $('qq-reader-app-status').textContent = qqReader.appMessage; }
+        if ($('qq-reader-phone')) $('qq-reader-phone').disabled = disabled || Boolean(qqReader.appOperation);
+        if ($('qq-reader-phone-code')) $('qq-reader-phone-code').disabled = disabled || qqReader.appStatus !== 'sent';
+        if ($('qq-reader-send-code')) { $('qq-reader-send-code').disabled = disabled || remaining > 0 || qqReader.appStatus === 'challenge'; $('qq-reader-send-code').textContent = remaining ? `${remaining} 秒后可重发` : '发送验证码'; }
+        if ($('qq-reader-phone-login')) $('qq-reader-phone-login').disabled = disabled || qqReader.appStatus !== 'sent';
+        if ($('qq-reader-password-login')) $('qq-reader-password-login').disabled = disabled || Boolean(qqReader.appOperation);
+        for (const id of ['qq-reader-app-account', 'qq-reader-app-password']) if ($(id)) $(id).disabled = disabled || Boolean(qqReader.appOperation);
+        if ($('qq-reader-app-verify')) { $('qq-reader-app-verify').hidden = !appMethod || qqReader.appStatus !== 'challenge'; $('qq-reader-app-verify').disabled = disabled || qqReader.appCaptchaLoading; }
+        if ($('qq-reader-app-cancel')) { $('qq-reader-app-cancel').hidden = !appMethod || !qqReader.appOperation; $('qq-reader-app-cancel').disabled = Boolean(qqReader.appCancel); }
+        if (qqReader.appOperation && appMethod) {
+          if (qqReader.appExpiresAt && Date.now() >= qqReader.appExpiresAt && !qqReader.appBusy) {
+            qqReader.appMessage = '登录过程已过期，请重新开始。'; void stopQQReaderApp(false); return;
+          }
+          qqReader.appTimer = setTimeout(updateQQReaderApp, 1000);
+        }
+      };
+      const stopQQReaderApp = async (clearMessage = true, clearInputs = true, keepalive = false) => {
+        const operationId = qqReader.appOperation;
+        const appid = qqReader.appAppid || consoleAppid;
+        const previous = qqReader.appCancel;
+        qqReader.appGeneration += 1;
+        qqReader.appOperation = ''; qqReader.appAppid = ''; qqReader.appBusy = false;
+        qqReader.appStatus = ''; qqReader.appRetryAt = 0; qqReader.appExpiresAt = 0; qqReader.appCaptchaLoading = false;
+        clearTimeout(qqReader.appTimer); qqReader.appTimer = null;
+        destroyQQReaderAppCaptcha();
+        if (clearInputs) clearQQReaderAppInputs();
+        if (clearMessage) qqReader.appMessage = '';
+        if (operationId) {
+          const cancellation = (async () => {
+            if (previous) await previous;
+            try {
+              const options = {method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({operation_id:operationId})};
+              if (keepalive) await fetch(botApiUrl('qq-reader-auth/app-login', appid), {...options, credentials:'same-origin', cache:'no-store', keepalive:true});
+              else await api('qq-reader-auth/app-login', {...options, botAppid:appid, scopeCleanup:true});
+            } catch (_) {}
+          })();
+          qqReader.appCancel = cancellation;
+          updateQQReaderApp();
+          try { await cancellation; } finally { if (qqReader.appCancel === cancellation) { qqReader.appCancel = null; updateQQReaderApp(); } }
+        } else { updateQQReaderApp(); if (previous) await previous; }
+      };
+      let qqReaderCaptchaScript = null;
+      const loadQQReaderCaptcha = () => {
+        if (typeof window.TencentCaptcha === 'function') return Promise.resolve();
+        if (!qqReaderCaptchaScript) {
+          qqReaderCaptchaScript = new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            const timer = setTimeout(() => { script.remove(); reject(new Error('官方验证组件加载失败，请稍后重试')); }, 12000);
+            script.src = 'https://turing.captcha.qcloud.com/TCaptcha.js'; script.async = true; script.referrerPolicy = 'no-referrer';
+            script.onload = () => { clearTimeout(timer); if (typeof window.TencentCaptcha === 'function') resolve(); else { script.remove(); reject(new Error('官方验证组件暂不可用')); } };
+            script.onerror = () => { clearTimeout(timer); script.remove(); reject(new Error('官方验证组件加载失败，请稍后重试')); };
+            document.head.appendChild(script);
+          }).catch((error) => { qqReaderCaptchaScript = null; throw error; });
+        }
+        return qqReaderCaptchaScript;
+      };
+      let qqReaderOperationTime = 0;
+      const newQQReaderAppOperation = () => {
+        const bytes = new Uint8Array(16); crypto.getRandomValues(bytes);
+        qqReaderOperationTime = Math.max(Date.now(), qqReaderOperationTime + 1);
+        return `${qqReaderOperationTime}_${Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('')}`;
+      };
+      const submitQQReaderApp = async (action, payload = {}) => {
+        if (!qqReaderEditable() || !qqReader.adding || qqReader.mutation || qqReader.appBusy || qqReader.appCancel) return;
+        const starting = ['send-code', 'password'].includes(action);
+        if (starting && qqReader.appOperation) return;
+        if (!starting && !qqReader.appOperation) return;
+        const appid = consoleAppid, scope = consoleGeneration, accountId = qqReader.detailId;
+        const method = qqReader.method, modalGeneration = qqReader.modalGeneration;
+        if (starting) { qqReader.appOperation = newQQReaderAppOperation(); qqReader.appAppid = appid; qqReader.appExpiresAt = Date.now() + 300000; }
+        const operationId = qqReader.appOperation, generation = ++qqReader.appGeneration;
+        const current = () => operationId === qqReader.appOperation && generation === qqReader.appGeneration
+          && appid === consoleAppid && scope === consoleGeneration && accountId === qqReader.detailId
+          && method === qqReader.method && modalGeneration === qqReader.modalGeneration && qqReader.adding && activeView === 'bot';
+        qqReader.appBusy = true;
+        qqReader.appMessage = action === 'send-code' ? '正在申请短信验证码…' : action === 'challenge' ? '正在提交官方安全验证…' : '正在登录并保存账号…';
+        updateQQReaderApp();
+        payload.operation_id = operationId;
+        if (starting && accountId) payload.account_id = accountId;
+        try {
+          const request = api(`qq-reader-auth/app-login/${action}`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+          for (const name of Object.keys(payload)) delete payload[name];
+          const result = await request;
+          if (!current()) {
+            try { await api('qq-reader-auth/app-login', {method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({operation_id:operationId}), botAppid:appid, scopeCleanup:true}); } catch (_) {}
+            return;
+          }
+          if (result.operation_id !== operationId) throw new Error('登录状态已更新，请重新开始');
+          if (result.status === 'success') {
+            const cleanup = stopQQReaderApp();
+            const completedGeneration = qqReader.appGeneration;
+            await cleanup;
+            if (completedGeneration !== qqReader.appGeneration || !qqReader.adding || method !== qqReader.method || scope !== consoleGeneration || appid !== consoleAppid || accountId !== qqReader.detailId || modalGeneration !== qqReader.modalGeneration || activeView !== 'bot') return;
+            qqReader.adding = false; qqReader.detailId = ''; syncQQReaderModal();
+            await loadQQReaderAccounts();
+            if (scope === consoleGeneration && appid === consoleAppid && activeView === 'bot') toast(accountId ? '账号已重新登录' : 'QQ阅读账号已添加并切换');
+            return;
+          }
+          qqReader.appExpiresAt = Date.now() + Math.max(0, Math.min(300, Number(result.expires_in) || 0)) * 1000;
+          if (result.status === 'sent') {
+            qqReader.appStatus = 'sent'; qqReader.appRetryAt = Date.now() + Math.max(1, Math.min(300, Number(result.retry_after) || 60)) * 1000;
+            qqReader.appMessage = '短信验证码已发送，请在有效期内填写。';
+          } else if (result.status === 'challenge' && result.captcha_app_id === '1600000770') {
+            qqReader.appStatus = 'challenge'; qqReader.appMessage = '请完成下方官方安全验证，验证成功后继续当前登录步骤。';
+          } else throw new Error('当前验证步骤暂不支持，请在官方QQ阅读App完成验证后重试');
+        } catch (error) {
+          for (const name of Object.keys(payload)) delete payload[name];
+          if (!current()) return;
+          qqReader.appMessage = error.status ? error.message : '登录结果未确认，请稍后重新开始，勿连续重复提交。';
+          await stopQQReaderApp(false);
+          if (error.status === 401) showAuthError(error);
+        } finally {
+          if (current()) {
+            qqReader.appBusy = false; updateQQReaderApp();
+            if (qqReader.appStatus === 'sent') $('qq-reader-phone-code')?.focus({preventScroll:true});
+            if (qqReader.appStatus === 'challenge') void showQQReaderAppCaptcha();
+          }
+        }
+      };
+      const showQQReaderAppCaptcha = async () => {
+        if (qqReader.appStatus !== 'challenge' || qqReader.appBusy || qqReader.appCaptchaLoading || !qqReader.adding) return;
+        const generation = qqReader.appGeneration, operationId = qqReader.appOperation;
+        const appid = consoleAppid, method = qqReader.method;
+        const current = () => generation === qqReader.appGeneration && operationId === qqReader.appOperation
+          && appid === consoleAppid && method === qqReader.method && qqReader.adding && qqReader.appStatus === 'challenge' && activeView === 'bot';
+        qqReader.appCaptchaLoading = true; updateQQReaderApp();
+        try {
+          await loadQQReaderCaptcha();
+          if (!current()) return;
+          destroyQQReaderAppCaptcha();
+          $('qq-reader-app-captcha').hidden = false;
+          qqReader.appCaptcha = new window.TencentCaptcha($('qq-reader-app-captcha'), '1600000770', (result) => {
+            if (!current()) return;
+            if (result?.ret !== 0 || typeof result.ticket !== 'string' || !result.ticket || result.ticket.length > 4096 || typeof result.randstr !== 'string' || !result.randstr || result.randstr.length > 256) {
+              qqReader.appMessage = '官方安全验证未完成，可点击按钮重新验证。'; updateQQReaderApp(); return;
+            }
+            destroyQQReaderAppCaptcha();
+            void submitQQReaderApp('challenge', {ticket:result.ticket, randstr:result.randstr});
+          }, {type:'embed', bizState:''});
+          qqReader.appCaptcha.show();
+        } catch (_) {
+          if (current()) { qqReader.appMessage = '官方验证组件加载失败，请重试，或在官方QQ阅读App完成验证后登录。'; updateQQReaderApp(); }
+        } finally { if (current()) { qqReader.appCaptchaLoading = false; updateQQReaderApp(); } }
+      };
+      const sendQQReaderPhoneCode = async () => {
+        if (qqReader.appBusy || qqReader.appCancel || qqReader.appRetryAt > Date.now()) return;
+        const phone = $('qq-reader-phone')?.value.trim() || '';
+        if (!/^1[0-9]{10}$/.test(phone)) return toast('请填写国内11位手机号');
+        const scope = consoleGeneration, appid = consoleAppid, modalGeneration = qqReader.modalGeneration;
+        await stopQQReaderApp(false, false);
+        if (scope !== consoleGeneration || appid !== consoleAppid || modalGeneration !== qqReader.modalGeneration || qqReader.method !== 'phone' || !qqReader.adding) return;
+        void submitQQReaderApp('send-code', {phone});
+      };
+      const loginQQReaderPhone = (event) => {
+        event.preventDefault();
+        const code = $('qq-reader-phone-code')?.value.trim() || '';
+        if (!code || code.length > 16) return toast('请填写收到的短信验证码');
+        if ($('qq-reader-phone-code')) $('qq-reader-phone-code').value = '';
+        void submitQQReaderApp('phone', {code});
+      };
+      const loginQQReaderPassword = (event) => {
+        event.preventDefault();
+        const input = $('qq-reader-app-password');
+        const account = $('qq-reader-app-account')?.value.trim() || '';
+        const password = input?.value || '';
+        if (input) input.value = '';
+        if (!account || !password) return toast('请填写账号和密码');
+        void submitQQReaderApp('password', {account, password});
+      };
+
       const rememberQQReaderFocus = (target) => {
         qqReader.modalFocus = {node:target, id:target?.id || '', accountId:target?.dataset?.qqReaderOpen || target?.dataset?.qqReaderRelogin || ''};
         qqReader.modalRestoreFocus = true;
@@ -1396,7 +1581,7 @@
         qqReader.auth = {...auth, accounts:auth.accounts.map((account) => ({...account, selected:String(account.id) === String(auth.selected_id || '')}))};
         if (!qqReader.adding && qqReader.detailId && !qqReaderAccount()) qqReader.detailId = '';
         if (!$('qq-reader-accounts')) {
-          node.innerHTML = `<div id="qq-reader-list"><div class="qq-reader-toolbar"><span id="qq-reader-summary"></span><button class="outline-button" id="qq-reader-add" type="button">添加账号</button></div><div id="qq-reader-accounts" class="qq-reader-accounts"></div></div><dialog id="qq-reader-account-dialog" class="qq-reader-modal" aria-labelledby="qq-reader-modal-title" aria-modal="true" tabindex="-1"><div class="qq-reader-modal-head"><h3 id="qq-reader-modal-title">QQ阅读账号详情</h3><button class="qq-reader-modal-close" id="qq-reader-modal-close" type="button" aria-label="关闭账号窗口">×</button></div><div class="qq-reader-modal-body"><section id="qq-reader-detail" class="qq-reader-detail" hidden></section><section id="qq-reader-add-panel" class="qq-reader-add-panel" hidden><p id="qq-reader-relogin-target" class="qq-reader-field-hint" hidden></p><div class="qq-auth-tabs" role="group" aria-label="选择QQ阅读登录方式"><button class="qq-auth-tab active" id="qq-reader-method-cookie" type="button" aria-pressed="true">手动配置</button><button class="qq-auth-tab" id="qq-reader-method-scan" type="button" aria-pressed="false">扫码登录</button></div><div id="qq-reader-manual-panel"><label class="qq-reader-field-label" for="qq-reader-cookie">Cookie</label><textarea id="qq-reader-cookie" class="qq-reader-cookie" rows="3" autocomplete="off" spellcheck="false" placeholder="粘贴含 ywguid / ywkey 的 Cookie"></textarea><p class="qq-reader-field-hint">也可以直接填写下面两个字段。</p><div class="qq-auth-row"><input type="text" id="qq-ywguid" placeholder="ywguid / uid" autocomplete="off" aria-label="QQ阅读账号ID"><div class="qq-reader-new-key"><input type="password" id="qq-ywkey" placeholder="ywkey / usid" autocomplete="off" aria-label="QQ阅读密钥"><button class="text-button" id="qq-reader-new-key-toggle" type="button" aria-pressed="false">显示</button></div></div><div class="qq-auth-actions"><button class="primary-button" id="qq-auth-save" type="button">添加并使用</button></div></div><div id="qq-reader-scan-panel" class="qq-reader-scan-panel" hidden><button class="outline-button" id="qq-reader-scan-start" type="button">获取二维码</button><img class="qq-reader-qr-image" id="qq-reader-qr-image" alt="QQ阅读登录二维码" hidden><p id="qq-reader-qr-message" class="qq-reader-field-hint" aria-live="polite"></p><button class="text-button" id="qq-reader-scan-cancel" type="button" hidden>取消扫码</button></div></section></div></dialog>`;
+          node.innerHTML = `<div id="qq-reader-list"><div class="qq-reader-toolbar"><span id="qq-reader-summary"></span><button class="outline-button" id="qq-reader-add" type="button">添加账号</button></div><div id="qq-reader-accounts" class="qq-reader-accounts"></div></div><dialog id="qq-reader-account-dialog" class="qq-reader-modal" aria-labelledby="qq-reader-modal-title" aria-modal="true" tabindex="-1"><div class="qq-reader-modal-head"><h3 id="qq-reader-modal-title">QQ阅读账号详情</h3><button class="qq-reader-modal-close" id="qq-reader-modal-close" type="button" aria-label="关闭账号窗口">×</button></div><div class="qq-reader-modal-body"><section id="qq-reader-detail" class="qq-reader-detail" hidden></section><section id="qq-reader-add-panel" class="qq-reader-add-panel" hidden><p id="qq-reader-relogin-target" class="qq-reader-field-hint" hidden></p><div class="qq-auth-tabs" role="group" aria-label="选择QQ阅读登录方式"><button class="qq-auth-tab active" id="qq-reader-method-cookie" type="button" aria-pressed="true">手动配置</button><button class="qq-auth-tab" id="qq-reader-method-scan" type="button" aria-pressed="false">扫码登录</button><button class="qq-auth-tab" id="qq-reader-method-phone" type="button" aria-pressed="false">手机验证码</button><button class="qq-auth-tab" id="qq-reader-method-password" type="button" aria-pressed="false">账号密码</button></div><div id="qq-reader-manual-panel"><label class="qq-reader-field-label" for="qq-reader-cookie">Cookie</label><textarea id="qq-reader-cookie" class="qq-reader-cookie" rows="3" autocomplete="off" spellcheck="false" placeholder="粘贴含 ywguid / ywkey 的 Cookie"></textarea><p class="qq-reader-field-hint">也可以直接填写下面两个字段。</p><div class="qq-auth-row"><input type="text" id="qq-ywguid" placeholder="ywguid / uid" autocomplete="off" aria-label="QQ阅读账号ID"><div class="qq-reader-new-key"><input type="password" id="qq-ywkey" placeholder="ywkey / usid" autocomplete="off" aria-label="QQ阅读密钥"><button class="text-button" id="qq-reader-new-key-toggle" type="button" aria-pressed="false">显示</button></div></div><div class="qq-auth-actions"><button class="primary-button" id="qq-auth-save" type="button">添加并使用</button></div></div><div id="qq-reader-scan-panel" class="qq-reader-scan-panel" hidden><button class="outline-button" id="qq-reader-scan-start" type="button">获取二维码</button><img class="qq-reader-qr-image" id="qq-reader-qr-image" alt="QQ阅读登录二维码" hidden><p id="qq-reader-qr-message" class="qq-reader-field-hint" aria-live="polite"></p><button class="text-button" id="qq-reader-scan-cancel" type="button" hidden>取消扫码</button></div><form id="qq-reader-phone-panel" class="qq-reader-app-panel" hidden><label class="qq-reader-field-label" for="qq-reader-phone">国内手机号</label><div class="qq-reader-code-row"><input class="qq-reader-app-input" id="qq-reader-phone" type="tel" inputmode="tel" autocomplete="tel-national" maxlength="11" placeholder="11位手机号" required><button class="outline-button" id="qq-reader-send-code" type="button">发送验证码</button></div><p class="qq-reader-field-hint">未注册为阅文通行证的手机号，登录时将自动注册。</p><label class="qq-reader-field-label" for="qq-reader-phone-code">短信验证码</label><input class="qq-reader-app-input" id="qq-reader-phone-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="填写收到的验证码" required><div class="qq-auth-actions"><button class="primary-button" id="qq-reader-phone-login" type="submit">登录并保存</button></div></form><form id="qq-reader-password-panel" class="qq-reader-app-panel" hidden><label class="qq-reader-field-label" for="qq-reader-app-account">账号</label><input class="qq-reader-app-input" id="qq-reader-app-account" type="text" autocomplete="username" maxlength="128" placeholder="官方QQ阅读App支持的账号" required><label class="qq-reader-field-label" for="qq-reader-app-password">密码</label><input class="qq-reader-app-input" id="qq-reader-app-password" type="password" autocomplete="current-password" maxlength="1024" required><p class="qq-reader-field-hint">密码提交后立即清空，不保存明文；如需额外验证，请按官方提示完成。</p><div class="qq-auth-actions"><button class="primary-button" id="qq-reader-password-login" type="submit">登录并保存</button></div></form><p id="qq-reader-app-status" class="qq-reader-field-hint" role="status" aria-live="polite" hidden></p><div id="qq-reader-app-captcha" class="qq-reader-app-captcha" hidden></div><div class="qq-auth-actions"><button class="outline-button" id="qq-reader-app-verify" type="button" hidden>进行官方安全验证</button><button class="text-button" id="qq-reader-app-cancel" type="button" hidden>取消本次登录</button></div></section></div></dialog>`;
           const modal = $('qq-reader-account-dialog'); document.body.appendChild(modal);
           let backdropDown = false;
           const outside = (event) => { const rect = modal.getBoundingClientRect(); return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom; };
@@ -1408,6 +1593,13 @@
           $('qq-reader-modal-close').addEventListener('click', () => backQQReaderList());
           $('qq-reader-method-cookie').addEventListener('click', () => setQQReaderMethod('cookie'));
           $('qq-reader-method-scan').addEventListener('click', () => setQQReaderMethod('scan'));
+          $('qq-reader-method-phone').addEventListener('click', () => setQQReaderMethod('phone'));
+          $('qq-reader-method-password').addEventListener('click', () => setQQReaderMethod('password'));
+          $('qq-reader-send-code').addEventListener('click', sendQQReaderPhoneCode);
+          $('qq-reader-phone-panel').addEventListener('submit', loginQQReaderPhone);
+          $('qq-reader-password-panel').addEventListener('submit', loginQQReaderPassword);
+          $('qq-reader-app-verify').addEventListener('click', () => void showQQReaderAppCaptcha());
+          $('qq-reader-app-cancel').addEventListener('click', () => void stopQQReaderApp());
           $('qq-reader-new-key-toggle').addEventListener('click', (event) => { const input = $('qq-ywkey'); const shown = input.type === 'password'; input.type = shown ? 'text' : 'password'; event.currentTarget.textContent = shown ? '隐藏' : '显示'; event.currentTarget.setAttribute('aria-pressed', String(shown)); });
           $('qq-auth-save').addEventListener('click', saveQQAuth);
           $('qq-reader-scan-start').addEventListener('click', startQQReaderScan);
@@ -1420,7 +1612,7 @@
           const vip = qqReaderVip(account);
           return `<article class="qq-reader-account ${account.selected ? 'is-current' : ''} ${account.enabled === false ? 'is-disabled' : ''}"><div class="qq-reader-account-top"><span class="tag ${account.selected ? 'ok' : account.enabled === false ? 'off' : ''}">${account.selected ? '当前使用' : account.enabled === false ? '已停用' : '已启用'}</span><button class="switch qq-reader-account-switch ${account.enabled !== false ? 'on' : ''}" type="button" data-qq-reader-enable="${esc(account.id)}" aria-label="${account.enabled === false ? '启用' : '停用'}${esc(account.nickname || 'QQ阅读账号')}" aria-pressed="${account.enabled !== false}" ${qqReaderEditable() && !qqReader.mutation ? '' : 'disabled'}><span></span></button></div><button class="qq-reader-account-open" type="button" data-qq-reader-open="${esc(account.id)}" aria-expanded="${!qqReader.adding && String(account.id) === qqReader.detailId}">${qqReaderAvatarHtml(account)}<span><strong>${esc(account.nickname || '书友用户')}</strong><small>${esc(account.ywguid || '')}</small></span><span class="qq-reader-arrow" aria-hidden="true">›</span></button><div class="qq-reader-account-vip"><span class="${vip.active ? 'is-vip' : ''}">${esc(vip.label)}</span><small>到期 ${esc(vip.expires)}</small>${account.auth_status === 'invalid' && qqReaderEditable() ? `<button class="outline-button" type="button" data-qq-reader-relogin="${esc(account.id)}" ${qqReader.mutation ? 'disabled' : ''}>重新登录</button>` : ''}</div></article>`;
         }).join('') || '<div class="empty qq-reader-empty">还没有QQ阅读账号，请添加账号。</div>';
-        $('qq-reader-accounts').querySelectorAll('[data-qq-reader-open]').forEach((button) => button.addEventListener('click', () => { rememberQQReaderFocus(button); void stopQQReaderScan(); qqReader.adding = false; qqReader.detailId = button.dataset.qqReaderOpen; clearQQReaderManual(); renderQQAuthEditor(qqReader.auth); }));
+        $('qq-reader-accounts').querySelectorAll('[data-qq-reader-open]').forEach((button) => button.addEventListener('click', () => { rememberQQReaderFocus(button); void stopQQReaderScan(); void stopQQReaderApp(); qqReader.adding = false; qqReader.detailId = button.dataset.qqReaderOpen; clearQQReaderManual(); renderQQAuthEditor(qqReader.auth); }));
         $('qq-reader-accounts').querySelectorAll('[data-qq-reader-relogin]').forEach((button) => {
           button.addEventListener('click', () => openQQReaderLogin(button.dataset.qqReaderRelogin, button));
         });
@@ -1436,9 +1628,10 @@
           : '请使用原账号登录';
         $('qq-auth-save').textContent = relogin ? '更新登录状态' : '添加并使用';
         $('qq-auth-save').disabled = !qqReaderEditable() || qqReader.mutation;
-        ['cookie', 'scan'].forEach((method) => { $(`qq-reader-method-${method}`).disabled = qqReader.mutation; });
+        qqReaderMethods.forEach((method) => { $(`qq-reader-method-${method}`).disabled = qqReader.mutation; });
         renderQQReaderDetail();
         updateQQReaderScan();
+        updateQQReaderApp();
         syncQQReaderModal();
       };
       const maskQQReaderManualKey = () => {
@@ -1453,17 +1646,20 @@
         maskQQReaderManualKey();
       };
       const backQQReaderList = (restoreFocus = true) => {
-        hideQQReaderKey(); void stopQQReaderScan(); clearQQReaderManual(); qqReader.adding = false; qqReader.detailId = ''; qqReader.modalRestoreFocus = restoreFocus !== false;
+        hideQQReaderKey(); void stopQQReaderScan(); void stopQQReaderApp(); clearQQReaderManual(); qqReader.adding = false; qqReader.detailId = ''; qqReader.modalRestoreFocus = restoreFocus !== false;
         if (qqReader.auth) renderQQAuthEditor(qqReader.auth); else syncQQReaderModal();
       };
       const setQQReaderMethod = (method) => {
         if (qqReader.mutation) return;
-        const next = ['cookie', 'scan'].includes(method) ? method : 'cookie';
-        if (next !== qqReader.method) { if (next !== 'scan') void stopQQReaderScan(); clearQQReaderManual(); }
+        const next = qqReaderMethods.includes(method) ? method : 'cookie';
+        if (next !== qqReader.method) { if (next !== 'scan') void stopQQReaderScan(); void stopQQReaderApp(); clearQQReaderManual(); }
         qqReader.method = next;
-        ['cookie', 'scan'].forEach((value) => { const button = $(`qq-reader-method-${value}`); button?.classList.toggle('active', next === value); button?.setAttribute('aria-pressed', String(next === value)); });
+        qqReaderMethods.forEach((value) => { const button = $(`qq-reader-method-${value}`); button?.classList.toggle('active', next === value); button?.setAttribute('aria-pressed', String(next === value)); });
         if ($('qq-reader-manual-panel')) $('qq-reader-manual-panel').hidden = next !== 'cookie';
         if ($('qq-reader-scan-panel')) $('qq-reader-scan-panel').hidden = next !== 'scan';
+        if ($('qq-reader-phone-panel')) $('qq-reader-phone-panel').hidden = next !== 'phone';
+        if ($('qq-reader-password-panel')) $('qq-reader-password-panel').hidden = next !== 'password';
+        updateQQReaderApp();
       };
       const openQQReaderLogin = (accountId, trigger) => {
         if (!qqReaderEditable() || qqReader.mutation) return;
@@ -1471,6 +1667,7 @@
         if (trigger) rememberQQReaderFocus(trigger);
         hideQQReaderKey();
         void stopQQReaderScan();
+        void stopQQReaderApp();
         clearQQReaderManual();
         qqReader.detailId = String(accountId || '');
         qqReader.adding = true;
@@ -1527,7 +1724,7 @@
         qqReader.mutation = true;
         qqReader.request += 1;
         $('qq-auth-save').disabled = true;
-        ['cookie', 'scan'].forEach((method) => { $(`qq-reader-method-${method}`).disabled = true; });
+        qqReaderMethods.forEach((method) => { $(`qq-reader-method-${method}`).disabled = true; });
         try {
           await api('qq-reader-auth', {method:'POST', body:JSON.stringify(payload)});
           if (!current()) return;
@@ -2313,7 +2510,7 @@
 
       const leaveQQReader = () => backQQReaderList(false);
       window.addEventListener('pagehide', () => {
-        hideQQReaderKey(); clearQQReaderManual();
+        hideQQReaderKey(); clearQQReaderManual(); void stopQQReaderApp(true, true, true);
         qqReader.adding = false; qqReader.detailId = ''; qqReader.modalRestoreFocus = false; syncQQReaderModal();
         if (qqReader.scanId || qqReader.scanStarting) fetch(botApiUrl('qq-reader-auth/scan'), {method:'DELETE', credentials:'same-origin', keepalive:true, headers:{'Content-Type':'application/json'}, body:JSON.stringify({scan_id:qqReader.scanId})}).catch(() => {});
         qqReader.scanIntent += 1; qqReader.scanGeneration += 1; qqReader.scanStarting = false;

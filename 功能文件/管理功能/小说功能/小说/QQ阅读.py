@@ -75,7 +75,8 @@ try:
 except Exception:
     百度网盘 = None
 
-from Crypto.Cipher import AES, DES, DES3
+from Crypto.Cipher import AES, DES, DES3, PKCS1_v1_5
+from Crypto.PublicKey import RSA
 from Crypto.Hash import MD2, MD4
 from Crypto.Util import Counter
 
@@ -3959,12 +3960,21 @@ class QQ阅读重登账号错误(ValueError):
 
 def 保存QQ阅读账号(
     配置: Any, 登录态: dict[str, Any], 账号ID: str = "", 设为当前: bool = True,
-) -> dict[str, Any]:
+    *, 保存校验: Callable[[], bool] | None = None,
+) -> dict[str, Any] | None:
     凭据 = _解析QQ阅读账号项(登录态)
     if not 凭据:
         raise ValueError("QQ阅读登录态格式无效")
     with _QQ阅读账号状态锁:
-        状态 = _读取QQ阅读账号状态(配置)
+        if 保存校验 is None:
+            状态 = _读取QQ阅读账号状态(配置)
+        else:
+            if not 保存校验():
+                return None
+            原始状态 = 读取运行状态值(配置, QQ阅读登录态命名空间, QQ阅读登录态状态键, None)
+            状态 = _解析QQ阅读账号状态(原始状态 or "")
+            if not 保存校验():
+                return None
         目标ID = 账号ID or 凭据["id"]
         原值 = next((项 for 项 in 状态["accounts"] if 项["id"] == 目标ID), None)
         if 账号ID and (原值 is None or 原值["ywguid"] != 凭据["ywguid"]):
@@ -3984,7 +3994,18 @@ def 保存QQ阅读账号(
             状态["accounts"].append(凭据)
         if not 账号ID and (设为当前 or not 状态["selected_id"]):
             状态["selected_id"] = 凭据["id"]
-        _写入QQ阅读账号状态(配置, 状态)
+        if 保存校验 is None:
+            _写入QQ阅读账号状态(配置, 状态)
+        else:
+            if not 已配置运行状态数据库(配置):
+                raise ValueError("数据库未配置")
+            if not 保存校验():
+                return None
+            新状态 = json.dumps(状态, ensure_ascii=True, separators=(",", ":"))
+            if not 比较并更新运行状态值(
+                    配置, QQ阅读登录态命名空间,
+                    {QQ阅读登录态状态键: 原始状态}, {QQ阅读登录态状态键: 新状态}):
+                raise ValueError("QQ阅读登录过程或账号状态已更新")
         return _QQ阅读账号摘要(状态)
 
 
@@ -6218,3 +6239,235 @@ class QQ阅读扫码登录客户端:
                 session.cookie_jar.clear()
             finally:
                 await session.close()
+
+
+class QQ阅读App登录客户端(QQ阅读扫码登录客户端):
+    """官方 App 短信及阅文账号密码登录；临时票据只保存在本实例内。"""
+
+    _密码公钥 = (
+        "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC+ca+tWW42rQyjC4r4iefGj+vNpZWe4"
+        "frxl/u1CBYxjCwMT1E+v6PxEPf0CKya7o7SfAcNsKhiN6YIRYMXnEvvRsZRlrvA0Uic"
+        "WZMCLBAMI6TnCz2vlKfjolORmp112j4iOCH6S+v/UomGuMvyW1KuOM0ttpEDkW/NiKNke0rJQQIDAQAB"
+    )
+    _验证码AppID = "1600000770"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._expires_at = time.monotonic() + 300
+        self._busy = False
+        self._phone = ""
+        self._phone_key = ""
+        self._username = ""
+        self._encrypted_password = ""
+        self._challenge: dict[str, str] = {}
+
+    @classmethod
+    def _加密密码(cls, 密码: str) -> str:
+        if not isinstance(密码, str):
+            raise ValueError("qqreader_app_password_invalid")
+        try:
+            raw = 密码.encode("utf-8")
+        except UnicodeError:
+            raise ValueError("qqreader_app_password_invalid") from None
+        if not 1 <= len(raw) <= 117:
+            raise ValueError("qqreader_app_password_invalid")
+        public_key = RSA.import_key(base64.b64decode(cls._密码公钥))
+        # SDK RSA/ECB/PKCS1Padding + Android Base64.DEFAULT（76字符换行及末尾LF）。
+        return base64.encodebytes(PKCS1_v1_5.new(public_key).encrypt(raw)).decode("ascii")
+
+    @staticmethod
+    def _临时票据有效(value: Any) -> bool:
+        return (isinstance(value, str) and 0 < len(value) <= 8192
+                and not any(ord(ch) < 32 or ord(ch) == 127 for ch in value))
+
+    async def _开始操作(self) -> None:
+        if self._closed:
+            raise RuntimeError("qqreader_app_closed")
+        if time.monotonic() >= self._expires_at:
+            await self.关闭()
+            raise RuntimeError("qqreader_app_session_expired")
+        if self._busy:
+            raise RuntimeError("qqreader_app_busy")
+        self._busy = True
+
+    def _剩余时间(self) -> int:
+        return max(0, int(self._expires_at - time.monotonic()))
+
+    async def _请求App(self, endpoint: str, 字段: dict[str, str]) -> dict[str, Any]:
+        if endpoint not in {"sendphonecode", "phonecodelogin", "staticlogin", "checkcodelogin"}:
+            raise RuntimeError("qqreader_app_endpoint_invalid")
+        if self._closed or time.monotonic() >= self._expires_at:
+            raise RuntimeError("qqreader_app_session_expired")
+        if self._session is None:
+            self._session = aiohttp.ClientSession(
+                headers={"Referer": "http://android.qidian.com"},
+                timeout=aiohttp.ClientTimeout(total=20, sock_connect=5, sock_read=12),
+                connector=aiohttp.TCPConnector(limit=2), cookie_jar=aiohttp.DummyCookieJar(),
+            )
+            if hasattr(self._session, "_retry_connection"):
+                self._session._retry_connection = False
+        params = {**self._基础参数(), **字段}
+        self._设置诊断阶段(endpoint)
+        try:
+            async with self._session.post(
+                self._接口地址 + "/sdk/" + endpoint, data=params, allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=min(20, max(0.001, self._expires_at - time.monotonic()))),
+            ) as response:
+                self.HTTP状态 = response.status
+                if response.status != 200:
+                    raise RuntimeError("qqreader_app_http_error")
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    size += len(chunk)
+                    if size > 1024 * 1024:
+                        raise RuntimeError("qqreader_app_response_large")
+                    chunks.append(chunk)
+            if self._closed:
+                raise RuntimeError("qqreader_app_closed")
+            try:
+                result = json.loads(b"".join(chunks).decode("utf-8"))
+            except (ValueError, UnicodeError, RecursionError):
+                raise RuntimeError("qqreader_app_json_invalid") from None
+            if not isinstance(result, dict):
+                raise RuntimeError("qqreader_app_json_invalid")
+            self.业务码 = self._数字码(result.get("code"))
+            if self.业务码 != "0":
+                raise RuntimeError("qqreader_app_rejected")
+            if not isinstance(result.get("data"), dict):
+                raise RuntimeError("qqreader_app_data_invalid")
+            return result["data"]
+        finally:
+            params.clear()
+
+    def _后续动作(self, data: dict[str, Any]) -> str:
+        action = data.get("nextAction")
+        if action is None:
+            return "0"
+        action = self._数字码(action)
+        if action is None:
+            raise RuntimeError("qqreader_app_action_required")
+        return action
+
+    def _保存挑战(self, data: dict[str, Any], 动作: str) -> dict[str, Any]:
+        session_key = data.get("sessionKey")
+        if not self._临时票据有效(session_key):
+            raise RuntimeError("qqreader_app_session_missing")
+        self._challenge = {"action": 动作, "session_key": session_key}
+        self.status = "challenge"
+        return {"status": "challenge", "captcha_app_id": self._验证码AppID,
+                "expires_in": self._剩余时间()}
+
+    def _解析发码(self, data: dict[str, Any]) -> dict[str, Any]:
+        action = self._后续动作(data)
+        if action == "11":
+            return self._保存挑战(data, "send_phone")
+        if action != "0":
+            raise RuntimeError("qqreader_app_action_required")
+        phone_key = data.get("sessionKey")
+        if not self._临时票据有效(phone_key):
+            raise RuntimeError("qqreader_app_session_missing")
+        self._phone_key = phone_key
+        self.status = "sent"
+        return {"status": "sent", "retry_after": 60, "expires_in": self._剩余时间()}
+
+    def _解析登录(self, data: dict[str, Any], *, 密码流程: bool) -> dict[str, Any]:
+        action = self._后续动作(data)
+        if action == "11" and 密码流程:
+            return self._保存挑战(data, "password")
+        if action != "0":
+            # 旧图码、安全短信等要求交回官方认证，不猜测或绕过额外验证。
+            raise RuntimeError("qqreader_app_action_required")
+        guid, key = data.get("ywGuid"), data.get("ywKey")
+        if type(guid) is int:
+            guid = str(guid)
+        if (not isinstance(guid, str) or not re.fullmatch(r"[1-9][0-9]{5,31}", guid)
+                or not isinstance(key, str) or not re.fullmatch(r"[^\s;,\"']{6,256}", key)
+                or any(ord(ch) < 33 or ord(ch) == 127 for ch in key)):
+            raise RuntimeError("qqreader_app_credentials_invalid")
+        login: dict[str, Any] = {"ywguid": guid, "ywkey": key}
+        renewal = _提取QQ阅读App续期(data, guid)
+        if renewal:
+            login["renewal"] = renewal
+        self.status = "confirmed"
+        return {"status": "success", "login": login}
+
+    async def _执行动作(self, endpoint: str, 字段: dict[str, str], *, 发码: bool = False) -> dict[str, Any]:
+        try:
+            data = await self._请求App(endpoint, 字段)
+            result = self._解析发码(data) if 发码 else self._解析登录(data, 密码流程=bool(self._username))
+            if result["status"] == "success":
+                await self.关闭()
+            return result
+        except BaseException:
+            await self.关闭()
+            raise
+        finally:
+            字段.clear()
+            self._busy = False
+
+    async def 发送手机验证码(self, 手机号: str) -> dict[str, Any]:
+        if not isinstance(手机号, str) or not re.fullmatch(r"1[3-9][0-9]{9}", 手机号):
+            raise ValueError("qqreader_app_phone_invalid")
+        if self.status != "created":
+            raise RuntimeError("qqreader_app_send_already_started")
+        await self._开始操作()
+        self._phone = 手机号
+        # 官方 SDK 国内86分支使用裸号码，发码与登录保持同一输入。
+        # needRegister=1 是已核实 App 流程；未注册手机号会自动注册，界面须先提示。
+        return await self._执行动作("sendphonecode", {
+            "phone": 手机号, "type": "1", "needRegister": "1",
+        }, 发码=True)
+
+    async def 手机号验证码登录(self, 验证码: str) -> dict[str, Any]:
+        if not isinstance(验证码, str) or not re.fullmatch(r"[0-9]{4,8}", 验证码):
+            raise ValueError("qqreader_app_sms_code_invalid")
+        if self.status != "sent" or not self._phone_key or not self._phone:
+            raise RuntimeError("qqreader_app_phone_not_sent")
+        await self._开始操作()
+        fields = {"phone": self._phone, "phonekey": self._phone_key, "phonecode": 验证码}
+        验证码 = ""
+        return await self._执行动作("phonecodelogin", fields)
+
+    async def 账号密码登录(self, 账号: str, 密码: str) -> dict[str, Any]:
+        if (not isinstance(账号, str) or not 账号.strip() or len(账号.encode("utf-8")) > 512
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in 账号)):
+            raise ValueError("qqreader_app_username_invalid")
+        if self.status != "created":
+            raise RuntimeError("qqreader_app_login_already_started")
+        # 首次 await 之前加密；不保存明文密码，也不将密码两端空白自行裁去。
+        try:
+            encrypted = self._加密密码(密码)
+        finally:
+            密码 = ""
+        await self._开始操作()
+        self._username = 账号.strip()
+        self._encrypted_password = encrypted
+        return await self._执行动作("staticlogin", {
+            "username": self._username, "password": encrypted,
+        })
+
+    async def 提交安全验证(self, ticket: str, randstr: str) -> dict[str, Any]:
+        if not self._临时票据有效(ticket) or not self._临时票据有效(randstr):
+            raise ValueError("qqreader_app_captcha_invalid")
+        if self.status != "challenge" or not self._challenge:
+            raise RuntimeError("qqreader_app_challenge_missing")
+        await self._开始操作()
+        challenge, self._challenge = self._challenge, {}
+        if challenge["action"] == "send_phone":
+            return await self._执行动作("sendphonecode", {
+                "phone": self._phone, "type": "1", "needRegister": "1",
+                "sessionKey": challenge["session_key"], "sig": ticket, "code": randstr,
+            }, 发码=True)
+        return await self._执行动作("checkcodelogin", {
+            "username": self._username, "password": self._encrypted_password,
+            "sessionkey": challenge["session_key"], "loginType": "23", "sig": ticket, "code": randstr,
+        })
+
+    async def 关闭(self) -> None:
+        self._phone = ""
+        self._phone_key = ""
+        self._username = ""
+        self._encrypted_password = ""
+        self._challenge.clear()
+        await super().关闭()

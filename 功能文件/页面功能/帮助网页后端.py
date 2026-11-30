@@ -176,6 +176,8 @@ def _待取消扫码所有者(会话值: str) -> set[str]:
 async def 机器人作用域中间件(request: web.Request, handler: Any) -> web.StreamResponse:
     """每次请求固定机器人身份，选择页面及登录不继承其他页面的身份。"""
     路径 = request.path
+    if 路径.startswith("/api/qq-reader-auth/app-login"):
+        request = request.clone(client_max_size=8192)
     if 路径 in {"/api/zlibrary-accounts/manage", "/api/zlibrary-accounts/import"}:
         request = request.clone(client_max_size=128 * 1024)
     if not 路径.startswith("/api/") or 路径 in {"/api/login", "/api/logout", "/api/bot-profile"}:
@@ -196,7 +198,8 @@ async def 机器人作用域中间件(request: web.Request, handler: Any) -> web
     if 路径 == "/api/message/send" and request.content_type.startswith("multipart/"):
         # 仅文件流不设总量上限；JSON 等结构化消息保留应用的读取预算。
         request = request.clone(client_max_size=0)
-    if request.content_type == "application/json" and request.can_read_body:
+    if (not 路径.startswith("/api/qq-reader-auth/app-login")
+            and request.content_type == "application/json" and request.can_read_body):
         try:
             数据 = await request.json()
         except (ValueError, UnicodeDecodeError):
@@ -1104,9 +1107,11 @@ def 同步控制台会话认证(配置: Any) -> bool:
     一致 = bool(控制台会话认证指纹) and hmac.compare_digest(控制台会话认证指纹, 新指纹)
     if not 一致:
         QQ阅读扫码启动代次.clear()
+        QQ阅读App登录代次.clear()
         晋江扫码启动代次.clear()
         try:
             asyncio.get_running_loop().create_task(_取消全部QQ阅读网页扫码())
+            asyncio.get_running_loop().create_task(_取消全部QQ阅读App登录())
             asyncio.get_running_loop().create_task(_取消全部晋江网页扫码())
         except RuntimeError:
             pass
@@ -1205,6 +1210,7 @@ def _清理控制台会话() -> None:
                     _取消夸克网页扫码所有者(会话值)
                 )
                 asyncio.get_running_loop().create_task(_取消QQ阅读网页扫码所有者(会话值))
+                asyncio.get_running_loop().create_task(_取消QQ阅读App登录所有者(会话值))
                 asyncio.get_running_loop().create_task(_取消晋江网页扫码所有者(会话值))
             except RuntimeError:
                 pass
@@ -1976,6 +1982,7 @@ async def _处理控制台退出(request: web.Request) -> web.Response:
     控制台会话最后持久化.pop(会话值, None)
     await _取消夸克网页扫码所有者(会话值)
     await _取消QQ阅读网页扫码所有者(会话值)
+    await _取消QQ阅读App登录所有者(会话值)
     await _取消晋江网页扫码所有者(会话值)
     await _控制台线程执行(_删除持久化控制台会话, 会话值, 配置快照)
     响应 = web.json_response({"ok": True})
@@ -3600,6 +3607,333 @@ async def _处理QQ阅读网页扫码取消(request: web.Request) -> web.Respons
     else:
         await _移除QQ阅读网页扫码会话(scan_id, 所有者)
     return _QQ阅读JSON({"ok": True, "message": "扫码会话已结束"})
+
+
+QQ阅读App登录会话: dict[str, dict[str, Any]] = globals().get("QQ阅读App登录会话") or {}
+QQ阅读App登录代次: dict[str, str] = globals().get("QQ阅读App登录代次") or {}
+QQ阅读App登录取消墓碑: dict[str, float] = globals().get("QQ阅读App登录取消墓碑") or {}
+QQ阅读App登录服务代次: int = int(globals().get("QQ阅读App登录服务代次", 0))
+QQ阅读App登录取消屏障: float = float(globals().get("QQ阅读App登录取消屏障", 0))
+
+
+def _QQ阅读AppJSON(数据: dict[str, Any], 状态码: int = 200) -> web.Response:
+    return web.json_response(数据, status=状态码, headers={
+        "Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer",
+    })
+
+
+def _QQ阅读App所有者(会话值: str) -> str:
+    return hashlib.sha256((会话值 + "\x1f" + 获取当前机器人AppID()).encode("utf-8")).hexdigest()
+
+
+def _QQ阅读App操作ID(值: Any, *, 校验时间: bool = True) -> str:
+    if type(值) is not str or not re.fullmatch(r"[0-9]{13}_[a-f0-9]{32}", 值):
+        raise ValueError("app_operation_invalid")
+    if 校验时间 and not -30 <= time.time() - int(值[:13]) / 1000 <= 300:
+        raise ValueError("app_operation_expired")
+    return 值
+
+
+def _清理QQ阅读App取消墓碑() -> None:
+    现在 = time.time()
+    for 键, 到期 in list(QQ阅读App登录取消墓碑.items()):
+        if 到期 <= 现在:
+            QQ阅读App登录取消墓碑.pop(键, None)
+
+
+def _标记QQ阅读App取消(所有者: str, 操作ID: str) -> None:
+    global QQ阅读App登录取消屏障
+    _清理QQ阅读App取消墓碑()
+    到期 = int(操作ID[:13]) / 1000 + 330
+    if 到期 <= time.time():
+        return
+    键 = 所有者 + ":" + 操作ID
+    if 键 not in QQ阅读App登录取消墓碑 and len(QQ阅读App登录取消墓碑) >= 1024:
+        # 容量满时短暂拒绝新尝试，不丢弃尚有效的取消记录而让迟到请求复活。
+        QQ阅读App登录取消屏障 = max(QQ阅读App登录取消屏障, time.time() + 330)
+        return
+    QQ阅读App登录取消墓碑[键] = 到期
+
+
+def _QQ阅读App仍有效(状态: dict[str, Any]) -> bool:
+    return (
+        not 状态.get("cancelled")
+        and 网页服务启动状态 is True
+        and time.time() < 状态["expires_at"]
+        and 状态["service_generation"] == QQ阅读App登录服务代次
+        and 控制台会话.get(状态["session"], 0) > time.time()
+        and 获取当前机器人AppID() == 状态["appid"]
+        and hmac.compare_digest(状态["auth"], 控制台会话认证指纹)
+        and hmac.compare_digest(状态["auth"], 获取控制台认证指纹(_当前作用域配置()))
+        and QQ阅读App登录代次.get(状态["owner"]) == 状态["operation_id"]
+        and QQ阅读App登录会话.get(状态["owner"]) is 状态
+        and 状态["owner"] + ":" + 状态["operation_id"] not in QQ阅读App登录取消墓碑
+    )
+
+
+async def _移除QQ阅读App登录会话(所有者: str, 操作ID: str = "") -> bool:
+    状态 = QQ阅读App登录会话.get(所有者)
+    if 操作ID:
+        _标记QQ阅读App取消(所有者, 操作ID)
+    if not 状态 or (操作ID and 状态["operation_id"] != 操作ID):
+        return False
+    状态["cancelled"] = True
+    QQ阅读App登录会话.pop(所有者, None)
+    _标记QQ阅读App取消(所有者, 状态["operation_id"])
+    if QQ阅读App登录代次.get(所有者) == 状态["operation_id"]:
+        QQ阅读App登录代次.pop(所有者, None)
+    当前任务 = asyncio.current_task()
+    待结束 = []
+    for 字段 in ("task", "expiry_task"):
+        任务 = 状态.pop(字段, None)
+        if isinstance(任务, asyncio.Task) and 任务 is not 当前任务 and not 任务.done():
+            任务.cancel()
+            待结束.append(任务)
+    if 待结束:
+        await asyncio.gather(*待结束, return_exceptions=True)
+    try:
+        await 状态["client"].关闭()
+    except Exception as exc:
+        logger.debug("QQ阅读App登录关闭失败：错误类型=%s", type(exc).__name__)
+    return True
+
+
+async def _取消QQ阅读App登录所有者(会话值: str) -> None:
+    if not 会话值:
+        return
+    当前AppID = 获取当前机器人AppID()
+    for 所有者, 状态 in list(QQ阅读App登录会话.items()):
+        if 状态["session"] == 会话值 and (not 当前AppID or 状态["appid"] == 当前AppID):
+            await _移除QQ阅读App登录会话(所有者, 状态["operation_id"])
+
+
+async def _取消全部QQ阅读App登录() -> None:
+    global QQ阅读App登录服务代次
+    QQ阅读App登录服务代次 += 1
+    QQ阅读App登录代次.clear()
+    for 所有者, 状态 in list(QQ阅读App登录会话.items()):
+        await _移除QQ阅读App登录会话(所有者, 状态["operation_id"])
+    _清理QQ阅读App取消墓碑()
+
+
+async def _QQ阅读App登录到期(所有者: str, 操作ID: str, 到期: float) -> None:
+    await asyncio.sleep(max(0, 到期 - time.time()))
+    await _移除QQ阅读App登录会话(所有者, 操作ID)
+
+
+async def _读取QQ阅读App请求(request: web.Request, 允许字段: set[str]) -> dict[str, Any]:
+    """不缓存请求正文；登录小包严格限长，密码仅交给客户端首次等待前加密。"""
+    if request.content_type != "application/json":
+        raise ValueError("app_json_invalid")
+
+    def 无重复字段(项目: list[tuple[str, Any]]) -> dict[str, Any]:
+        结果: dict[str, Any] = {}
+        for 键, 值 in 项目:
+            if 键 in 结果:
+                raise ValueError("app_json_invalid")
+            结果[键] = 值
+        return 结果
+
+    async def 读取() -> dict[str, Any]:
+        缓冲 = bytearray()
+        async for 块 in request.content.iter_chunked(2048):
+            缓冲.extend(块)
+            if len(缓冲) > 8192:
+                raise ValueError("app_json_large")
+        数据 = json.loads(缓冲.decode("utf-8"), object_pairs_hook=无重复字段)
+        缓冲.clear()
+        if not isinstance(数据, dict) or set(数据) - (允许字段 | {"operation_id", "appid"}):
+            raise ValueError("app_json_invalid")
+        if "appid" in 数据 and 数据.pop("appid") != 获取当前机器人AppID():
+            raise ValueError("app_scope_invalid")
+        return 数据
+
+    return await asyncio.wait_for(读取(), timeout=10)
+
+
+def _QQ阅读App字符串(数据: dict[str, Any], 字段: str, 上限: int, *, 去空白: bool = True) -> str:
+    值 = 数据.get(字段)
+    if type(值) is not str or not 值 or len(值) > 上限:
+        raise ValueError("app_parameter_invalid")
+    return 值.strip() if 去空白 else 值
+
+
+def _保存QQ阅读App账号(状态: dict[str, Any], 登录态: dict[str, Any]) -> dict[str, Any] | None:
+    if not _QQ阅读App仍有效(状态):
+        return None
+    from 功能文件.管理功能.小说功能.小说 import QQ阅读
+
+    return QQ阅读.保存QQ阅读账号(
+        状态["config"], 登录态, 状态["target_account_id"],
+        保存校验=lambda: _QQ阅读App仍有效(状态),
+    )
+
+
+async def _处理QQ阅读App登录(request: web.Request, 操作: str) -> web.Response:
+    if 网页服务启动状态 is not True:
+        return _QQ阅读AppJSON({"ok": False, "error": "服务正在停止，请稍后重试"}, 409)
+    if not _请求已授权(request):
+        return _QQ阅读AppJSON({"ok": False, "error": "请先登录控制台"}, 401)
+    if not _数据库会话可用():
+        return _QQ阅读AppJSON({"ok": False, "error": "数据库未配置，账号未保存"}, 409)
+    from 功能文件.管理功能.小说功能.小说 import QQ阅读
+
+    服务代次 = QQ阅读App登录服务代次
+    认证 = 控制台会话认证指纹
+    数据: dict[str, Any] = {}
+    状态 = None
+    结束 = False
+    允许字段 = {"send-code": {"phone", "account_id"}, "phone": {"code"},
+                "password": {"account", "password", "account_id"}, "challenge": {"ticket", "randstr"}}
+    try:
+        数据 = await _读取QQ阅读App请求(request, 允许字段[操作])
+        操作ID = _QQ阅读App操作ID(数据.get("operation_id"))
+        会话值 = _取得请求会话(request)
+        所有者 = _QQ阅读App所有者(会话值)
+        _清理QQ阅读App取消墓碑()
+        if (服务代次 != QQ阅读App登录服务代次 or not hmac.compare_digest(认证, 控制台会话认证指纹)
+                or 控制台会话.get(会话值, 0) <= time.time()
+                or not hmac.compare_digest(认证, 获取控制台认证指纹(_当前作用域配置()))
+                or 所有者 + ":" + 操作ID in QQ阅读App登录取消墓碑):
+            return _QQ阅读AppJSON({"ok": False, "error": "登录过程已结束，请重新开始"}, 409)
+        状态 = QQ阅读App登录会话.get(所有者)
+        if 操作 in {"send-code", "password"}:
+            if 状态 or len(QQ阅读App登录会话) >= 128 or time.time() < QQ阅读App登录取消屏障:
+                return _QQ阅读AppJSON({"ok": False, "error": "已有登录过程，请取消后再试"}, 409)
+            账号ID = _QQ阅读重登账号ID(数据)
+            if 操作 == "send-code":
+                手机号 = _QQ阅读App字符串(数据, "phone", 11)
+                if not re.fullmatch(r"1[0-9]{10}", 手机号):
+                    raise ValueError("app_phone_invalid")
+            else:
+                _QQ阅读App字符串(数据, "account", 128)
+                _QQ阅读App字符串(数据, "password", 1024, 去空白=False)
+            状态 = {
+                "owner": 所有者, "session": 会话值, "appid": 获取当前机器人AppID(),
+                "operation_id": 操作ID, "service_generation": 服务代次, "auth": 认证,
+                "config": 获取控制台会话配置快照(), "target_account_id": 账号ID,
+                "client": QQ阅读.QQ阅读App登录客户端(), "status": "created",
+                "method": "phone" if 操作 == "send-code" else "password",
+                "expires_at": min(time.time() + 300, int(操作ID[:13]) / 1000 + 300),
+            }
+            QQ阅读App登录代次[所有者] = 操作ID
+            QQ阅读App登录会话[所有者] = 状态
+            状态["expiry_task"] = asyncio.create_task(_QQ阅读App登录到期(所有者, 操作ID, 状态["expires_at"]))
+        elif not 状态 or 状态["operation_id"] != 操作ID:
+            return _QQ阅读AppJSON({"ok": False, "error": "登录过程已结束，请重新开始"}, 409)
+        if not _QQ阅读App仍有效(状态):
+            结束 = True
+            return _QQ阅读AppJSON({"ok": False, "error": "登录过程已结束，请重新开始"}, 409)
+        if 状态.get("task") is not None:
+            return _QQ阅读AppJSON({"ok": False, "error": "请求正在处理，请稍候"}, 409)
+        if (操作 == "phone" and (状态["status"] != "sent" or 状态["method"] != "phone")) or (操作 == "challenge" and 状态["status"] != "challenge"):
+            return _QQ阅读AppJSON({"ok": False, "error": "当前验证步骤已更新，请重新开始"}, 409)
+        客户端 = 状态["client"]
+        状态["task"] = asyncio.current_task()
+        if 操作 == "send-code":
+            调用 = 客户端.发送手机验证码(手机号)
+        elif 操作 == "phone":
+            验证码 = _QQ阅读App字符串(数据, "code", 16)
+            调用 = 客户端.手机号验证码登录(验证码)
+        elif 操作 == "password":
+            账号 = _QQ阅读App字符串(数据, "account", 128)
+            密码 = _QQ阅读App字符串(数据, "password", 1024, 去空白=False)
+            调用 = 客户端.账号密码登录(账号, 密码)
+            账号 = 密码 = ""
+        else:
+            ticket = _QQ阅读App字符串(数据, "ticket", 4096)
+            randstr = _QQ阅读App字符串(数据, "randstr", 256)
+            调用 = 客户端.提交安全验证(ticket, randstr)
+            ticket = randstr = ""
+        数据.clear()
+        # 密码方法在其首次 await 前完成 App RSA 加密，不跨网络等待保存明文。
+        结果 = await 调用
+        if not _QQ阅读App仍有效(状态):
+            结束 = True
+            return _QQ阅读AppJSON({"ok": False, "error": "登录过程已结束，请重新开始"}, 409)
+        if not isinstance(结果, dict):
+            raise RuntimeError("qqreader_app_result_invalid")
+        当前状态 = 结果.get("status")
+        if 当前状态 == "success":
+            结束 = True
+            登录态 = 结果.pop("login", None)
+            if not isinstance(登录态, dict):
+                raise RuntimeError("qqreader_app_result_invalid")
+            try:
+                摘要 = await _控制台线程执行(_保存QQ阅读App账号, 状态, 登录态)
+            finally:
+                登录态.clear()
+                结果.clear()
+            if 摘要 is None:
+                return _QQ阅读AppJSON({"ok": False, "error": "登录过程已结束，请重新开始"}, 409)
+            return _QQ阅读AppJSON({"ok": True, "status": "success", "operation_id": 操作ID,
+                "account_id": str(状态["target_account_id"] or 摘要.get("selected_id") or ""),
+                "message": "账号已重新登录" if 状态["target_account_id"] else "QQ阅读账号已添加并设为当前账号"})
+        if 当前状态 == "challenge" and 结果.get("captcha_app_id") == "1600000770":
+            状态["status"] = "challenge"
+            return _QQ阅读AppJSON({"ok": True, "status": "challenge", "operation_id": 操作ID,
+                "captcha_app_id": "1600000770", "expires_in": max(0, int(状态["expires_at"] - time.time()))})
+        if 当前状态 == "sent":
+            状态["status"] = "sent"
+            return _QQ阅读AppJSON({"ok": True, "status": "sent", "operation_id": 操作ID,
+                "retry_after": 60, "expires_in": max(0, int(状态["expires_at"] - time.time()))})
+        raise RuntimeError("qqreader_app_result_invalid")
+    except asyncio.CancelledError:
+        结束 = True
+        raise
+    except QQ阅读.QQ阅读重登账号错误:
+        结束 = True
+        return _QQ阅读AppJSON({"ok": False, "error": QQ阅读重登失败文案}, 409)
+    except (ValueError, UnicodeError, TimeoutError):
+        结束 = True
+        return _QQ阅读AppJSON({"ok": False, "error": "登录参数无效或已过期，请检查后重新开始"}, 400)
+    except Exception as exc:
+        结束 = True
+        原因 = exc.args[0] if isinstance(exc, RuntimeError) and len(exc.args) == 1 and type(exc.args[0]) is str else ""
+        提示 = {
+            "qqreader_app_action_required": "请先在官方QQ阅读App完成额外验证，再重新登录",
+            "qqreader_app_credentials_invalid": "账号、密码或验证码不正确，请检查后重试",
+            "qqreader_app_rejected": "登录请求未通过，请在官方QQ阅读App确认后重试",
+            "qqreader_app_cooldown": "操作频繁，请稍后再试",
+            "qqreader_app_session_expired": "登录过程已过期，请重新开始",
+        }.get(原因, "QQ阅读App登录失败，请稍后重新开始")
+        logger.warning("帮助控制台 QQ阅读App登录失败：阶段=%s，错误类型=%s", 操作, type(exc).__name__)
+        return _QQ阅读AppJSON({"ok": False, "error": 提示}, 409)
+    finally:
+        数据.clear()
+        if 状态 is not None and 状态.get("task") is asyncio.current_task():
+            状态.pop("task", None)
+        if 结束 and 状态 is not None:
+            await _移除QQ阅读App登录会话(状态["owner"], 状态["operation_id"])
+
+
+async def _处理QQ阅读App发送验证码(request: web.Request) -> web.Response:
+    return await _处理QQ阅读App登录(request, "send-code")
+
+
+async def _处理QQ阅读App手机登录(request: web.Request) -> web.Response:
+    return await _处理QQ阅读App登录(request, "phone")
+
+
+async def _处理QQ阅读App密码登录(request: web.Request) -> web.Response:
+    return await _处理QQ阅读App登录(request, "password")
+
+
+async def _处理QQ阅读App安全验证(request: web.Request) -> web.Response:
+    return await _处理QQ阅读App登录(request, "challenge")
+
+
+async def _处理QQ阅读App登录取消(request: web.Request) -> web.Response:
+    if not _请求已授权(request):
+        return _QQ阅读AppJSON({"ok": False, "error": "请先登录控制台"}, 401)
+    try:
+        数据 = await _读取QQ阅读App请求(request, set())
+        操作ID = _QQ阅读App操作ID(数据.get("operation_id"), 校验时间=False)
+    except (ValueError, UnicodeError, TimeoutError):
+        return _QQ阅读AppJSON({"ok": False, "error": "登录参数无效"}, 400)
+    await _移除QQ阅读App登录会话(_QQ阅读App所有者(_取得请求会话(request)), 操作ID)
+    return _QQ阅读AppJSON({"ok": True, "message": "登录过程已结束"})
+
 
 
 def _STVJSON(数据: dict[str, Any], 状态码: int = 200) -> web.Response:

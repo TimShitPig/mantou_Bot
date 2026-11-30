@@ -130,6 +130,11 @@ def _注册路由(app: web.Application) -> None:
         ("post", "/api/qq-reader-auth/scan", 后端._处理QQ阅读网页扫码开始),
         ("get", "/api/qq-reader-auth/scan", 后端._处理QQ阅读网页扫码状态),
         ("delete", "/api/qq-reader-auth/scan", 后端._处理QQ阅读网页扫码取消),
+        ("post", "/api/qq-reader-auth/app-login/send-code", 后端._处理QQ阅读App发送验证码),
+        ("post", "/api/qq-reader-auth/app-login/phone", 后端._处理QQ阅读App手机登录),
+        ("post", "/api/qq-reader-auth/app-login/password", 后端._处理QQ阅读App密码登录),
+        ("post", "/api/qq-reader-auth/app-login/challenge", 后端._处理QQ阅读App安全验证),
+        ("delete", "/api/qq-reader-auth/app-login", 后端._处理QQ阅读App登录取消),
         ("get", "/api/jinjiang-auth", 后端._处理晋江登录态),
         ("post", "/api/jinjiang-auth", 后端._处理晋江登录态保存),
         ("delete", "/api/jinjiang-auth", 后端._处理晋江登录态删除),
@@ -291,10 +296,13 @@ async def 启动帮助网页服务(配置: Any = None, *, 插件版本: str = ""
 
 
 async def 停止帮助网页服务(服务: 帮助网页服务 | None, *, 保留会话: bool = False) -> None:
+    if 后端.当前帮助网页服务 is 服务:
+        后端.网页服务启动状态 = False
     try:
         await QQ阅读开放接口.停止接口服务(保留任务=保留会话)
         await 后端._取消全部夸克网页扫码()
         await 后端._取消全部QQ阅读网页扫码()
+        await 后端._取消全部QQ阅读App登录()
         await 后端._取消全部晋江网页扫码()
         await 后端.停止实时连接()
         if 服务 is not None:

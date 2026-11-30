@@ -333,7 +333,7 @@
      .qq-reader-modal-body { min-height:0; padding:22px 24px 24px; overflow:auto; overscroll-behavior:contain; }
      .qq-reader-detail,.qq-reader-add-panel { display:grid; gap:16px; min-width:0; }
      @media(max-width:520px) { .qq-reader-modal { width:calc(100vw - 20px); max-height:calc(100vh - 24px); max-height:calc(100dvh - 24px); border-radius:13px; } .qq-reader-modal-head { padding:15px 16px; } .qq-reader-modal-body { padding:17px 16px 20px; } }
-     #qq-reader-list[hidden],.qq-reader-detail[hidden],.qq-reader-add-panel[hidden],#qq-reader-manual-panel[hidden],.qq-reader-scan-panel[hidden],.qq-reader-qr-image[hidden] { display:none !important; }
+     #qq-reader-list[hidden],.qq-reader-detail[hidden],.qq-reader-add-panel[hidden],#qq-reader-manual-panel[hidden],.qq-reader-app-panel[hidden],#qq-reader-app-captcha[hidden],.qq-reader-scan-panel[hidden],.qq-reader-qr-image[hidden] { display:none !important; }
      .qq-reader-detail-head { display:flex; align-items:center; gap:11px; min-width:0; }
      .qq-reader-detail-head .qq-reader-avatar { width:46px; height:46px; flex-basis:46px; }
      .qq-reader-detail-copy { display:grid; gap:3px; min-width:0; flex:1; }
@@ -368,6 +368,13 @@
      .qq-reader-new-key input { width:100%; min-width:0; flex:1; }
      .qq-reader-new-key .text-button { flex:0 0 auto; margin:0; }
      .qq-auth-actions { display:flex; align-items:center; gap:9px; flex-wrap:wrap; }
+     .qq-reader-app-panel { display:grid; gap:9px; min-width:0; }
+     .qq-reader-app-input { width:100%; min-width:0; min-height:38px; padding:8px 10px; border:1px solid var(--line); border-radius:7px; background:var(--panel); color:var(--ink); font:inherit; font-size:12px; }
+     .qq-reader-app-input:focus { border-color:var(--primary); outline:none; box-shadow:0 0 0 3px var(--primary-soft); }
+     .qq-reader-code-row { display:flex; align-items:stretch; gap:9px; min-width:0; }
+     .qq-reader-code-row input { flex:1; }
+     .qq-reader-code-row button { flex:0 0 auto; white-space:nowrap; }
+     .qq-reader-app-captcha { min-width:0; max-width:100%; overflow:auto; }
      .qq-reader-scan-panel { display:grid; justify-items:start; gap:12px; }
      .qq-reader-qr-image { width:min(100%,220px); height:auto; padding:8px; border:1px solid var(--line); border-radius:10px; background:var(--panel); image-rendering:pixelated; }
      .qq-reader-account-open:focus-visible,.qq-auth-tab:focus-visible { outline:3px solid var(--primary); outline-offset:3px; border-radius:6px; }
