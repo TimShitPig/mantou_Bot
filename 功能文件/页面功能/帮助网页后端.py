@@ -4809,6 +4809,8 @@ async def _处理消息发送(request: web.Request) -> web.Response:
 async def _处理消息撤回(request: web.Request) -> web.Response:
     if not _请求已授权(request):
         return _控制台错误(401, "请先登录控制台")
+    if not _请求来自同源(request):
+        return _控制台错误(403, "请求来源无效")
     数据 = await _读取请求JSON(request)
     会话标识 = str((数据 or {}).get("chat_id") or "").strip()
     消息ID = str((数据 or {}).get("message_id") or "").strip()
@@ -4835,6 +4837,8 @@ async def _处理消息撤回(request: web.Request) -> web.Response:
 async def _处理消息禁言(request: web.Request) -> web.Response:
     if not _请求已授权(request):
         return _控制台错误(401, "请先登录控制台")
+    if not _请求来自同源(request):
+        return _控制台错误(403, "请求来源无效")
     数据 = await _读取请求JSON(request)
     会话标识 = str((数据 or {}).get("chat_id") or "").strip()
     成员标识 = str((数据 or {}).get("member_openid") or "").strip()
@@ -4993,6 +4997,8 @@ async def _处理消息禁言状态(request: web.Request) -> web.Response:
 async def _处理消息解除禁言(request: web.Request) -> web.Response:
     if not _请求已授权(request):
         return _控制台错误(401, "请先登录控制台")
+    if not _请求来自同源(request):
+        return _控制台错误(403, "请求来源无效")
     数据 = await _读取请求JSON(request)
     会话标识 = str((数据 or {}).get("chat_id") or "").strip()
     成员标识 = str((数据 or {}).get("member_openid") or "").strip()
@@ -5175,8 +5181,16 @@ async def _调用群设置业务(
                 "invalid_response": "群管理响应不完整",
                 "remove_unconfirmed": "成员移除结果未确认，请刷新成员列表",
                 "operation_unconfirmed": "黑名单操作结果未确认，请刷新黑名单",
+                "identity_unknown": "群成员身份未确认，请刷新资料后重试",
+                "target_protected": "群主、管理员和机器人不能执行此成员操作",
+                "bot_not_admin": "机器人不是该群管理员，无法执行此操作",
+                "scope_mismatch": "群聊与机器人身份不匹配，请刷新资料后重试",
             }.get(原因, 失败提示) if isinstance(原因, str) else 失败提示
             错误码 = 结果.get("code")
+            if type(错误码) is int:
+                from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方错误说明
+                阶段 = {"获取群成员列表": "group_members", "获取群成员信息": "group_member", "批量移除群成员": "group_remove", "获取群黑名单": "group_blacklist_get", "批量添加群黑名单": "group_blacklist_set", "批量移除群黑名单": "group_blacklist_set"}.get(函数名, "")
+                受控提示 = 获取QQ官方错误说明(错误码, 阶段)
             logger.warning(
                 "帮助控制台群设置操作失败：阶段=%s，群标识=%s，appid=%s，HTTP状态=%s，业务码=%s",
                 函数名, 数据["chat_id"], 数据["appid"], 状态码,

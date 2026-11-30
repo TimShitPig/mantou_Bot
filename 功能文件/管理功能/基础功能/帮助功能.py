@@ -14,6 +14,8 @@ from 功能文件.管理功能.基础功能.权限工具 import (
     读取字段,
 )
 
+from .QQ官方错误 import 获取QQ官方异常说明
+
 from .QQ官方消息发送 import (
     提交QQ消息, 提取QQ消息错误字段, QQ消息错误分类, 被动回复已过期,
 )
@@ -1109,10 +1111,11 @@ def _记录QQ官方Markdown发送失败(
     """只输出固定原因与数字诊断，区分事件回复、消息回复和主动发送。"""
     字段 = 提取QQ消息错误字段(异常)
     logger.warning(
-        "QQ官方Markdown发送失败：stage=%s, reason=%s, error_type=%s, http_status=%s, code=%s, err_code=%s, reply_mode=%s, target_type=%s",
+        "QQ官方Markdown发送失败：stage=%s, reason=%s, error_type=%s, http_status=%s, code=%s, err_code=%s, reply_mode=%s, target_type=%s, description=%s",
         阶段, QQ消息错误分类(异常), type(异常).__name__,
         *[字段[键] if 字段[键] is not None else "none" for 键 in ("http_status", "code", "err_code")],
         回复模式 or "unknown", 目标类型 or "unknown",
+        获取QQ官方异常说明(异常, "user_messages" if 目标类型 == "user" else "group_messages"),
     )
 
 

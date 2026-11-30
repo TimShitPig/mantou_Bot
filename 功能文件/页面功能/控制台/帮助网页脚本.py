@@ -1567,7 +1567,7 @@
         detail.hidden = !account || qqReader.adding;
         if (detail.hidden) { detail.innerHTML = ''; return; }
         const vip = qqReaderVip(account);
-        detail.innerHTML = `<div class="qq-reader-detail-head">${qqReaderAvatarHtml(account)}<div class="qq-reader-detail-copy"><strong>${esc(account.nickname || '书友用户')}</strong><small>账号 ${esc(account.ywguid || '')}</small></div><button class="outline-button" id="qq-reader-profile-refresh" type="button" ${qqReaderEditable() ? '' : 'disabled'}>刷新资料</button></div><dl class="qq-reader-profile"><div><dt>登录状态</dt><dd>${account.auth_status === 'invalid' ? '已失效，请重新登录' : account.auth_status === 'valid' ? '已验证' : '待验证'}</dd></div><div><dt>自动续期</dt><dd>${account.renewal_available ? '已保存长期会话' : '未保存长期会话'}</dd></div><div><dt>会员状态</dt><dd>${vip.active ? '已开通' : account.vip?.available !== false && account.vip?.is_vip === false ? '未开通' : '待查询'}</dd></div><div><dt>会员类型</dt><dd>${esc(vip.label)}</dd></div><div><dt>到期时间</dt><dd>${esc(vip.expires)}</dd></div><div><dt>资料更新</dt><dd>${esc(qqReaderDate(account.profile_updated_at))}</dd></div></dl><div class="qq-reader-key-row"><label for="qq-reader-key">ywkey / usid</label><div><input id="qq-reader-key" type="password" readonly autocomplete="off" placeholder="点击显示密钥" aria-label="已保存的QQ阅读密钥"><button class="outline-button" id="qq-reader-key-toggle" type="button" aria-pressed="false" ${qqReaderEditable() ? '' : 'disabled'}>显示密钥</button></div></div><div class="qq-auth-actions">${account.auth_status === 'invalid' && qqReaderEditable() ? '<button class="primary-button" type="button" id="qq-reader-relogin">重新登录</button>' : ''}<button class="outline-button" type="button" id="qq-reader-select" ${!qqReaderEditable() || account.enabled === false || account.selected ? 'disabled' : ''}>${account.selected ? '当前使用账号' : '切换到此账号'}</button><button class="qq-reader-delete" type="button" id="qq-reader-delete" ${qqReaderEditable() ? '' : 'disabled'}>删除账号</button></div>`;
+        detail.innerHTML = `<div class="qq-reader-detail-head">${qqReaderAvatarHtml(account)}<div class="qq-reader-detail-copy"><strong>${esc(account.nickname || '书友用户')}</strong><small>账号 ${esc(account.ywguid || '')}</small></div><button class="outline-button" id="qq-reader-profile-refresh" type="button" ${qqReaderEditable() ? '' : 'disabled'}>刷新资料</button></div><dl class="qq-reader-profile"><div><dt>登录状态</dt><dd>${account.auth_status === 'invalid' ? '已失效，请重新登录' : account.auth_status === 'valid' ? '已验证' : '待验证'}</dd></div><div><dt>自动续期</dt><dd>${account.renewal_available ? '已保存长期会话' : '未取得长期会话，暂不支持自动续期'}</dd></div><div><dt>会员状态</dt><dd>${vip.active ? '已开通' : account.vip?.available !== false && account.vip?.is_vip === false ? '未开通' : '待查询'}</dd></div><div><dt>会员类型</dt><dd>${esc(vip.label)}</dd></div><div><dt>到期时间</dt><dd>${esc(vip.expires)}</dd></div><div><dt>资料更新</dt><dd>${esc(qqReaderDate(account.profile_updated_at))}</dd></div></dl><p class="qq-reader-field-hint">${account.renewal_available ? '已保存官方续期凭据，是否续期成功仍以官方结果为准。' : '登录验证只检查当前凭据。自动续期需要官方返回长期会话，可重新登录尝试获取；官方未返回时无法开启。'}</p><div class="qq-reader-key-row"><label for="qq-reader-key">ywkey / usid</label><div><input id="qq-reader-key" type="password" readonly autocomplete="off" placeholder="点击显示密钥" aria-label="已保存的QQ阅读密钥"><button class="outline-button" id="qq-reader-key-toggle" type="button" aria-pressed="false" ${qqReaderEditable() ? '' : 'disabled'}>显示密钥</button></div></div><div class="qq-auth-actions">${(account.auth_status === 'invalid' || !account.renewal_available) && qqReaderEditable() ? '<button class="primary-button" type="button" id="qq-reader-relogin">重新登录</button>' : ''}<button class="outline-button" type="button" id="qq-reader-select" ${!qqReaderEditable() || account.enabled === false || account.selected ? 'disabled' : ''}>${account.selected ? '当前使用账号' : '切换到此账号'}</button><button class="qq-reader-delete" type="button" id="qq-reader-delete" ${qqReaderEditable() ? '' : 'disabled'}>删除账号</button></div>`;
         $('qq-reader-relogin')?.addEventListener('click', () => openQQReaderLogin(account.id));
         $('qq-reader-profile-refresh')?.addEventListener('click', (event) => mutateQQReader('refresh', account.id, {}, event.currentTarget, '账号资料已刷新'));
         $('qq-reader-key-toggle')?.addEventListener('click', showQQReaderKey);
@@ -1663,7 +1663,8 @@
       };
       const openQQReaderLogin = (accountId, trigger) => {
         if (!qqReaderEditable() || qqReader.mutation) return;
-        if (accountId && qqReaderAccount(accountId)?.auth_status !== 'invalid') return;
+        const targetAccount = accountId ? qqReaderAccount(accountId) : null;
+        if (accountId && (!targetAccount || (targetAccount.auth_status !== 'invalid' && targetAccount.renewal_available))) return;
         if (trigger) rememberQQReaderFocus(trigger);
         hideQQReaderKey();
         void stopQQReaderScan();
@@ -3159,7 +3160,7 @@
           && (!message.appid || String(message.appid).trim() === msgState.chatAppid)
           && String(message.chat_id || message._session || msgState.chatId) === msgState.chatId
           && ['', 'qq_official'].includes(String(message.source || '').trim()) && Boolean(String(message.user_id || '').trim())) {
-          tags.push('<span class="msg-tag group-member">群成员</span>');
+          tags.push('<span class="msg-tag group-member">身份待确认</span>');
         }
         return {removed, tags};
       };
@@ -5857,7 +5858,7 @@
         const protectedRole = !isSelf && ['owner', 'admin'].includes(String(row.dataset.msgRole || '').toLowerCase());
         return Boolean(row.dataset.msgMid) && row.dataset.msgRecalled !== '1'
           && !msgState.optimisticSends.get(row.dataset.msgOptimistic || '')
-          && (isSelf || (msgState.botIsAdmin && !protectedRole));
+          && (isSelf || (msgState.botIsAdmin && row.dataset.msgRole === 'member' && row.dataset.msgBot !== '1' && !protectedRole));
       };
       const msgKickInFlight = new Set();
       const msgMemberOperationContext = () => ({console:consoleGeneration, scope:msgMemberScopeGeneration});
@@ -5905,7 +5906,9 @@
           {user_id:uid, appid:target.appid, chat_id:target.chat_id, chat_type:'group'}, msgState.profiles[uid] || {})) return '';
         const protectedRoles = ['owner', 'admin', 'administrator'];
         const roles = [row.dataset.msgRole, msgState.profiles[uid]?.role];
-        if (roles.some((role) => protectedRoles.includes(String(role || '').trim().toLowerCase()))) return '';
+        if (row.dataset.msgBot === '1' || msgState.profiles[uid]?.is_bot === true
+          || !roles.some((role) => normalizeMsgMemberRole(role) === 'member')
+          || roles.some((role) => protectedRoles.includes(String(role || '').trim().toLowerCase()))) return '';
         return /^[A-Za-z0-9_-]{1,128}$/.test(uid) ? uid : '';
       };
       const kickMsgMember = async (target, row, generation, uid) => {
@@ -5953,7 +5956,7 @@
         const refidx = row.dataset.msgRefidx || '';
         const optimistic = msgState.optimisticSends.get(row.dataset.msgOptimistic || '');
         const protectedRole = !isSelf && ['owner', 'admin'].includes(String(row.dataset.msgRole || '').toLowerCase());
-        const canMute = !isSelf && msgState.chatType === 'group' && uid && msgState.botIsAdmin && !protectedRole;
+        const canMute = !isSelf && msgState.chatType === 'group' && uid && msgState.botIsAdmin && row.dataset.msgRole === 'member' && row.dataset.msgBot !== '1' && !protectedRole;
         const canRecall = canRecallMsgRow(row);
         const items = [];
         if (!isSelf && msgState.chatType === 'group' && uid) items.push({label:'@' + (nick || 'TA'), action:() => atMember(uid, nick)});
@@ -8225,7 +8228,7 @@
             ? `<div class="msg-inline-media">${mediaBeforeText ? `<span class="msg-media-text">${renderMsgMarkup(mediaBeforeText, profiles)}</span>` : ''}${media}${mediaAfterText ? `<span class="msg-media-text msg-media-text-after">${renderMsgMarkup(mediaAfterText, profiles)}</span>` : ''}</div>`
             : '';
           // 权限：撤回自己发的消息总是可以；撤回他人消息需要机器人为管理员；禁言需要机器人为管理员且对方非群主/管理员
-          const canRecall = Boolean(m.message_id) && !recalled && !optimisticEntry && (isSelf || (msgState.botIsAdmin && !protectedRole));
+          const canRecall = Boolean(m.message_id) && !recalled && !optimisticEntry && (isSelf || (msgState.botIsAdmin && memberRole === 'member' && !botAuthor && !protectedRole));
           const rawIdentity = String(m.id || m.message_id || m.messageId || `${m.timestamp || ''}_${m.user_id || ''}`).trim();
           const rawKey = `${msgState.chatId}_${rawIdentity}`;
           const hasRawMessage = typeof m.raw_message === 'string'
@@ -8249,7 +8252,7 @@
           const muteStatusHtml = isMuted
             ? `<span class="msg-mute-countdown" data-msg-mute-expire="${muteExpireTs}">${muteExpireTs ? `禁言剩余 ${formatMuteRemaining(muteExpireTs)}` : '已禁言'}</span>`
             : '';
-          html += `<div class="msg-row ${isSelf ? 'self' : ''}${isMuted ? ' muted' : ''}${msgState.multi ? ' multi-mode' : ''}${isSelected ? ' selected' : ''}${multiEnabled ? '' : ' no-multi'}${optimisticEntry ? ' optimistic' : ''}" tabindex="0" aria-haspopup="menu" aria-label="消息，右键或按 Shift+F10 打开操作菜单" data-msg-render-key="${esc(renderKey)}" data-msg-mid="${esc(m.message_id)}" data-msg-uid="${esc(m.user_id)}" data-msg-nick="${esc(displayNickname)}" data-msg-refidx="${esc(m.refidx || '')}" data-msg-role="${esc(memberRole)}" data-msg-member-removed="${memberTags.removed ? '1' : '0'}" data-msg-kick-scope="${esc(kickScope)}" data-msg-self="${isSelf ? '1' : ''}" data-msg-recalled="${recalled ? '1' : ''}" data-msg-optimistic="${esc(optimisticId)}" data-msg-send-status="${esc(sendState)}" data-msg-raw-key="${hasRawData ? esc(rawKey) : ''}" data-msg-content="${esc(m.content || '')}">
+          html += `<div class="msg-row ${isSelf ? 'self' : ''}${isMuted ? ' muted' : ''}${msgState.multi ? ' multi-mode' : ''}${isSelected ? ' selected' : ''}${multiEnabled ? '' : ' no-multi'}${optimisticEntry ? ' optimistic' : ''}" tabindex="0" aria-haspopup="menu" aria-label="消息，右键或按 Shift+F10 打开操作菜单" data-msg-render-key="${esc(renderKey)}" data-msg-mid="${esc(m.message_id)}" data-msg-uid="${esc(m.user_id)}" data-msg-nick="${esc(displayNickname)}" data-msg-refidx="${esc(m.refidx || '')}" data-msg-role="${esc(memberRole)}" data-msg-bot="${botAuthor ? '1' : '0'}" data-msg-member-removed="${memberTags.removed ? '1' : '0'}" data-msg-kick-scope="${esc(kickScope)}" data-msg-self="${isSelf ? '1' : ''}" data-msg-recalled="${recalled ? '1' : ''}" data-msg-optimistic="${esc(optimisticId)}" data-msg-send-status="${esc(sendState)}" data-msg-raw-key="${hasRawData ? esc(rawKey) : ''}" data-msg-content="${esc(m.content || '')}">
             <span class="msg-pos">
               <span class="msg-multi-check"></span>
               <span class="msg-avatar${isMuted ? ' muted' : ''}">${avatarHtml(av, displayNickname || '?')}</span>
@@ -8334,7 +8337,7 @@
             if (msgState.multi) return;
             const profileA = (msgState.profiles || {})[uid] || {};
             const protectedRole = !isSelf && ['owner', 'admin'].includes(String(row.dataset.msgRole || profileA.role || '').toLowerCase());
-            const canMuteAv = !isSelf && msgState.chatType === 'group' && uid && msgState.botIsAdmin && !protectedRole;
+            const canMuteAv = !isSelf && msgState.chatType === 'group' && uid && msgState.botIsAdmin && row.dataset.msgRole === 'member' && row.dataset.msgBot !== '1' && !protectedRole;
             const items = [];
             if (!isSelf && msgState.chatType === 'group' && uid) items.push({label:'@' + (nick || 'TA'), action:() => atMember(uid, nick)});
             if (canMuteAv) {
@@ -9373,7 +9376,7 @@
           const role = groupMemberRole(member.member_role ?? member.role);
           const tag = kind === 'members' ? 'button' : 'div';
           const action = kind === 'members' ? ` type="button" data-group-member-info="${esc(id)}"` : '';
-          return `<div class="msg-group-member"><input type="checkbox" data-group-select="${esc(id)}" aria-label="选择成员 ${esc(name)}"${page.selected.has(id) ? ' checked' : ''}><${tag} class="msg-group-member-open"${action}><span class="msg-avatar">${groupMemberAvatar(member, session)}</span><div><strong>${esc(name)}</strong><small>${esc(id)}</small></div>${kind === 'members' && role !== '成员' ? `<span class="msg-group-role">${esc(role)}</span>` : ''}</${tag}></div>`;
+          return `<div class="msg-group-member"><input type="checkbox" data-group-select="${esc(id)}" aria-label="选择成员 ${esc(name)}"${page.selected.has(id) ? ' checked' : ''}${kind === 'members' && (normalizeMsgMemberRole(member.member_role ?? member.role) !== 'member' || member.bot !== false) ? ' disabled' : ''}><${tag} class="msg-group-member-open"${action}><span class="msg-avatar">${groupMemberAvatar(member, session)}</span><div><strong>${esc(name)}</strong><small>${esc(id)}</small></div>${kind === 'members' && role !== '成员' ? `<span class="msg-group-role">${esc(role)}</span>` : ''}</${tag}></div>`;
         }).join('') : (page.loaded ? `<div class="msg-empty">${kind === 'members' ? '当前页没有成员' : '本群黑名单为空'}</div>` : '');
         groupSettingsControls();
       };

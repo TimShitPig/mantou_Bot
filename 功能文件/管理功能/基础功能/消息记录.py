@@ -48,6 +48,8 @@ except Exception as 导入异常:
     logger.warning("消息记录存储模块加载失败：错误类型=%s", type(导入异常).__name__)
 
 from 功能文件.管理功能.基础功能.消息工具 import 是本地系统消息
+from .QQ官方错误 import 获取QQ官方异常说明, 提取QQ官方错误字段
+
 from .QQ官方消息发送 import (
     主动消息权限被拒绝, 被动回复已过期, 被动回复ID无效,
     提交QQ消息, QQ消息错误分类, QQ发送结果未知,
@@ -6202,7 +6204,12 @@ async def _读取机器人公开资料(平台实例: Any, appid: str) -> dict[st
             return 资料
         except Exception as 异常:
             机器人资料失败冷却[appid] = 当前时间 + 30
-            logger.debug("QQ官方机器人资料读取失败：错误类型=%s", type(异常).__name__)
+            字段 = 提取QQ官方错误字段(异常)
+            logger.debug(
+                "QQ官方机器人资料读取失败：错误类型=%s, http_status=%s, code=%s, err_code=%s, reason=%s",
+                type(异常).__name__, 字段["http_status"], 字段["code"], 字段["err_code"],
+                获取QQ官方异常说明(异常, "self_info"),
+            )
             return 旧资料
 
 
@@ -7020,12 +7027,16 @@ def _群信息异常摘要(异常: Exception) -> dict[str, str]:
         文本 = "群资料接口访问权限未通过，保留原成员状态"
     elif any(词 in 小写 for 词 in ("rate limit", "rate_limit", "限流", "频率", "限制")):
         分类 = "rate_limit"
+        文本 = "群资料请求触发频率限制"
     elif any(词 in 小写 for 词 in ("timeout", "timed out", "超时")):
         分类 = "timeout"
+        文本 = "群资料请求超时，保留原成员状态"
     elif any(词 in 小写 for 词 in ("connection", "connect", "网络", "socket")):
         分类 = "network"
+        文本 = "群资料网络连接失败，保留原成员状态"
     else:
         分类 = "unknown"
+        文本 = "群资料请求失败，保留原成员状态"
 
     return {
         "error_type": 类型,
@@ -7088,7 +7099,9 @@ async def _查询群机器人状态(
         成员OpenID = str(响应.get("member_openid") or "").strip()
         if not 成员OpenID:
             raise RuntimeError("群机器人状态缺少成员标识")
-        角色 = str(响应.get("member_role") or "member").strip().lower()
+        角色 = 响应.get("member_role")
+        if 角色 not in {"owner", "admin", "member"}:
+            raise RuntimeError("群机器人状态缺少有效成员角色")
         允许主动消息 = 响应.get("allow_proactive_msg")
         if isinstance(允许主动消息, str):
             允许主动消息文本 = 允许主动消息.strip().lower()
@@ -7263,7 +7276,8 @@ async def _读取群资料官方响应(http: Any, route: Any, *, 用户资料App
     端点 = getattr(route, "path", "")
     用户资料 = 端点 == _用户资料端点
     if str(getattr(route, "method", "")).upper() != "GET" or 端点 not in {
-        "/v2/groups/{group_openid}/bot_state", "/v2/groups/{group_openid}/info", _用户资料端点,
+        "/v2/groups/{group_openid}/bot_state", "/v2/groups/{group_openid}/info",
+        "/v2/groups/{group_openid}/members/{member_openid}", _用户资料端点,
     }:
         raise ValueError("资料请求仅接受固定官方GET")
     令牌 = getattr(http, "_token", None)
@@ -7280,7 +7294,7 @@ async def _读取群资料官方响应(http: Any, route: Any, *, 用户资料App
         raise ValueError("群资料认证 AppID 缺失或不匹配")
     route.is_sandbox = http.is_sandbox
     地址 = _解析网址(route.url)
-    路径规则 = r"/v2/users/[A-Za-z0-9_-]{5,128}/info" if 用户资料 else r"/v2/groups/[^/?#]+/(bot_state|info)"
+    路径规则 = r"/v2/users/[A-Za-z0-9_-]{5,128}/info" if 用户资料 else r"/v2/groups/[A-Za-z0-9_-]{1,128}/(bot_state|info|members/[A-Za-z0-9_-]{1,128})"
     if (地址.scheme != "https" or 地址.netloc not in {"api.sgroup.qq.com", "sandbox.api.sgroup.qq.com"}
         or 地址.query or 地址.fragment
         or not re.fullmatch(路径规则, 地址.path)):
@@ -7330,6 +7344,11 @@ async def _读取群资料官方响应(http: Any, route: Any, *, 用户资料App
                 raise _群资料请求错误(状态码, 业务码, 扩展码, reason="invalid_response")
         elif 端点.endswith("/bot_state"):
             if not isinstance(资料.get("member_openid"), str) or not 资料["member_openid"].strip():
+                raise _群资料请求错误(状态码, 业务码, 扩展码, reason="invalid_response")
+        elif "/members/" in 端点:
+            if (not isinstance(资料.get("member_openid"), str)
+                    or 资料.get("member_role") not in {"owner", "admin", "member"}
+                    or type(资料.get("bot")) is not bool):
                 raise _群资料请求错误(状态码, 业务码, 扩展码, reason="invalid_response")
         elif not any(字段 in 资料 for 字段 in (
             "group_openid", "group_name", "group_finger_memo", "group_class_text", "group_tags", "group_member_num"
@@ -9222,23 +9241,24 @@ def 获取消息历史(
 def _构造群角色结果(会话标识: str, 状态: dict[str, Any], appid: str = "") -> dict[str, Any]:
     机器人角色 = str(状态.get("member_role") or "")
     机器人是否管理员 = (
-        状态.get("status") != "removed"
+        状态.get("status") == "active"
         and 机器人角色 in ("owner", "admin")
     )
     成员表: dict[str, dict[str, Any]] = {}
     for 成员标识, 资料 in (成员资料缓存.get(会话标识) or {}).items():
-        if appid and str(资料.get("appid") or "").strip() not in {"", appid}:
+        if appid and str(资料.get("appid") or "").strip() != appid:
             continue
         成员表[成员标识] = {
             "nickname": 资料.get("nickname") or "",
             "is_bot": 资料.get("is_bot") if isinstance(资料.get("is_bot"), bool) else None,
-            "role": "",
+            "role": _规范QQ群成员角色(资料.get("member_role")),
+            "appid": appid, "group_id": 会话标识,
         }
     return {
         "roles": 成员表,
         "bot_is_admin": 机器人是否管理员,
         "bot_role": 机器人角色,
-        "bot_in_group": 状态.get("status") != "removed",
+        "bot_in_group": 状态.get("status") == "active" if 状态.get("status") in {"active", "removed"} else None,
         "membership_status": str(状态.get("status") or "unknown"),
         "membership_checked_at": int(状态.get("checked_at") or 0),
         "membership_revision": int(状态.get("revision") or 0),
@@ -9349,6 +9369,39 @@ def _构造ARK数据(模板ID: str, 字段: dict[str, Any], 列表行: str) -> l
     return kv
 
 
+class _QQ媒体请求错误(RuntimeError):
+    def __init__(self, stage: str, value: Any):
+        self.stage = stage
+        fields = 提取QQ官方错误字段(value)
+        self.status = fields["http_status"]
+        self.code = fields["code"]
+        self.err_code = fields["err_code"]
+        self.description = 获取QQ官方异常说明(value, stage)
+        super().__init__(self.description)
+
+
+async def _请求QQ官方媒体(http: Any, route: Any, stage: str, **kwargs: Any) -> Any:
+    """原 SDK 请求只提交一次；按实际端点解释错误，不输出响应原文。"""
+    try:
+        result = await http.request(route, **kwargs)
+        if isinstance(result, dict):
+            for key in ("code", "err_code"):
+                value = result.get(key)
+                if value is None or (type(value) is int and value == 0) or (type(value) is str and value in {"", "0"}):
+                    continue
+                raise _QQ媒体请求错误(stage, result)
+        return result
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        error = exc if isinstance(exc, _QQ媒体请求错误) else _QQ媒体请求错误(stage, exc)
+        logger.warning(
+            "QQ官方媒体请求失败：stage=%s, http_status=%s, code=%s, err_code=%s, reason=%s",
+            stage, error.status, error.code, error.err_code, error.description,
+        )
+        raise error from None
+
+
 async def _上传媒体(
     _http: Any,
     会话标识: str,
@@ -9427,7 +9480,7 @@ async def _上传媒体(
             "/v2/groups/{group_openid}/files",
             group_openid=会话标识,
         )
-    结果 = await _http.request(route, json=payload)
+    结果 = await _请求QQ官方媒体(_http, route, "user_files" if 类型 == "user" else "group_files", json=payload)
     if isinstance(结果, dict):
         return str(结果.get("file_info") or "")
     return ""
@@ -9462,7 +9515,9 @@ async def _上传媒体单请求(
             group_openid=会话标识,
         )
     try:
-        结果 = await _http.request(route, json=payload)
+        结果 = await _请求QQ官方媒体(_http, route, "user_files" if 类型 == "user" else "group_files", json=payload)
+    except _QQ媒体请求错误:
+        raise
     except Exception as 异常:
         logger.warning("消息记录小文件上传失败：错误类型=%s", type(异常).__name__)
         return ""
@@ -9590,8 +9645,8 @@ async def _上传媒体分片(
         分片完成路由模板 = "/v2/groups/{group_id}/upload_part_finish"
         合并路由 = Route("POST", "/v2/groups/{group_openid}/files", group_openid=会话标识)
         路由参数名 = "group_id"
-    预上传 = await _http.request(
-        预上传路由,
+    预上传 = await _请求QQ官方媒体(
+        _http, 预上传路由, "user_upload_prepare" if 类型 == "user" else "group_upload_prepare",
         json={
             "file_type": 文件类型,
             "file_size": str(文件大小),
@@ -9639,12 +9694,13 @@ async def _上传媒体分片(
                 async with 客户端.put(预签名地址, data=分片数据流(起点, 长度), headers={"Content-Length": str(长度)}) as 响应:
                     if not 200 <= 响应.status < 300:
                         raise RuntimeError(f"分片上传 HTTP {响应.status}")
-                await _http.request(
-                    Route(
+                await _请求QQ官方媒体(
+                    _http, Route(
                         "POST",
                         分片完成路由模板,
                         **{路由参数名: 会话标识},
                     ),
+                    "user_upload_part_finish" if 类型 == "user" else "group_upload_part_finish",
                     json={
                         "upload_id": 上传ID,
                         "part_index": 分片序号,
@@ -9653,6 +9709,9 @@ async def _上传媒体分片(
                     },
                 )
                 return
+            except _QQ媒体请求错误:
+                # 完成确认请求无论已知拒绝还是结果未知，均不跟随 PUT 自动重放。
+                raise
             except Exception:
                 if 次数 >= 2:
                     raise
@@ -9678,8 +9737,8 @@ async def _上传媒体分片(
                 if not 任务.done():
                     任务.cancel()
             await asyncio.gather(*任务列表, return_exceptions=True)
-    合并 = await _http.request(
-        合并路由,
+    合并 = await _请求QQ官方媒体(
+        _http, 合并路由, "user_files" if 类型 == "user" else "group_files",
         json={
             "file_type": 文件类型,
             "file_name": 文件名,
@@ -9939,10 +9998,11 @@ async def 发送消息(
                             and 素材异常.unknown):
                         raise
                     logger.warning(
-                        "QQ官方图片素材上传失败，回退自建图床：阶段=%s，HTTP状态=%s，错误码=%s",
+                        "QQ官方图片素材上传失败，回退自建图床：阶段=%s，HTTP状态=%s，错误码=%s，原因=%s",
                         getattr(素材异常, "stage", "request"),
                         getattr(素材异常, "status", None) or "none",
                         getattr(素材异常, "code", None) or "none",
+                        获取QQ官方异常说明(素材异常, "material_" + getattr(素材异常, "stage", "")),
                     )
             if not Markdown图片地址:
                 图片配置 = 机器人作用域.获取机器人配置(当前插件配置, appid)
@@ -10065,16 +10125,19 @@ async def 发送消息(
         if (有本地图片 or 图片公开地址) and 类型 == "markdown":
             类型 = "text"
     if not 图文内容 and (有本地图片 or 图片公开地址):
-        file_info = await _上传媒体(
-            _http,
-            会话标识,
-            会话类型 or "group",
-            文件路径=图片路径来源,
-            文件URL=图片公开地址,
-            文件类型=1,
-            文件字节=图片字节,
-            文件名=图片文件名,
-        )
+        try:
+            file_info = await _上传媒体(
+                _http,
+                会话标识,
+                会话类型 or "group",
+                文件路径=图片路径来源,
+                文件URL=图片公开地址,
+                文件类型=1,
+                文件字节=图片字节,
+                文件名=图片文件名,
+            )
+        except _QQ媒体请求错误 as 异常:
+            return {"ok": False, "message": "上传失败：" + 异常.description}
         if not file_info:
             return {"ok": False, "message": "图片上传失败"}
         消息体["msg_type"] = 7
@@ -10092,16 +10155,19 @@ async def 发送消息(
     elif 类型 == "media":
         file_info = ""
         if 媒体路径 or 媒体URL or 媒体字节 is not None:
-            file_info = await _上传媒体(
-                _http,
-                会话标识,
-                会话类型 or "group",
-                媒体路径,
-                媒体URL,
-                int(媒体文件类型 or 1),
-                媒体字节,
-                媒体文件名,
-            )
+            try:
+                file_info = await _上传媒体(
+                    _http,
+                    会话标识,
+                    会话类型 or "group",
+                    媒体路径,
+                    媒体URL,
+                    int(媒体文件类型 or 1),
+                    媒体字节,
+                    媒体文件名,
+                )
+            except _QQ媒体请求错误 as 异常:
+                return {"ok": False, "message": "上传失败：" + 异常.description}
         if not file_info:
             return {"ok": False, "message": "媒体上传失败"}
         消息体["msg_type"] = 7
@@ -10171,6 +10237,8 @@ async def 发送消息(
         资源失败结果 = _群资源失败结果(exc)
         if 资源失败结果 is not None:
             return 资源失败结果
+        if QQ发送结果未知(exc):
+            return {"ok": False, "message": "发送结果暂不明确，请刷新确认，勿重复发送", "outcome_unknown": True}
         if 实际使用主动消息 and 主动消息无权限(exc):
             记录主动消息权限(会话标识, 权限会话类型, False, appid)
         错误字段 = {
@@ -10204,6 +10272,8 @@ async def 发送消息(
                 资源失败结果 = _群资源失败结果(重试异常)
                 if 资源失败结果 is not None:
                     return 资源失败结果
+                if QQ发送结果未知(重试异常):
+                    return {"ok": False, "message": "发送结果暂不明确，请刷新确认，勿重复发送", "outcome_unknown": True}
                 if 主动消息无权限(重试异常):
                     记录主动消息权限(会话标识, 权限会话类型, False, appid)
                 当前发送异常 = 重试异常
@@ -10253,28 +10323,19 @@ async def 发送消息(
                     )
                     _安排图床消息归档(记录, 本地来源=图床本地来源, 已上传结果=已上传图床结果)
                     return {"ok": True, "message_id": 响应ID, "message": _图床发送返回记录(记录)}
-        if 类型 == "user" and not 被动ID:
-            return {
-                "ok": False,
-                "message": "私聊发送失败：该用户不在互动窗口内，请先在 QQ 中与该机器人互动一次",
-                "outcome_unknown": QQ发送结果未知(当前发送异常),
-            }
-        错误字段 = {
-            "http_status": getattr(当前发送异常, "status", None),
-            "code": getattr(当前发送异常, "code", None),
-            "err_code": getattr(当前发送异常, "err_code", None),
-        }
         错误分类 = QQ消息错误分类(当前发送异常)
         结果未知 = QQ发送结果未知(当前发送异常)
-        if 错误分类 == "reply_expired":
-            return {"ok": False, "message": "发送失败：被动消息ID已过期，请先在目标会话发一条新消息后 2 分钟内重试", "outcome_unknown": 结果未知}
-        if 错误字段["http_status"] == 403 or 错误分类 in {"permissions_denied", "access_denied"}:
-            return {"ok": False, "message": "发送失败：机器人没有该会话的发送权限"}
-        if 错误字段["http_status"] == 404 or 错误分类 in {"invalid_msg_id", "invalid_event_id", "invalid_reply"}:
-            return {"ok": False, "message": "发送失败：会话或目标不存在，请刷新会话列表重试"}
-        if 错误分类 == "timeout":
+        if 结果未知:
             return {"ok": False, "message": "发送结果暂不明确，请刷新确认，勿重复发送", "outcome_unknown": True}
-        return {"ok": False, "message": "发送失败，请稍后再试", "outcome_unknown": 结果未知}
+        if 错误分类 == "reply_expired":
+            return {"ok": False, "message": "发送失败：被动消息ID已过期，请先在目标会话发一条新消息后 2 分钟内重试", "outcome_unknown": False}
+        return {
+            "ok": False,
+            "message": "发送失败：" + 获取QQ官方异常说明(
+                当前发送异常, "user_messages" if 会话类型 == "user" else "group_messages",
+            ),
+            "outcome_unknown": False,
+        }
 
     响应ID = ""
     if isinstance(结果, dict):
@@ -10314,12 +10375,29 @@ async def 发送消息(
     return {"ok": True, "message_id": 响应ID, "message": _图床发送返回记录(记录)}
 
 
+async def _读取群消息操作记录(会话标识: str, 消息ID: str, appid: str) -> dict[str, Any] | None:
+    数据库快照, 数据库键 = _群成员状态上下文()
+    会话 = _读取作用域会话缓存(会话标识, "group", appid)
+    候选 = list(会话.get("messages") or [])
+    读取 = getattr(_消息存储, "批量读取引用消息", None)
+    if callable(读取) and _消息数据库已配置():
+        候选.extend(await _异步执行消息记录同步(_消息存储.执行数据库配置快照操作, 数据库快照, partial(读取, 会话标识, [消息ID], "group", appid)) or [])
+    if _群成员状态上下文()[1] != 数据库键:
+        return None
+    匹配 = [项 for 项 in 候选 if isinstance(项, dict) and _引用作用域匹配(项, 会话标识, "group", appid)
+            and _规范消息ID(项.get("message_id")) == 消息ID]
+    if not 匹配 or len({(str(项.get("user_id") or ""), 项.get("is_self") is True) for 项 in 匹配}) != 1:
+        return None
+    return 匹配[0]
+
+
 async def 撤回消息(
     会话标识: str, 消息ID: str, appid: str = "", 类型: str = ""
 ) -> dict[str, Any]:
     会话标识 = str(会话标识 or "").strip()
     消息ID = str(消息ID or "").strip()
-    if not 会话标识 or not 消息ID:
+    会话类型 = str(类型 or "group").strip().lower()
+    if not 会话标识 or not 消息ID or 会话类型 not in {"group", "user"}:
         return {"ok": False, "message": "参数无效"}
     if 是本地系统消息(消息ID):
         return {"ok": False, "message": "系统通知不能撤回"}
@@ -10328,146 +10406,87 @@ async def 撤回消息(
     if 通道 is None:
         return {"ok": False, "message": "QQ官方平台未加载"}
     _, _http = 通道
+    from 功能文件.管理功能.群聊功能 import 群管功能
+    from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方异常说明
     try:
-        from botpy.http import Route
-
-        会话类型 = str(
-            类型
-            or "group"
-        ).strip().lower()
         if 会话类型 == "user":
-            route = Route(
-                "DELETE",
-                "/v2/users/{user_openid}/messages/{message_id}",
-                user_openid=会话标识,
-                message_id=消息ID,
-            )
+            from botpy.http import Route
+            await _http.request(Route("DELETE", "/v2/users/{user_openid}/messages/{message_id}", user_openid=会话标识, message_id=消息ID))
+            await 异步标记撤回(会话标识, 消息ID)
         else:
-            from 功能文件.管理功能.群聊功能 import 群管功能
-
-            await 群管功能.使用QQ官方消息撤回(_读取字段(平台, "client"), 消息ID, 会话标识)
-        if 会话类型 == "user":
-            await _http.request(route)
-        await 异步标记撤回(会话标识, 消息ID)
+            固定数据库键 = _群成员状态上下文()[1]
+            记录 = await _读取群消息操作记录(会话标识, 消息ID, appid)
+            if 记录 is None:
+                raise 群管功能.QQ官方群操作错误("message_unknown")
+            bot = _读取字段(平台, "client")
+            自身 = 记录.get("is_self") is True
+            目标 = "" if 自身 else str(记录.get("user_id") or "")
+            if not 自身 and not 目标:
+                raise 群管功能.QQ官方群操作错误("identity_unknown")
+            身份 = await 群管功能.获取QQ官方群操作身份(bot, 会话标识, 目标)
+            身份 = 群管功能.校验QQ官方群操作权限(身份, "recall", 自身消息=自身)
+            if _群成员状态上下文()[1] != 固定数据库键:
+                raise 群管功能.QQ官方群操作错误("scope_mismatch")
+            await 群管功能.使用QQ官方消息撤回(bot, 消息ID, 会话标识, 权限上下文=身份)
+            if _群成员状态上下文()[1] == 固定数据库键:
+                await 异步标记群消息撤回(会话标识, 消息ID, appid)
         return {"ok": True, "message": "撤回成功"}
+    except asyncio.CancelledError:
+        raise
     except Exception as exc:
-        from 功能文件.管理功能.群聊功能 import 群管功能
-
         错误码 = 群管功能.获取QQ官方撤回错误码(exc)
-        logger.warning(
-            "消息记录撤回失败：错误类型=%s, http_status=%s, code=%s, reason=%s",
-            type(exc).__name__, getattr(exc, "http_status", "unknown"), 错误码,
-            getattr(exc, "reason", "request_failed"),
-        )
-        if 错误码 == "40064004":
-            return {"ok": False, "message": "消息已超出平台允许的撤回时限"}
-        if 错误码 == "40062003":
-            return {"ok": False, "message": "平台拒绝了本次撤回权限"}
-        if 错误码 == "40061001":
-            return {"ok": False, "message": "消息标识无效，请刷新后重试"}
-        return {"ok": False, "message": "撤回失败，请稍后再试"}
+        logger.warning("消息记录撤回失败：错误类型=%s, http_status=%s, code=%s, reason=%s", type(exc).__name__, getattr(exc, "http_status", "unknown"), 错误码, getattr(exc, "reason", "request_failed"))
+        提示 = exc.message if isinstance(exc, 群管功能.QQ官方群操作错误) else 获取QQ官方异常说明(exc, "user_recall" if 会话类型 == "user" else "group_recall")
+        return {"ok": False, "message": 提示}
 
 
 async def 禁言群成员(
-    会话标识: str,
-    成员标识: str,
+    会话标识: str, 成员标识: str,
     分钟数: int,
     appid: str = "",
 ) -> dict[str, Any]:
     会话标识 = str(会话标识 or "").strip()
     成员标识 = str(成员标识 or "").strip()
-    try:
-        分钟数 = max(1, min(43200, int(分钟数)))
-    except (TypeError, ValueError):
-        分钟数 = 30
     if not 会话标识 or not 成员标识:
         return {"ok": False, "message": "参数无效"}
     平台, appid = _获取消息操作平台(appid)
-    通道 = 获取HTTP通道(平台)
-    if 通道 is None:
+    if 获取HTTP通道(平台) is None:
         return {"ok": False, "message": "QQ官方平台未加载"}
-    _, _http = 通道
+    from 功能文件.管理功能.群聊功能 import 群管功能
+    from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方异常说明
     try:
-        from botpy.http import Route
-
-        from datetime import datetime, timedelta, timezone
-
-        到期 = datetime.now(timezone(timedelta(hours=8))) + timedelta(minutes=分钟数)
-        到期文本 = 到期.isoformat(timespec="seconds")
-        route = Route(
-            "POST",
-            "/v2/groups/{group_openid}/restrict_chat_setting",
-            group_openid=会话标识,
-        )
-        await _http.request(
-            route,
-            json={
-                "members": [
-                    {
-                        "op": "add",
-                        "member_openid": 成员标识,
-                        "mute_expire_at": 到期文本,
-                    }
-                ]
-            },
-        )
-        失效群禁言状态(会话标识, appid)
+        分钟数 = max(1, min(43200, int(分钟数)))
+        await 群管功能.使用QQ官方成员禁言接口(_读取字段(平台, "client"), 会话标识, 成员标识, 分钟数 * 60, "add")
         return {"ok": True, "message": "禁言成功"}
+    except asyncio.CancelledError:
+        raise
     except Exception as exc:
-        提示 = "禁言失败，请稍后再试"
-        原文 = str(getattr(exc, "resp", "") or exc)
-        if "not admin" in 原文 or "没有权限" in 原文 or "权限" in 原文:
-            提示 = "机器人不是该群管理员，无法执行禁言"
-        elif "不存在" in 原文 or "无效" in 原文:
-            提示 = "群或成员不存在，无法禁言"
-        logger.warning("消息记录禁言失败：错误类型=%s", type(exc).__name__)
+        logger.warning("消息记录禁言失败：错误类型=%s，业务码=%s", type(exc).__name__, 群管功能.获取QQ官方撤回错误码(exc))
+        提示 = exc.message if isinstance(exc, 群管功能.QQ官方群操作错误) else 获取QQ官方异常说明(exc, "group_mute")
         return {"ok": False, "message": 提示}
 
 
 async def 解除群成员禁言(
-    会话标识: str,
-    成员标识: str,
+    会话标识: str, 成员标识: str,
     appid: str = "",
 ) -> dict[str, Any]:
-    """通过 QQ 官方接口解除当前群成员禁言。"""
     会话标识 = str(会话标识 or "").strip()
     成员标识 = str(成员标识 or "").strip()
     if not 会话标识 or not 成员标识:
         return {"ok": False, "message": "参数无效"}
     平台, appid = _获取消息操作平台(appid)
-    通道 = 获取HTTP通道(平台)
-    if 通道 is None:
+    if 获取HTTP通道(平台) is None:
         return {"ok": False, "message": "QQ官方平台未加载"}
-    _, _http = 通道
+    from 功能文件.管理功能.群聊功能 import 群管功能
+    from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方异常说明
     try:
-        from botpy.http import Route
-
-        route = Route(
-            "POST",
-            "/v2/groups/{group_openid}/restrict_chat_setting",
-            group_openid=会话标识,
-        )
-        await _http.request(
-            route,
-            json={
-                "members": [
-                    {
-                        "op": "del",
-                        "member_openid": 成员标识,
-                    }
-                ]
-            },
-        )
-        失效群禁言状态(会话标识, appid)
+        await 群管功能.使用QQ官方成员禁言接口(_读取字段(平台, "client"), 会话标识, 成员标识, 0, "del")
         return {"ok": True, "message": "解除禁言成功"}
+    except asyncio.CancelledError:
+        raise
     except Exception as exc:
-        提示 = "解除禁言失败，请稍后再试"
-        原文 = str(getattr(exc, "resp", "") or exc)
-        if "not admin" in 原文 or "没有权限" in 原文 or "权限" in 原文:
-            提示 = "机器人不是该群管理员，无法解除禁言"
-        elif "不存在" in 原文 or "无效" in 原文:
-            提示 = "群或成员不存在，无法解除禁言"
-        logger.warning("消息记录解除禁言失败：错误类型=%s", type(exc).__name__)
+        logger.warning("消息记录解除禁言失败：错误类型=%s，业务码=%s", type(exc).__name__, 群管功能.获取QQ官方撤回错误码(exc))
+        提示 = exc.message if isinstance(exc, 群管功能.QQ官方群操作错误) else 获取QQ官方异常说明(exc, "group_mute")
         return {"ok": False, "message": 提示}
 
 

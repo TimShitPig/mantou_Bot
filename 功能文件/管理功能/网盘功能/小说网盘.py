@@ -17,6 +17,9 @@ from astrbot.api import logger
 from 功能文件.管理功能.基础功能.权限工具 import 是群文件清理管理员
 from 功能文件.管理功能.基础功能.运行状态数据库 import 写入运行状态值, 读取运行状态值
 from 功能文件.管理功能.基础功能 import 文件缓存, 机器人作用域
+from 功能文件.管理功能.基础功能.QQ官方错误 import (
+    获取QQ官方异常说明, 提取QQ官方错误字段,
+)
 from 功能文件.管理功能.网盘功能 import UC网盘, 夸克网盘, 百度网盘, 网盘Cookie
 from 功能文件.管理功能.网盘功能 import 网盘状态
 
@@ -792,7 +795,11 @@ async def _直接发送小说文件(event: Any, 交付结果: dict[str, Any]) ->
                 if not 200 <= 状态码 < 300 or not 码有效 or not isinstance(返回.get("id"), str) or not 返回["id"]:
                     # 完整官方失败响应才允许改发 ZIP；超时、断流和响应不明不重试。
                     if not 使用压缩包 and not 200 <= 状态码 < 300 and 状态码 not in (401, 403, 429) and 业务码 not in (None, 0) and not 返回.get("id"):
-                        logger.warning("小说原文件发送被拒绝，尝试压缩包：http_status=%s, code=%s", 状态码, 业务码)
+                        logger.warning(
+                            "小说原文件发送被拒绝，尝试压缩包：http_status=%s, code=%s, reason=%s",
+                            状态码, 业务码,
+                            获取QQ官方异常说明({"http_status": 状态码, "code": 业务码}, "group_messages"),
+                        )
                         continue
                     raise ValueError("send_unconfirmed")
             break
@@ -807,8 +814,16 @@ async def _直接发送小说文件(event: Any, 交付结果: dict[str, Any]) ->
             logger.warning("小说文件发送记账失败：error_type=%s", type(异常).__name__)
         return {"sent": True, "fallback_text": "", "error": ""}
     except Exception as 异常:
-        logger.warning("小说文件直发失败：stage=%s, http_status=%s, code=%s, error_type=%s",
-                       阶段, 状态码, 业务码, type(异常).__name__)
+        错误字段 = 提取QQ官方错误字段(异常)
+        if 状态码 is not None:
+            错误字段["http_status"] = 状态码
+        if 业务码 is not None:
+            错误字段["code"] = 业务码
+        logger.warning(
+            "小说文件直发失败：stage=%s, http_status=%s, code=%s, err_code=%s, error_type=%s, reason=%s",
+            阶段, 错误字段["http_status"], 错误字段["code"], 错误字段["err_code"], type(异常).__name__,
+            获取QQ官方异常说明(错误字段, "group_messages" if 阶段 == "send" else "group_files"),
+        )
         return {"sent": False, "fallback_text": "", "error": "文件发送失败，请稍后再试"}
     finally:
         # 线程打包不能被协程取消打断；完成前保留源文件和临时文件占用。

@@ -92,6 +92,7 @@ At消息规则 = re.compile(
 数字撤回去重缓存秒数 = 120.0
 # 此缓存只防止同一事件重复处理，不限制消息发送时间。
 广告联动撤回上限 = 30
+QQ官方禁言请求尝试 = globals().get("QQ官方禁言请求尝试", {})
 QQ官方撤回请求间隔秒 = 0.125
 QQ官方撤回调度锁: asyncio.Lock | None = None
 QQ官方撤回上次请求时间 = 0.0
@@ -881,34 +882,6 @@ def 记录消息段成员映射(消息: Any, 群号: str) -> None:
         记录官方群成员映射(群号, 用户, 成员)
 
 
-def 禁言请求可重试(异常: Exception) -> bool:
-    """只对官方服务端临时错误或限流重试，权限/成员错误不重复请求。"""
-    异常类型 = type(异常).__name__.strip().lower()
-    if 异常类型 in {"servererror", "gatewayerror", "timeouterror"}:
-        return True
-    for 字段名 in ("status", "status_code", "http_status", "code", "err_code"):
-        try:
-            状态码 = int(getattr(异常, 字段名))
-        except (AttributeError, TypeError, ValueError):
-            continue
-        if 状态码 == 429 or 500 <= 状态码 <= 599:
-            return True
-    try:
-        文本 = str(异常).lower()
-    except Exception:
-        文本 = ""
-    return any(
-        标记 in 文本
-        for 标记 in (
-            "429",
-            "too many",
-            "rate limit",
-            "限流",
-            "频率",
-            "temporarily",
-            "处理失败",
-        )
-    )
 
 
 async def 尝试广告撤回禁言(event: AstrMessageEvent, 秒数: int, 触发次数: int) -> bool:
@@ -916,40 +889,15 @@ async def 尝试广告撤回禁言(event: AstrMessageEvent, 秒数: int, 触发�
     用户标识 = 获取撤回发送者标识(event)
     bot = getattr(event, "bot", None)
     if not 群号 or not 用户标识 or bot is None:
-        logger.warning(
-            "广告撤回自动禁言跳过：缺少群或成员标识，count=%s",
-            触发次数,
-        )
         return False
-    最后异常: Exception | None = None
-    已尝试次数 = 0
-    for 尝试次数 in range(3):
-        已尝试次数 = 尝试次数 + 1
-        try:
-            await 使用QQ官方成员禁言接口(bot, 群号, 用户标识, 秒数, "add")
-            logger.info(
-                "广告撤回自动禁言成功：group_id=%s, user_id=%s, count=%s, seconds=%s, attempts=%s",
-                群号,
-                用户标识,
-                触发次数,
-                秒数,
-                尝试次数 + 1,
-            )
-            return True
-        except Exception as exc:
-            最后异常 = exc
-            if not 禁言请求可重试(exc) or 尝试次数 >= 2:
-                break
-            await asyncio.sleep(0.5 * (2**尝试次数))
-    logger.warning(
-        "广告撤回自动禁言失败：group_id=%s, user_id=%s, count=%s, error_type=%s, attempts=%s",
-        群号,
-        用户标识,
-        触发次数,
-        type(最后异常).__name__ if 最后异常 is not None else "UnknownError",
-        已尝试次数,
-    )
-    return False
+    try:
+        await 使用QQ官方成员禁言接口(bot, 群号, 用户标识, 秒数, "add", 权限上下文=getattr(event, "_mantou_group_permission", None))
+        return True
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("广告撤回自动禁言失败：count=%s, error_type=%s, attempts=1", 触发次数, type(exc).__name__)
+        return False
 
 
 def 获取撤回发送者提及(event: AstrMessageEvent) -> str:
@@ -1013,27 +961,18 @@ async def 发送撤回广告提醒(event: AstrMessageEvent) -> bool:
 async def 是否发送者为QQ群主或管理员(event: AstrMessageEvent) -> bool:
     if not 是QQ官方机器人(event):
         return False
-    事件角色 = str(提取事件发送者群角色(event) or "").strip().lower()
-    群号 = 获取群号(event)
-    用户标识 = 获取撤回发送者标识(event)
-    if not 事件角色:
-        # QQ 官方公开接口没有目标成员角色查询；角色缺失时宁可跳过处罚，
-        # 避免把群主、管理员或机器人误提交到禁言接口。
-        logger.info(
-            "QQ官方群管理身份检查：group_id=%s, member_openid=%s, event_role=missing, result=True",
-            群号,
-            用户标识,
-        )
+    if 是QQ群管理角色(提取事件发送者群角色(event)):
         return True
-    结果 = 是QQ群管理角色(事件角色)
-    logger.info(
-        "QQ官方群管理身份检查：group_id=%s, member_openid=%s, event_role=%r, result=%s",
-        群号,
-        用户标识,
-        事件角色,
-        结果,
-    )
-    return 结果
+    try:
+        身份 = await 获取QQ官方群操作身份(getattr(event, "bot", None), 获取群号(event), 获取撤回发送者标识(event))
+        身份 = 校验QQ官方群操作权限(身份, "recall")
+        event._mantou_group_permission = 身份
+        return False
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.info("QQ官方群管理身份检查：result=protected, error_type=%s", type(exc).__name__)
+        return True
 
 
 def 提取事件发送者群角色(event: AstrMessageEvent) -> str:
@@ -1116,15 +1055,109 @@ def 是QQ群管理角色(角色: Any) -> bool:
 
 
 def 提取QQ官方机器人群角色(响应: Any) -> str:
-    """提取 QQ 官方 bot_state 返回的 member_role。"""
-    数据 = 响应
-    if isinstance(响应, dict) and "data" in 响应:
-        数据 = 响应.get("data")
-    if isinstance(数据, dict):
-        角色 = 数据.get("member_role") or 数据.get("role")
+    数据 = 响应.get("data") if isinstance(响应, dict) and "data" in 响应 else 响应
+    角色 = 数据.get("member_role") if isinstance(数据, dict) else getattr(数据, "member_role", None)
+    return 角色 if isinstance(角色, str) and 角色 in {"owner", "admin", "member"} else ""
+
+
+class QQ官方群操作错误(RuntimeError):
+    """群权限失败仅保存固定分类，不携带远端原文或认证资料。"""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        self.http_status = 403
+        self.code = "unknown"
+        self.message = {
+            "bot_not_admin": "机器人不是该群管理员，无法执行此操作",
+            "target_protected": "群主、管理员和机器人不能执行此成员操作",
+            "identity_unknown": "群成员身份未确认，请刷新资料后重试",
+            "message_unknown": "消息归属未确认，请刷新消息后重试",
+            "rate_limited": "操作过于频繁，请稍后重试",
+        }.get(reason, "群聊与机器人身份不匹配，请刷新资料后重试")
+        super().__init__(self.message)
+
+
+def _QQ官方操作通道(bot: Any, 群号: str) -> tuple[str, Any]:
+    http = getattr(getattr(bot, "api", None), "_http", None)
+    appid = str(getattr(getattr(http, "_token", None), "app_id", "") or "")
+    if (http is None or not re.fullmatch(r"[0-9]{4,32}", appid)
+            or not isinstance(群号, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", 群号)
+            or getattr(http, "is_sandbox", False)):
+        raise QQ官方群操作错误("scope_mismatch")
+    return appid, http
+
+
+async def 获取QQ官方群操作身份(
+    bot: Any, 群号: str, 成员标识: str = "", *, 机器人身份: dict | None = None,
+) -> dict:
+    """同一次操作固定认证 AppID/群/Token；不借用网页管理员身份。"""
+    appid, http = _QQ官方操作通道(bot, 群号)
+    from botpy.http import Route
+    from 功能文件.管理功能.基础功能 import 消息记录
+
+    数据库键 = 消息记录._群成员状态上下文()[1]
+    if 机器人身份 is not None:
+        _校验QQ官方固定权限(bot, 群号, 机器人身份, "identity")
+        身份 = dict(机器人身份)
     else:
-        角色 = getattr(数据, "member_role", None) or getattr(数据, "role", None)
-    return str(角色 or "").strip().lower()
+        数据 = await 消息记录._请求群资料GET(http, Route("GET", "/v2/groups/{group_openid}/bot_state", group_openid=群号))
+        角色 = 提取QQ官方机器人群角色(数据)
+        编号 = 数据.get("member_openid") if isinstance(数据, dict) else None
+        if not 角色 or not isinstance(编号, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", 编号):
+            raise QQ官方群操作错误("identity_unknown")
+        身份 = {"appid": appid, "group_id": 群号, "http": http, "token": http._token,
+                "bot_openid": 编号, "bot_role": 角色, "checked_at": time.monotonic(), "database_key": 数据库键}
+        现在 = time.monotonic()
+        for 键, 缓存 in list(QQ官方机器人权限缓存.items()):
+            if 现在 - 缓存[0] >= QQ官方机器人权限缓存秒数:
+                QQ官方机器人权限缓存.pop(键, None)
+        while len(QQ官方机器人权限缓存) >= 2048:
+            QQ官方机器人权限缓存.pop(next(iter(QQ官方机器人权限缓存)))
+        QQ官方机器人权限缓存[(id(bot), 群号)] = (现在, 角色 in {"owner", "admin"})
+    身份.update(member_openid="", member_role="", member_bot=None, self_message=False)
+    if 成员标识:
+        if not isinstance(成员标识, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", 成员标识):
+            raise QQ官方群操作错误("identity_unknown")
+        if 成员标识 == 身份["bot_openid"]:
+            身份.update(member_openid=成员标识, member_role=身份["bot_role"], member_bot=True)
+        else:
+            数据 = await 消息记录._请求群资料GET(http, Route(
+                "GET", "/v2/groups/{group_openid}/members/{member_openid}",
+                group_openid=群号, member_openid=成员标识,
+            ))
+            if (not isinstance(数据, dict) or 数据.get("member_openid") != 成员标识
+                    or not isinstance(数据.get("member_role"), str)
+                    or 数据["member_role"] not in {"member", "admin", "owner"}
+                    or type(数据.get("bot")) is not bool):
+                raise QQ官方群操作错误("identity_unknown")
+            身份.update(member_openid=成员标识, member_role=数据["member_role"], member_bot=数据["bot"])
+    _校验QQ官方固定权限(bot, 群号, 身份, "identity")
+    return 身份
+
+
+def 校验QQ官方群操作权限(身份: dict, 操作: str, *, 自身消息: bool = False) -> dict:
+    机器人角色 = 身份.get("bot_role")
+    if not isinstance(机器人角色, str) or 机器人角色 not in {"owner", "admin", "member"}:
+        raise QQ官方群操作错误("identity_unknown")
+    if 操作 in {"recall", "mute", "unmute"} and not (操作 == "recall" and 自身消息):
+        if 机器人角色 not in {"owner", "admin"}:
+            raise QQ官方群操作错误("bot_not_admin")
+    if 操作 in {"recall", "mute", "remove"} and not (操作 == "recall" and 自身消息):
+        if not 身份.get("member_openid") or 身份.get("member_role") not in {"owner", "admin", "member"} or type(身份.get("member_bot")) is not bool:
+            raise QQ官方群操作错误("identity_unknown")
+        if 身份["member_role"] != "member" or 身份["member_bot"]:
+            raise QQ官方群操作错误("target_protected")
+    return {**身份, "self_message": 自身消息 is True}
+
+
+def _校验QQ官方固定权限(bot: Any, 群号: str, 身份: dict | None, 操作: str) -> dict:
+    appid, http = _QQ官方操作通道(bot, 群号)
+    from 功能文件.管理功能.基础功能 import 消息记录
+    if (not isinstance(身份, dict) or 身份.get("database_key") != 消息记录._群成员状态上下文()[1] or 身份.get("appid") != appid or 身份.get("group_id") != 群号
+            or 身份.get("http") is not http or 身份.get("token") is not http._token
+            or not 0 <= time.monotonic() - 身份.get("checked_at", -1000) <= 120):
+        raise QQ官方群操作错误("identity_unknown")
+    return 校验QQ官方群操作权限(身份, 操作, 自身消息=身份.get("self_message") is True)
 
 
 async def 获取QQ官方机器人群角色(bot: Any, 群号: str) -> str:
@@ -1173,8 +1206,6 @@ async def QQ官方机器人具备群管权限(
     缓存 = QQ官方机器人权限缓存.get(缓存键)
     if 缓存 and 当前时间 - 缓存[0] < QQ官方机器人权限缓存秒数:
         return 缓存[1]
-    if 未缓存时允许:
-        return True
 
     async with QQ官方机器人权限锁:
         当前时间 = time.monotonic()
@@ -1675,17 +1706,18 @@ async def 尝试撤回当前消息(event: AstrMessageEvent) -> bool:
         logger.warning(f"数字撤回失败：当前事件缺少 bot 实例，message_id={消息编号}")
         return False
 
-    return await 尝试撤回指定群消息(bot, 群号, str(消息编号))
+    return await 尝试撤回指定群消息(bot, 群号, str(消息编号), 权限上下文=getattr(event, "_mantou_group_permission", None))
 
 
-async def 尝试撤回指定群消息(bot: Any, 群号: str, 消息编号: str) -> bool:
-    """所有消息均提交官方接口，由接口判定权限和时限。"""
+async def 尝试撤回指定群消息(bot: Any, 群号: str, 消息编号: str, *, 权限上下文: dict | None = None) -> bool:
+    """只提交同次操作已核实角色的消息，接口最终裁定权限和时限。"""
     try:
-        await 使用QQ官方消息撤回(bot, 消息编号, 群号)
+        await 使用QQ官方消息撤回(bot, 消息编号, 群号, 权限上下文=权限上下文)
         try:
             from 功能文件.管理功能.基础功能 import 消息记录
 
-            await 消息记录.异步标记撤回(群号, 消息编号)
+            appid, _ = _QQ官方操作通道(bot, 群号)
+            await 消息记录.异步标记群消息撤回(群号, 消息编号, appid)
         except Exception as 记录异常:
             logger.debug("自动撤回消息记录标记失败：错误类型=%s", type(记录异常).__name__)
         logger.debug("群消息撤回成功：group_id=%s, message_id=%s", 群号, 消息编号)
@@ -1733,7 +1765,7 @@ async def 尝试撤回广告历史消息(event: AstrMessageEvent) -> None:
                 return None
             成功 = False
             try:
-                成功 = await 尝试撤回指定群消息(bot, 群号, 编号)
+                成功 = await 尝试撤回指定群消息(bot, 群号, 编号, 权限上下文=getattr(event, "_mantou_group_permission", None))
                 return 成功
             finally:
                 await 结束数字撤回去重(去重键, 成功, 已提交=True)
@@ -1901,7 +1933,7 @@ class QQ官方撤回错误(RuntimeError):
         self.code = code
 
 
-async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = "") -> bool:
+async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = "", *, 权限上下文: dict | None = None) -> bool:
     """复用官方认证会话；只按明确 HTTP 响应确认，不自动重放 DELETE。"""
     群号文本 = str(群号 or "").strip()
     消息编号文本 = str(消息编号 or "").strip()
@@ -1915,7 +1947,9 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
     http客户端 = getattr(api, "_http", None) if api is not None else None
     if http客户端 is None:
         raise RuntimeError("当前 bot 没有 QQ 官方 HTTP 客户端")
+    _校验QQ官方固定权限(bot, 群号文本, 权限上下文, "recall")
     await http客户端.check_session()
+    _校验QQ官方固定权限(bot, 群号文本, 权限上下文, "recall")
     请求头 = dict(getattr(http客户端, "_headers", {}) or {})
     if not str(请求头.get("Authorization", "")).startswith("QQBot "):
         raise QQ官方撤回错误("authentication_missing")
@@ -1939,6 +1973,7 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
             connector=http客户端._session.connector, connector_owner=False,
         ) as 撤回会话:
             撤回会话._retry_connection = False
+            _校验QQ官方固定权限(bot, 群号文本, 权限上下文, "recall")
             async with 撤回会话.request(
                 "DELETE", 地址, headers=请求头,
                 timeout=aiohttp.ClientTimeout(total=20), allow_redirects=False,
@@ -1958,10 +1993,13 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
                     if not isinstance(数据, dict):
                         raise QQ官方撤回错误("invalid_response", 状态)
                 业务码 = 获取QQ官方撤回错误码(数据)
+                if 业务码 == "40064010":
+                    return True
                 if 状态 not in (200, 204) or (数据 is not None and not 撤回响应成功(数据)):
                     原因 = {
                         "40061001": "invalid_parameters", "40062003": "permission_denied",
-                        "40064004": "message_expired", "50065001": "recall_failed",
+                        "40064004": "message_expired", "40064009": "recalled_by_other",
+                        "40064010": "already_recalled", "50065001": "recall_failed",
                     }.get(业务码, "upstream_error")
                     raise QQ官方撤回错误(原因, 状态, 业务码)
                 return True
@@ -1974,45 +2012,33 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
 
 
 def 获取QQ官方撤回错误码(错误: Any) -> str:
+    from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方错误码
+    零码 = None
     for 字段 in ("err_code", "code", "error_code"):
         值 = 错误.get(字段) if isinstance(错误, dict) else getattr(错误, 字段, None)
-        if 值 is not None and re.fullmatch(r"\d{3,10}", str(值)):
-            return str(值)
-    匹配 = re.search(r"(?<!\d)(40061001|40062003|40064004|50065001)(?!\d)", str(错误))
-    return 匹配.group(1) if 匹配 else "unknown"
+        码 = 获取QQ官方错误码(值)
+        if 码 == "0":
+            零码 = 码
+        elif 码 is not None:
+            return 码
+    return 零码 or "unknown"
 
 
 def 撤回响应成功(响应: Any) -> bool:
-    """检查已取得的 JSON 结果；空包体须由调用方的 HTTP 状态确认。"""
-    if 响应 is None:
+    """空响应由HTTP确认；JSON成功码仅接受整数0或字符串0。"""
+    if not isinstance(响应, dict):
         return False
-    if isinstance(响应, bool):
-        return 响应
-    if isinstance(响应, dict):
-        状态 = str(响应.get("status") or "").strip().lower()
-        if 状态 in {"failed", "failure", "error", "async"}:
-            return False
-
-        for 字段 in ("err_code", "code"):
-            if 字段 in 响应:
-                try:
-                    if int(响应[字段]) != 0:
-                        return False
-                except (TypeError, ValueError):
-                    return False
-
-        返回码 = 响应.get("retcode")
-        if 返回码 is not None:
-            try:
-                return int(返回码) == 0
-            except (TypeError, ValueError):
+    状态 = 响应.get("status", "")
+    if not isinstance(状态, str) or 状态.strip().lower() not in {"", "ok", "success"}:
+        return False
+    for 字段 in ("err_code", "code", "retcode"):
+        if 字段 in 响应 and 响应[字段] not in (None, ""):
+            值 = 响应[字段]
+            if not ((type(值) is int and 值 == 0) or (type(值) is str and 值 == "0")):
                 return False
-
-        成功字段 = 响应.get("success")
-        if isinstance(成功字段, bool):
-            return 成功字段
-        return 状态 in {"", "ok", "success"}
-    return False
+    if "success" in 响应 and 响应["success"] is not True:
+        return False
+    return True
 
 
 def 构造QQ官方成员禁言请求体(
@@ -2040,52 +2066,51 @@ def 生成QQ官方禁言到期时间(秒数: int) -> str:
     return 到期时间.isoformat(timespec="seconds")
 
 
-def 官方禁言响应成功(响应: Any) -> bool:
-    if 响应 is None:
-        return True
-    if isinstance(响应, bool):
-        return 响应
-    if isinstance(响应, dict):
-        状态 = str(响应.get("status") or "").strip().lower()
-        if 状态 in {"failed", "failure", "error"}:
-            return False
-        for 字段名 in ("retcode", "code", "errcode"):
-            if 字段名 in 响应 and 响应.get(字段名) not in (None, ""):
-                try:
-                    return int(响应.get(字段名)) == 0
-                except (TypeError, ValueError):
-                    return False
-        return True
-    return 响应 is not False
 
 
 async def 使用QQ官方成员禁言接口(
-    bot: Any,
-    群OpenID: str,
-    用户OpenID: str,
-    秒数: int,
-    操作: str,
+    bot: Any, 群OpenID: str, 用户OpenID: str, 秒数: int, 操作: str,
+    *, 权限上下文: dict | None = None,
 ) -> bool:
-    api = getattr(bot, "api", None)
-    http客户端 = getattr(api, "_http", None) if api else None
-    if http客户端 is None:
-        raise RuntimeError("当前 bot 没有 QQ 官方 HTTP 客户端")
-
-    from botpy.http import Route
-
+    appid, http客户端 = _QQ官方操作通道(bot, 群OpenID)
+    if 权限上下文 is None or 权限上下文.get("member_openid") != 用户OpenID:
+        权限上下文 = await 获取QQ官方群操作身份(bot, 群OpenID, 用户OpenID)
+    _校验QQ官方固定权限(bot, 群OpenID, 权限上下文, "unmute" if 操作 == "del" else "mute")
     到期时间 = None if 操作 == "del" else 生成QQ官方禁言到期时间(秒数)
     请求体 = 构造QQ官方成员禁言请求体([用户OpenID], 操作, 到期时间)
-    路由 = Route(
-        "POST",
-        "/v2/groups/{group_openid}/restrict_chat_setting",
-        group_openid=群OpenID,
-    )
-    响应 = await http客户端.request(路由, json=请求体)
-    if not 官方禁言响应成功(响应):
-        raise RuntimeError("QQ 官方成员禁言接口返回失败")
+    await http客户端.check_session()
+    _校验QQ官方固定权限(bot, 群OpenID, 权限上下文, "unmute" if 操作 == "del" else "mute")
+    请求头 = dict(getattr(http客户端, "_headers", {}) or {})
+    if (str(getattr(http客户端._token, "app_id", "")) != appid
+            or not str(请求头.get("Authorization", "")).startswith("QQBot ")):
+        raise QQ官方群操作错误("scope_mismatch")
+    # 群成员禁言全群共用同 AppID 的60 QPM，不等待或重放未知消耗结果。
+    现在 = time.monotonic()
+    记录 = [时间 for 时间 in QQ官方禁言请求尝试.get(appid, ()) if 时间 > 现在 - 60]
+    if len(记录) >= 60:
+        raise QQ官方群操作错误("rate_limited")
+    QQ官方禁言请求尝试[appid] = [*记录, 现在]
+    # POST 仅提交一次，避开 SDK 对未知连接结果的请求重放。
+    _校验QQ官方固定权限(bot, 群OpenID, 权限上下文, "unmute" if 操作 == "del" else "mute")
+    async with http客户端._session.request(
+        "POST", "https://api.bot.qq.com/v2/groups/%s/restrict_chat_setting" % 群OpenID,
+        headers=请求头, json=请求体, timeout=aiohttp.ClientTimeout(total=20), allow_redirects=False,
+    ) as 响应:
+        内容 = bytearray()
+        async for 块 in 响应.content.iter_chunked(4096):
+            内容.extend(块)
+            if len(内容) > 16 * 1024:
+                raise QQ官方撤回错误("response_too_large", 响应.status)
+        数据 = {}
+        if 内容.strip():
+            try:
+                数据 = json.loads(内容)
+            except (ValueError, UnicodeError):
+                raise QQ官方撤回错误("invalid_response", 响应.status) from None
+        if 响应.status != 200 or not 撤回响应成功(数据):
+            raise QQ官方撤回错误("mute_failed", 响应.status, 获取QQ官方撤回错误码(数据))
     from 功能文件.管理功能.基础功能 import 消息记录
-
-    消息记录.失效群禁言状态(群OpenID)
+    消息记录.失效群禁言状态(群OpenID, appid)
     return True
 
 

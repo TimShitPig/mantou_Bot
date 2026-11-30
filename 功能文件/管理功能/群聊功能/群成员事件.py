@@ -10,6 +10,9 @@ from urllib.parse import parse_qs, urlsplit
 import aiohttp
 
 from 功能文件.管理功能.基础功能 import 帮助功能, 权限工具
+from 功能文件.管理功能.基础功能.QQ官方错误 import (
+    获取QQ官方错误码, 获取QQ官方异常说明, 提取QQ官方错误字段,
+)
 
 try:
     from astrbot.api import logger
@@ -260,6 +263,20 @@ def 获取欢迎回调内容(文本: str, 配置: Any = None) -> tuple[str, None
 async def _获取好友邀请链接(event: Any) -> str:
     """使用当前事件的官方认证生成好友链接；群聊附带来源群。"""
     阶段 = "scope"
+    HTTP状态 = None
+
+    def 记录失败(错误: Any = None) -> None:
+        字段 = 提取QQ官方错误字段(错误)
+        if 字段["code"] is None and isinstance(错误, dict):
+            字段["code"] = 获取QQ官方错误码(错误.get("retcode"))
+        if HTTP状态 is not None:
+            字段["http_status"] = 获取QQ官方错误码(HTTP状态)
+        logger.warning(
+            "QQ官方群欢迎好友链接生成失败：stage=%s, http_status=%s, code=%s, err_code=%s, reason=%s",
+            阶段, 字段["http_status"], 字段["code"], 字段["err_code"],
+            获取QQ官方异常说明(字段, "share_link"),
+        )
+
     try:
         群号 = 帮助功能.获取群openid同步(event)
         if 群号:
@@ -282,7 +299,7 @@ async def _获取好友邀请链接(event: Any) -> str:
             return ""
 
         async def 请求链接() -> str:
-            nonlocal 阶段
+            nonlocal 阶段, HTTP状态
             阶段 = "auth"
             await http.check_session()
             请求头 = dict(getattr(http, "_headers", {}) or {})
@@ -297,13 +314,23 @@ async def _获取好友邀请链接(event: Any) -> str:
                 headers=请求头, json={"callback_data": 群号} if 群号 else {},
                 allow_redirects=False, timeout=aiohttp.ClientTimeout(total=5),
             ) as 响应:
+                HTTP状态 = 响应.status
                 if not 200 <= 响应.status < 300:
+                    # 失败响应只读取完整且有界的 JSON 数字字段，不保留远端原文。
+                    错误数据 = bytearray()
+                    async for 块 in 响应.content.iter_chunked(4096):
+                        错误数据.extend(块)
+                        if len(错误数据) > 16 * 1024:
+                            记录失败()
+                            return ""
+                    记录失败(bytes(错误数据))
                     return ""
                 数据 = await 响应.json(content_type=None)
             阶段 = "response"
             if not isinstance(数据, dict) or any(
                 数据.get(字段) not in (None, "", 0, "0") for 字段 in ("code", "err_code", "retcode")
             ):
+                记录失败(数据)
                 return ""
             资料 = 数据.get("data")
             链接 = 资料.get("url") if isinstance(资料, dict) else None
@@ -330,7 +357,7 @@ async def _获取好友邀请链接(event: Any) -> str:
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        logger.warning("QQ官方群欢迎好友链接生成失败：stage=%s, error_type=%s", 阶段, type(exc).__name__)
+        记录失败(exc)
         return ""
 
 

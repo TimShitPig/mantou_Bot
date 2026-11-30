@@ -1,7 +1,6 @@
 """保留 QQ 发送响应的受控数字错误，不重放提交结果未知的消息。"""
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 import math
@@ -11,22 +10,18 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
+from 功能文件.管理功能.基础功能.QQ官方错误 import (
+    获取QQ官方错误码, 获取QQ官方异常说明, 提取QQ官方错误字段,
+)
+
 
 _响应字节上限 = 16 * 1024
 _响应读取秒数 = 10.0
-_错误字段 = {
-    "http_status": ("status", "status_code", "http_status"),
-    "code": ("code", "ret_code", "error_code"),
-    "err_code": ("err_code", "business_code"),
-}
 
 
 def _数字(值: Any) -> int | None:
-    if isinstance(值, bool) or not isinstance(值, (int, str)):
-        return None
-    文本 = str(值).strip()
-    return int(文本) if re.fullmatch(r"-?[0-9]{1,10}", 文本) else None
-
+    结果 = 获取QQ官方错误码(值)
+    return int(结果) if 结果 is not None else None
 
 class QQ消息发送错误(RuntimeError):
     def __init__(self, status: Any = None, code: Any = None, err_code: Any = None, *, reason: str = "http_error"):
@@ -39,47 +34,14 @@ class QQ消息发送错误(RuntimeError):
             "response_too_large", "auth_mismatch", "invalid_route", "invalid_reply",
             "timeout", "network",
         } else "http_error"
+        self.description = 获取QQ官方异常说明(self, "message")
         super().__init__("QQ消息发送失败（" + self.reason + "）")
 
 
 def 提取QQ消息错误字段(异常: Any) -> dict[str, int | None]:
-    """只从明确属性或完整有界字典读取数字，不扫描异常文字中的编号。"""
-    结果: dict[str, int | None] = {键: None for 键 in _错误字段}
-    for 键, 别名 in _错误字段.items():
-        for 名称 in 别名:
-            值 = _数字(getattr(异常, 名称, None))
-            if 值 is not None:
-                结果[键] = 值
-                break
-    for 原始 in (*getattr(异常, "args", ()), getattr(异常, "msgs", None)):
-        if isinstance(原始, str):
-            if len(原始) > _响应字节上限:
-                continue
-            原始 = 原始.strip()
-            if not (原始.startswith("{") and 原始.endswith("}")):
-                continue
-            try:
-                原始 = json.loads(原始)
-            except (ValueError, RecursionError):
-                try:
-                    原始 = ast.literal_eval(原始)
-                except (ValueError, SyntaxError, MemoryError, RecursionError):
-                    continue
-        if not isinstance(原始, dict):
-            continue
-        for 键, 别名 in _错误字段.items():
-            if 结果[键] is not None:
-                continue
-            for 名称 in 别名:
-                值 = _数字(原始.get(名称))
-                if 值 is not None:
-                    结果[键] = 值
-                    break
-    状态 = 结果["http_status"]
-    if 状态 is not None and not 100 <= 状态 <= 599:
-        结果["http_status"] = None
-    return 结果
-
+    """兼容原整数字段合同，共用官方错误的有界完整响应解析。"""
+    return {键: int(值) if 值 is not None else None
+            for 键, 值 in 提取QQ官方错误字段(异常).items()}
 
 def 主动消息权限被拒绝(异常: Any) -> bool:
     字段 = 提取QQ消息错误字段(异常)
@@ -216,8 +178,13 @@ async def 提交QQ消息(http: Any, route: Any, payload: dict[str, Any], appid: 
         错误 = QQ消息发送错误(状态, 结果.get("code"), 结果.get("err_code"))
         if not 200 <= 状态 < 300:
             raise 错误
-        if any(原值 not in (None, "", 0, "0") or isinstance(原值, bool)
-               for 原值 in (结果.get("code"), 结果.get("err_code"))):
+        for 原值 in (结果.get("code"), 结果.get("err_code")):
+            if (原值 is None or (type(原值) is int and 原值 == 0)
+                    or (type(原值) is str and 原值 in ("", "0"))):
+                continue
+            数字码 = 获取QQ官方错误码(原值)
+            if 数字码 is None or 数字码 == "0":
+                raise QQ消息发送错误(状态, reason="invalid_response")
             raise QQ消息发送错误(状态, 错误.code, 错误.err_code, reason="business_error")
         消息ID = 结果.get("id")
         if not isinstance(消息ID, str) or not 消息ID.strip() or len(消息ID) > 512:

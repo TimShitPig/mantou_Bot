@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 import aiohttp
 from PIL import Image
 
+from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方错误码, 获取QQ官方异常说明
+
 
 图片大小上限 = 10 * 1024 * 1024
 _响应上限 = 1024 * 1024
@@ -59,12 +61,13 @@ def _限制成功素材缓存() -> None:
 
 class QQ素材错误(RuntimeError):
     def __init__(self, stage: str, status: int | None = None, code: int | None = None, *, unknown: bool = False):
-        super().__init__(stage)
         self.stage = stage
-        self.status = status if type(status) is int else None
-        self.code = code if type(code) is int else None
+        状态, 业务码 = 获取QQ官方错误码(status), 获取QQ官方错误码(code)
+        self.status = int(状态) if 状态 is not None and 100 <= int(状态) <= 599 else None
+        self.code = int(业务码) if 业务码 is not None else None
         self.unknown = unknown
-
+        self.description = 获取QQ官方异常说明(self, "material_" + stage if stage in {"prepare", "complete"} else "")
+        super().__init__(self.description)
 
 def _校验认证(http: Any, appid: str) -> None:
     当前 = str(getattr(getattr(http, "_token", None), "app_id", "") or "").strip()
@@ -108,14 +111,13 @@ async def _读取响应(响应: Any, 阶段: str) -> dict[str, Any]:
     业务码 = None
     for 键 in ("code", "err_code"):
         值 = 结果.get(键)
-        if 值 in (None, 0, "0", "") and not isinstance(值, bool):
+        if (值 is None or (type(值) is int and 值 == 0)
+                or (type(值) is str and 值 in ("", "0"))):
             continue
-        if type(值) is int:
-            业务码 = 值
-        elif isinstance(值, str) and re.fullmatch(r"-?[0-9]{1,10}", 值):
-            业务码 = int(值)
-        else:
+        数字码 = 获取QQ官方错误码(值)
+        if 数字码 is None or 数字码 == "0":
             raise QQ素材错误(阶段 + "_response", 响应.status, unknown=True)
+        业务码 = int(数字码)
         break
     if not 200 <= 响应.status < 300 or 业务码 is not None:
         raise QQ素材错误(阶段, 响应.status, 业务码, unknown=响应.status >= 500)

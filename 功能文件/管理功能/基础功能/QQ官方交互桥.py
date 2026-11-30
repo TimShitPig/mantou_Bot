@@ -5,6 +5,9 @@ import inspect
 import json
 from typing import Any
 
+from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方异常说明, 提取QQ官方错误字段
+
+
 try:
     from astrbot.api import logger
 except Exception:
@@ -182,7 +185,12 @@ async def _回应交互(客户端: Any, 交互: Any, 状态码: int = 0) -> None
         if inspect.isawaitable(结果):
             await 结果
     except Exception as 异常:
-        logger.warning(f"QQ官方帮助回调回应失败：id={交互编号}, error={异常}")
+        字段 = 提取QQ官方错误字段(异常)
+        logger.warning(
+            "QQ官方帮助回调回应失败：error_type=%s, http_status=%s, code=%s, err_code=%s, reason=%s",
+            type(异常).__name__, 字段["http_status"], 字段["code"], 字段["err_code"],
+            获取QQ官方异常说明(异常, "interaction"),
+        )
 
 
 async def _投递帮助回调(客户端: Any, 交互: Any, 数据: str, 适配器模块: Any) -> None:
