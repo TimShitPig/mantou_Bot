@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，提供独立网页控制台和 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.564-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.565-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.564 |
+| 版本 | v6.1.565 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -113,7 +113,7 @@ AstrBot 插件配置页仅显示启动所需的 **9 项**：插件管理员、�
 | 七猫 | 长篇/短篇链接、分享卡片；纯图片版提示无文字正文 |
 | 书旗 | 官网、分享短链、章节链接和卡片；每本复用一个异步 HTTP 会话，正文最多 200 路并发；目录数不一致或部分章节失败时，保留可获取正文；上游 UTF-8 字节损坏单独记录，不替换或忽略损坏字节 |
 | 追书 | 追书神器链接及分享卡片，与疯狂追书分别处理；同本书复用一个异步 HTTP 会话，正文和 PyCryptodome 库解密各最多 300 路，不足时按实际章数；取消时等待请求及解密收尾 |
-| QQ阅读 | `reader.qq.com`、`book.qq.com`；账号会员状态、免费边界与目录共同决定可读范围 |
+| QQ阅读 | `reader.qq.com`、`book.qq.com`，以及 `m.wbook.qq.com`、`wbook.qq.com` 的目录、详情和章节链接；wbook 网页书号自动转换为 App 书号，账号会员状态、免费边界与目录共同决定可读范围 |
 | QQ浏览器 | 分享链接、`qb://ext/novelreader`；空书号卡片可按书名精确回搜 |
 | 得间、点众、塔读 | 对应平台书籍链接和分享卡片 |
 | 百度 | 官方分享链接；下载可完整公开读取的章节，详情和 TXT 按实际取得的章数显示 |

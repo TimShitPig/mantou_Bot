@@ -3353,6 +3353,7 @@ QQ阅读第三方正文最大动态并发数 = 16
 QQ阅读进度日志分段数 = 4
 QQ阅读链接正则 = re.compile(r"https?://[^\s'\"<>，。]+", re.I)
 QQ阅读允许域名 = ("reader.qq.com", "book.qq.com")
+QQ阅读网页域名 = ("m.wbook.qq.com", "wbook.qq.com")
 QQ阅读KOL短链路径正则 = re.compile(r"^/kol-rec/[A-Za-z0-9_-]{6,128}/?$", re.I)
 QQ阅读KOL短链书籍编号正则 = re.compile(
     r"(?:\bbookData|\"bookData\")\s*:\s*\{[^{}]{0,2048}?"
@@ -3534,7 +3535,7 @@ async def 尝试续期QQ阅读账号(配置: Any, 凭据: dict[str, Any]) -> dic
 
 def _是QQ阅读域名(hostname: str) -> bool:
     host = str(hostname or "").lower().strip(".")
-    return any(
+    return host in QQ阅读网页域名 or any(
         host == domain or host.endswith(f".{domain}") for domain in QQ阅读允许域名
     )
 
@@ -3774,6 +3775,17 @@ def 解析书籍编号(来源: Any) -> str:
     link = 提取QQ阅读链接(来源) or str(来源 or "").strip()
     try:
         parsed = urlsplit(link)
+        if (parsed.hostname or "").lower().strip(".") in QQ阅读网页域名:
+            match = re.fullmatch(
+                r"/(?:chapter|detail)/([1-9][0-9]{0,19})/?"
+                r"|/read/([1-9][0-9]{0,19})/[1-9][0-9]{0,19}/?",
+                parsed.path, re.I,
+            )
+            if not match:
+                return ""
+            # 官方 wbook getOriginBid：仅网页路由的书号大于十亿时减去一次偏移。
+            网页书号 = int(match.group(1) or match.group(2))
+            return str(网页书号 - 1000000000 if 网页书号 > 1000000000 else 网页书号)
         query = parse_qs(parsed.query)
         for key in ("bid", "bookid", "bookId", "book_id"):
             for value in query.get(key, []):
