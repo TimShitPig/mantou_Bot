@@ -62,6 +62,38 @@ QQ浏览器小说功能 = 加载功能模块("功能文件.管理功能.小说�
 梧桐小说功能 = 加载功能模块("功能文件.管理功能.小说功能.小说.梧桐小说")
 得间小说功能 = 加载功能模块("功能文件.管理功能.小说功能.小说.得间小说")
 点众小说功能 = 加载功能模块("功能文件.管理功能.小说功能.小说.点众小说")
+for _知乎协议模块 in (
+    "aes_cbc",
+    "bangcle_crypto",
+    "bangcle_decrypt",
+    "cloudid_signature",
+    "app_profile",
+    "runtime_app_metadata",
+    "runtime_device_info",
+    "runtime_fingerprint",
+    "runtime_identity",
+    "runtime_network",
+    "runtime_user_agent",
+    "app_protocol",
+    "api_headers",
+    "app_login",
+    "fingerprint_protocol",
+    "guest_bootstrap",
+    "session",
+    "fingerprint",
+    "parser",
+    "offline",
+    "share_exchange",
+    "reader_crypto",
+    "content",
+    "catalog",
+    "http_session",
+    "client",
+):
+    加载功能模块("功能文件.管理功能.小说功能.小说._知乎协议." + _知乎协议模块)
+知乎协议 = 加载功能模块("功能文件.管理功能.小说功能.小说._知乎协议")
+知乎账号功能 = 加载功能模块("功能文件.管理功能.小说功能.小说.知乎账号")
+知乎小说功能 = 加载功能模块("功能文件.管理功能.小说功能.小说.知乎小说")
 盐言小说功能 = 加载功能模块("功能文件.管理功能.小说功能.小说.盐言小说")
 塔读小说功能 = 加载功能模块("功能文件.管理功能.小说功能.小说.塔读小说")
 百度小说功能 = 加载功能模块("功能文件.管理功能.小说功能.小说.百度小说")
@@ -85,7 +117,7 @@ ZLibrary小说功能 = 加载功能模块("功能文件.管理功能.小说功�
 小说下载任务 = 加载功能模块("功能文件.管理功能.小说功能.功能.小说下载任务")
 插件生命周期 = 加载功能模块("功能文件.管理功能.基础功能.插件生命周期")
 获取命令文本 = getattr(消息工具, "获取命令文本")
-插件版本 = "6.1.565"
+插件版本 = "6.1.566"
 
 
 

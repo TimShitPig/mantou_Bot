@@ -160,6 +160,12 @@ except Exception as exc:
     logger.warning("找书加载少年梦失败：错误类型=%s", type(exc).__name__)
 
 try:
+    from 功能文件.管理功能.小说功能.小说 import 知乎小说, 知乎账号
+except Exception as exc:
+    知乎小说 = 知乎账号 = None
+    logger.warning("找书加载知乎失败：错误类型=%s", type(exc).__name__)
+
+try:
     from 功能文件.管理功能.小说功能.小说 import STV小说
 except Exception as exc:
     STV小说 = None
@@ -239,12 +245,13 @@ _找书平台调用状态: ContextVar[dict[str, bool] | None] = ContextVar("找�
 找书指定平台 = (
     "番茄", "七猫", "书旗", "QQ阅读", "QQ浏览器", "得间", "点众", "塔读",
     "百度", "小米", "宜搜", "米读", "猫眼", "酷我", "酷匠", "连城", "菠萝包",
-    "晋江", "话本", "疯狂追书", "梧桐", "书耽", "追书", "西瓜免费小说", "ZLibrary", "疯读", "少年梦", "STV",
+    "晋江", "话本", "疯狂追书", "梧桐", "书耽", "追书", "西瓜免费小说", "ZLibrary", "疯读", "少年梦", "盐言", "STV",
 )
 指定平台找书正则 = re.compile(
     r"^(" + "|".join(
         r"QQ\s*阅读" if 平台 == "QQ阅读" else r"QQ\s*浏览器" if 平台 == "QQ浏览器"
         else r"Z[-\s]*Library" if 平台 == "ZLibrary"
+        else r"(?:盐言|知乎)" if 平台 == "盐言"
         else r"西瓜" if 平台 == "西瓜免费小说" else re.escape(平台)
         for 平台 in sorted(找书指定平台, key=len, reverse=True)
     ) + r")(?:\s*小说)?\s*(找.*)$", re.I,
@@ -694,7 +701,7 @@ def 解析找书查询(命令文本: str) -> dict[str, str] | None:
     平台匹配 = 指定平台找书正则.fullmatch(文本)
     if 平台匹配:
         平台名 = re.sub(r"[\s-]+", "", 平台匹配.group(1)).casefold()
-        平台名 = "西瓜免费小说" if 平台名 == "西瓜" else 平台名
+        平台名 = "西瓜免费小说" if 平台名 == "西瓜" else "盐言" if 平台名 == "知乎" else 平台名
         指定平台 = next(平台 for 平台 in 找书指定平台 if 平台.casefold() == 平台名)
         文本 = 平台匹配.group(2)
     if 空找书模式正则.fullmatch(文本):
@@ -2190,6 +2197,19 @@ async def 搜索少年梦(
         raise _找书平台查询错误("search_unavailable") from None
 
 
+async def 搜索知乎(关键词: str, *, 需要数量: int = 20, 配置: Any = None) -> list[dict[str, Any]]:
+    if 知乎小说 is None:
+        return []
+    try:
+        原始结果 = await 知乎小说.搜索小说(关键词, 需要数量=需要数量, 配置=配置)
+        return _整理新增平台搜索结果("盐言", 原始结果, 需要数量)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("知乎找书失败：错误类型=%s", type(exc).__name__)
+        raise _找书平台查询错误("search_unavailable") from None
+
+
 async def 搜索STV(关键词: str, *, 需要数量: int = 20) -> list[dict[str, Any]]:
     if STV小说 is None:
         _标记找书平台失败()
@@ -2684,6 +2704,7 @@ async def _聚合搜索未缓存(
                 ("ZLibrary", lambda: 搜索ZLibrary(词, 需要数量=数量, 配置=配置)),
                 ("疯读", lambda: 搜索疯读(词, 需要数量=数量)),
                 ("少年梦", lambda: 搜索少年梦(词, 需要数量=数量, 配置=配置)),
+                ("盐言", lambda: 搜索知乎(词, 需要数量=数量, 配置=配置)),
                 ("STV", lambda: 搜索STV(词, 需要数量=数量)),
             )
 
@@ -2905,6 +2926,14 @@ async def 聚合搜索(
     if not 缓存键[0]:
         return []
     允许平台集合 = _规范化允许平台(允许平台)
+    知乎身份 = None
+    if "盐言" in 允许平台集合:
+        if 知乎账号 is not None:
+            登录态 = await 知乎账号.获取知乎VIP登录态(配置)
+            if 登录态 is not None:
+                知乎身份 = (登录态["appid"], 登录态["database_key"], 登录态["account_fingerprint"], 登录态["account_generation"])
+        if 知乎身份 is None:
+            允许平台集合 = 允许平台集合 - {"盐言"}
     书耽账号 = (
         书耽小说.书耽搜索账号标识(配置)
         if "书耽" in 允许平台集合 and 书耽小说 is not None else None
@@ -2915,16 +2944,33 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v30-shaoniandream", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v32-zhihu-vip", 书耽账号, 知乎身份,
     )
+
+    async def _复核知乎结果(结果: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+        if 知乎身份 is None:
+            return 结果, True
+        当前登录态 = await 知乎账号.获取知乎VIP登录态(配置)
+        当前身份 = (
+            (
+                当前登录态["appid"], 当前登录态["database_key"],
+                当前登录态["account_fingerprint"], 当前登录态["account_generation"],
+            )
+            if 当前登录态 is not None else None
+        )
+        if 当前身份 == 知乎身份:
+            return 结果, True
+        return _过滤不可用平台结果(结果, 允许平台集合 - {"盐言"}), False
+
     现在 = time.monotonic()
     缓存 = 找书结果缓存.get(缓存键)
     if 缓存 is not None:
         缓存时间, 缓存结果 = 缓存
         if 现在 - 缓存时间 < 找书结果缓存秒数:
-            return _过滤不可用平台结果(
-                [dict(项) for 项 in 缓存结果], 允许平台集合
+            结果, _ = await _复核知乎结果(
+                _过滤不可用平台结果([dict(项) for 项 in 缓存结果], 允许平台集合)
             )
+            return 结果
         找书结果缓存.pop(缓存键, None)
 
     当前循环 = asyncio.get_running_loop()
@@ -2936,6 +2982,7 @@ async def 聚合搜索(
         and 任务循环 is 当前循环
     ):
         结果 = await asyncio.shield(进行中任务)
+        结果, _ = await _复核知乎结果(结果)
         return [dict(项) for 项 in 结果]
     if 进行中任务 is not None:
         找书进行中任务.pop(缓存键, None)
@@ -2949,8 +2996,9 @@ async def 聚合搜索(
                 配置=配置,
             )
             结果 = _过滤不可用平台结果(结果, 允许平台集合)
+            结果, 身份匹配 = await _复核知乎结果(结果)
             副本 = [dict(项) for 项 in 结果]
-            if 查询完整:
+            if 查询完整 and 身份匹配:
                 找书结果缓存[缓存键] = (time.monotonic(), 副本)
                 while len(找书结果缓存) > 找书结果缓存上限:
                     最旧键 = min(找书结果缓存, key=lambda key: 找书结果缓存[key][0])
@@ -2964,6 +3012,7 @@ async def 聚合搜索(
     进行中任务 = 当前循环.create_task(_执行并缓存(), name="找书聚合搜索")
     找书进行中任务[缓存键] = 进行中任务
     结果 = await asyncio.shield(进行中任务)
+    结果, _ = await _复核知乎结果(结果)
     return [dict(项) for 项 in 结果]
 
 
@@ -3145,6 +3194,8 @@ def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str, str]:
     作者 = 清理文本(项.get("author") or "未知") or "未知"
     平台 = 清理文本(项.get("platform") or "未知") or "未知"
     状态 = 规范化找书状态(项, platform=平台)
+    if 平台 == "盐言":
+        平台 = "知乎"
     if 平台 == "STV":
         平台 = STV小说.获取STV书源名称(项.get("book_id")) if STV小说 is not None else "未知书源"
     return 书名, 作者, 平台, 状态
@@ -3328,6 +3379,9 @@ async def 获取找书下载回复流(
         return 书旗小说.生成下载回复流(event, 链接, 配置)
     if 平台 == "追书" and 追书小说 is not None:
         return 追书小说.生成下载回复流(event, 链接, 配置)
+    if 平台 == "盐言":
+        from 功能文件.管理功能.小说功能.小说 import 盐言小说
+        return 盐言小说.生成下载回复流(event, 链接, 配置)
     if 平台 == "QQ阅读" and QQ阅读小说 is not None:
         return QQ阅读小说.生成下载回复流(event, 链接, 配置)
     if 平台 == "QQ浏览器" and QQ浏览器小说 is not None:

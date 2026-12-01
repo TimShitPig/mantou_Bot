@@ -714,7 +714,22 @@ def _创建盐言会话() -> aiohttp.ClientSession:
     return aiohttp.ClientSession(timeout=timeout, connector=connector)
 
 
-async def 获取盐言正文(来源: str) -> dict[str, Any]:
+def _知乎App链接来源(来源: str) -> str:
+    if not _是知乎分享提取链接(来源):
+        return 来源
+    内链 = urlsplit(来源).query[4:]
+    for _ in range(2):
+        if 内链.lower().startswith("https://"):
+            break
+        内链 = unquote(内链)
+    return 内链
+
+
+async def 获取盐言正文(来源: str, 配置: Any = None) -> dict[str, Any]:
+    from . import 知乎小说
+    App书籍 = await 知乎小说.获取知乎VIP书籍(_知乎App链接来源(来源), 配置)
+    if App书籍 is not None:
+        return App书籍
     async with _创建盐言会话() as session:
         专栏编号 = _解析知乎盐言专栏编号(来源)
         if 专栏编号:
@@ -733,10 +748,51 @@ def 获取盐言小说回复流(
     return 生成下载回复流(event, 来源, 配置)
 
 
+async def _交付盐言书籍(event: Any, 书籍: dict[str, Any], 配置: Any = None) -> AsyncIterator[str]:
+    章节 = list(书籍.get("chapters") or [])
+    跳过章数 = 书籍.get("pending_chapter_count", 0)
+    预期章数 = len(章节) + 跳过章数
+    yield 格式化下载提示(书籍)
+    文件名, 文件内容 = await _平台同步调用(生成小说文件内容,书籍)
+    logger.info(
+        f"盐言小说章节下载完成：业务编号={书籍.get('column_id')}, "
+        f"成功={len(章节)}, 补录跳过={跳过章数}, 总数={预期章数}, 字数={书籍.get('word_count')}, "
+        f"文件大小={len(文件内容)}"
+    )
+    发送结果 = await 准备发送文本文件(
+        event,
+        文件名,
+        文件内容,
+        配置,
+        书名=书籍.get("title"),
+        作者=书籍.get("author"),
+    )
+    源缓存路径 = 发送结果.get("source_cache_path")
+    if 发送结果.get("sent"):
+        启动百度后台上传并清理(配置, 源缓存路径, 文件名)
+        return
+    降级文本 = str(发送结果.get("fallback_text") or "")
+    if 降级文本:
+        try:
+            yield 降级文本
+        finally:
+            启动百度后台上传并清理(配置, 源缓存路径, 文件名)
+        return
+    yield "文件发送失败，请稍后再试"
+
+
 async def 生成下载回复流(event: Any, 来源: str, 配置: Any = None) -> AsyncIterator[str]:
     专栏编号 = _解析知乎盐言专栏编号(来源)
-    阶段 = "create_session"
+    阶段 = "vip_check"
     try:
+        from . import 知乎小说
+        App书籍 = await 知乎小说.获取知乎VIP书籍(_知乎App链接来源(来源), 配置)
+        if App书籍 is not None:
+            阶段 = "app_delivery"
+            async for 回复 in _交付盐言书籍(event, App书籍, 配置):
+                yield 回复
+            return
+        阶段 = "create_session"
         async with _创建盐言会话() as session:
             if 专栏编号:
                 阶段 = "column_catalog"
@@ -761,35 +817,10 @@ async def 生成下载回复流(event: Any, 来源: str, 配置: Any = None) -> 
             if (not 章节 or len(章节) + 跳过章数 != 预期章数
                     or any(not 项.get("content") for 项 in 章节)):
                 raise RuntimeError("盐言章节正文不完整")
-            阶段 = "txt_assemble"
-            yield 格式化下载提示(书籍)
-            文件名, 文件内容 = await _平台同步调用(生成小说文件内容,书籍)
-            logger.info(
-                f"盐言小说章节下载完成：业务编号={书籍.get('column_id')}, "
-                f"成功={len(章节)}, 补录跳过={跳过章数}, 总数={预期章数}, 字数={书籍.get('word_count')}, "
-                f"文件大小={len(文件内容)}"
-            )
-            阶段 = "cache_and_share_upload"
-            发送结果 = await 准备发送文本文件(
-                event,
-                文件名,
-                文件内容,
-                配置,
-                书名=书籍.get("title"),
-                作者=书籍.get("author"),
-            )
-            源缓存路径 = 发送结果.get("source_cache_path")
-            if 发送结果.get("sent"):
-                启动百度后台上传并清理(配置, 源缓存路径, 文件名)
-                return
-            降级文本 = str(发送结果.get("fallback_text") or "")
-            if 降级文本:
-                try:
-                    yield 降级文本
-                finally:
-                    启动百度后台上传并清理(配置, 源缓存路径, 文件名)
-                return
-            yield "文件发送失败，请稍后再试"
+            阶段 = "delivery"
+            async for 回复 in _交付盐言书籍(event, 书籍, 配置):
+                yield 回复
+
     except _盐言正文未就绪:
         logger.info("盐言小说正文正在补录中，请次日查看：状态=body_pending")
         yield "正文正在补录中，请次日查看"
@@ -1171,6 +1202,7 @@ def 提取盐言链接(值: Any) -> str:
                 候选专栏页 = 结果
         return 候选专栏页
     文本 = html.unescape(str(值)).replace("\\/", "/")
+    原文本 = 文本
     for 次数 in range(3):
         # 按整条 URL 检查，兼容原始分享/包装链接并保留票据的 +/% 字节。
         for 匹配 in 知乎分享链接正则.finditer(文本):
@@ -1190,7 +1222,10 @@ def 提取盐言链接(值: Any) -> str:
         链接 = 匹配.group(0).rstrip("`)]}>，。；;！!")
         if _是盐言链接(链接):
             return 链接
-    return 候选专栏页
+    if 候选专栏页:
+        return 候选专栏页
+    from . import 知乎小说
+    return 知乎小说.提取知乎小说来源(原文本)
 
 
 def 提取直接盐言来源(命令文本: Any) -> str | None:

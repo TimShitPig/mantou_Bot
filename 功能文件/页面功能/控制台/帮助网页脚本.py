@@ -346,9 +346,9 @@
         if (next !== previousView) { closeMsgHeadMenu(); clearSavedCredential(); }
         setMessagesWorkspace(next === 'messages');
         if (previousView === 'pans' && next !== 'pans') void stopQuarkWebScan();
-        if (previousView === 'bot' && next !== 'bot') { clearShaoniandreamLogin(); leaveQQReader(); leaveJinjiang(); leaveSTV(); stopZLibraryAccount(); }
+        if (previousView === 'bot' && next !== 'bot') { clearShaoniandreamLogin(); leaveQQReader(); leaveJinjiang(); leaveSTV(); leaveZhihu(); stopZLibraryAccount(); }
         activeView = next;
-        if (next === 'bot') { void loadZLibraryAccount(); syncJinjiangTab(); syncSTVTab(); }
+        if (next === 'bot') { void loadZLibraryAccount(); syncJinjiangTab(); syncSTVTab(); syncZhihuTab(); }
         if (push) { const nextParams = new URLSearchParams(location.search); nextParams.set('view', next); nextParams.set('appid', consoleAppid); history.pushState({view:next,appid:consoleAppid}, '', `${location.pathname}?${nextParams.toString()}`); }
         const meta = views[next];
         $('page-title').textContent = meta[0]; $('page-subtitle').textContent = meta[1];
@@ -3950,7 +3950,7 @@
         clearSavedCredential();
         clearShaoniandreamLogin();
         // 先绑定原账号发出清理，再废弃旧请求及内存；退出不退出管理员登录。
-        void stopQuarkWebScan(); leaveQQReader(); leaveJinjiang(); leaveSTV(); stopZLibraryAccount(true); closeMsgEvents();
+        void stopQuarkWebScan(); leaveQQReader(); leaveJinjiang(); leaveSTV(); leaveZhihu(); stopZLibraryAccount(true); closeMsgEvents();
         ++consoleGeneration;
         for (const controller of consoleRequests) controller.abort();
         consoleRequests.clear();
@@ -10338,3 +10338,10 @@
       });
     })();
   """
+
+
+from .知乎账号页面 import 知乎账号脚本
+_知乎脚本插入点 = "      const leaveQQReader = () => backQQReaderList(false);"
+if 控制台脚本.count(_知乎脚本插入点) != 1:
+    raise RuntimeError("zhihu_script_anchor_invalid")
+控制台脚本 = 控制台脚本.replace(_知乎脚本插入点, 知乎账号脚本 + "\n" + _知乎脚本插入点, 1)

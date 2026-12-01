@@ -2038,3 +2038,7 @@
     .zlibrary-help { margin:0;padding-left:22px; }.zlibrary-help li { padding-left:4px;margin-bottom:18px; }.zlibrary-help strong { font-size:14px; }
     @media(max-width:700px) { .zlibrary-manager-tools { gap:12px; }.zlibrary-manager-tools>div { flex:1; }.zlibrary-tabs { flex-wrap:wrap; }.zlibrary-dialog header,.zlibrary-dialog-body { padding:18px; }.zlibrary-dialog-message { padding:0 18px 18px; }.zlibrary-manager-tools .zlibrary-action { flex:1;white-space:nowrap; }.zlibrary-toolbar-tools { flex-wrap:wrap; }.zlibrary-toolbar-tools select { flex:1; }.zlibrary-row-actions .zlibrary-action { min-height:40px; } }
     """
+
+
+from .知乎账号页面 import 知乎账号样式
+控制台样式 += 知乎账号样式

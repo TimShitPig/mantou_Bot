@@ -176,7 +176,7 @@ def _待取消扫码所有者(会话值: str) -> set[str]:
 async def 机器人作用域中间件(request: web.Request, handler: Any) -> web.StreamResponse:
     """每次请求固定机器人身份，选择页面及登录不继承其他页面的身份。"""
     路径 = request.path
-    if 路径.startswith("/api/qq-reader-auth/app-login"):
+    if 路径.startswith(("/api/qq-reader-auth/app-login", "/api/zhihu-auth")):
         request = request.clone(client_max_size=8192)
     if 路径 in {"/api/zlibrary-accounts/manage", "/api/zlibrary-accounts/import"}:
         request = request.clone(client_max_size=128 * 1024)
@@ -198,7 +198,7 @@ async def 机器人作用域中间件(request: web.Request, handler: Any) -> web
     if 路径 == "/api/message/send" and request.content_type.startswith("multipart/"):
         # 仅文件流不设总量上限；JSON 等结构化消息保留应用的读取预算。
         request = request.clone(client_max_size=0)
-    if (not 路径.startswith("/api/qq-reader-auth/app-login")
+    if (not 路径.startswith(("/api/qq-reader-auth/app-login", "/api/zhihu-auth"))
             and request.content_type == "application/json" and request.can_read_body):
         try:
             数据 = await request.json()

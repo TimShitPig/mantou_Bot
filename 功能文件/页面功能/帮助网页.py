@@ -21,7 +21,8 @@ except Exception:
 
 _载入前已有页面模块 = set(sys.modules)
 
-from . import QQ阅读开放接口
+from . import QQ阅读开放接口, 知乎账号后台
+from .控制台 import 知乎账号页面
 from . import 帮助网页后端 as 后端
 from .公共样式 import 新版外观样式
 from .控制台 import (
@@ -39,6 +40,7 @@ from .登录认证 import 控制台密码, 登录页面, 登录页面样式, 登
 
 # 先刷新主题和片段，再重载缓存完整 HTML 的页面模板。
 for _页面模块 in (
+    知乎账号页面,
     业务工作台,
     业务工作台样式,
     业务工作台脚本,
@@ -58,6 +60,7 @@ for _页面模块 in (
     登录页面,
     后端,
     QQ阅读开放接口,
+    知乎账号后台,
     控制台密码,
 ):
     if _页面模块.__name__ in _载入前已有页面模块:
@@ -89,6 +92,7 @@ async def _处理帮助网页(request: web.Request) -> web.Response:
 
 def _注册路由(app: web.Application) -> None:
     QQ阅读开放接口.注册路由(app, lambda: 后端.当前帮助网页配置)
+    知乎账号后台.注册路由(app, 后端)
     路由 = (
         ("get", "/", _处理帮助网页),
         ("get", "/tutorial-images/{filename}", 后端._处理教程图片),
