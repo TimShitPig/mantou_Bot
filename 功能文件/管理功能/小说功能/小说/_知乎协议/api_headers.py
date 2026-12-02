@@ -659,6 +659,33 @@ class GlobalRuntimeHeaders:
             raise TypeError("device_info_provider must be DeviceInfoHeaderProvider or None")
 
 
+class AdPreviewProvider:
+    """Memory-only input corresponding to the App's static preview String."""
+
+    def __init__(self, value: str | None = None):
+        self._lock = threading.RLock()
+        self._value = None
+        self.update(value)
+
+    def __repr__(self):
+        with self._lock:
+            return "AdPreviewProvider(value_present=" + str(self._value is not None) + ")"
+
+    def value(self) -> str | None:
+        with self._lock:
+            return self._value
+
+    def update(self, value: str | None):
+        if value is not None and not isinstance(value, str):
+            raise TypeError("ad preview value must be a string or None")
+        with self._lock:
+            # y.g stores the supplied String, without URL parsing or trimming.
+            self._value = value
+
+
+_DEFAULT_AD_PREVIEW_PROVIDER = AdPreviewProvider()
+
+
 @dataclass(frozen=True)
 class ApiRequestContext:
     """Explicit state for this client's recovered Reader providers."""
@@ -674,9 +701,12 @@ class ApiRequestContext:
     network_type_code: int | None = None
     request_signals: RequestSignalState | None = field(default=None, repr=False)
     global_runtime_headers: GlobalRuntimeHeaders | None = field(default=None, repr=False)
+    ad_preview_provider: AdPreviewProvider | None = field(default=None, repr=False)
 
     def __post_init__(self):
         _valid_value(format_ad_header(self.canvas_version, self.ad_preference))
+        if self.ad_preview_provider is not None and not isinstance(self.ad_preview_provider, AdPreviewProvider):
+            raise TypeError("ad_preview_provider must be AdPreviewProvider or None")
         if self.dns_client_ip_cache is not None and not isinstance(self.dns_client_ip_cache, DnsClientIpCache):
             raise TypeError("dns_client_ip_cache must be DnsClientIpCache or None")
         if self.suger_provider is not None and not isinstance(self.suger_provider, SugerProvider):
@@ -959,6 +989,45 @@ def apply_page_header(url: str, headers, recent_pages: RecentPageQueue):
     return ApiHeaderMap(result, extras) if isinstance(headers, ApiHeaderMap) else result
 
 
+def _launch_ad_fields(fields, context: ApiRequestContext, *,
+                      default_suger_provider=None, default_cloud_id=None):
+    """Apply the recovered LaunchAd header writes within its Exception catch."""
+    fields = list(fields)
+    try:
+        preview_provider = (context.ad_preview_provider if context.ad_preview_provider is not None
+                            else _DEFAULT_AD_PREVIEW_PROVIDER)
+        first_preview = preview_provider.value()
+        # TextUtils.isEmpty does not trim. A concurrent y.g may change the
+        # String before the independent second y.c used by Builder.header.
+        if first_preview is not None and first_preview != "":
+            preview = preview_provider.value()
+            _valid_value(preview)
+            fields = [(name, value) for name, value in fields
+                      if name.lower() != "x-ad-preview"]
+            fields.append(("x-ad-preview", preview.strip(" \t")))
+        provider = context.suger_provider if context.suger_provider is not None else default_suger_provider
+        existing_suger = next((value for name, value in reversed(fields)
+                               if name.lower() == "x-suger"), None)
+        if isinstance(existing_suger, str):
+            existing_suger = existing_suger.strip(" \t")
+        if provider is not None and not existing_suger:
+            suger = (provider.value() if context.suger_provider is not None
+                     else provider.value(cloud_id=default_cloud_id))
+            if suger:
+                _valid_value(suger)
+                fields = [(name, value) for name, value in fields if name.lower() != "x-suger"]
+                fields.append(("X-SUGER", suger.strip(" \t")))
+        ad = format_ad_header(context.canvas_version, context.ad_preference)
+        fields = [(name, value) for name, value in fields if name.lower() != "x-ad"]
+        fields.append(("X-AD", ad))
+    except Exception:
+        # The APK catches Exception around this entire stage. Keep completed
+        # builder writes, skip its remaining writes, then let the next
+        # AdHeaderDecorator append its independent X-AD occurrence.
+        pass
+    return fields
+
+
 def decorate_reader_headers(url: str, headers, context: ApiRequestContext | None = None, *, default_suger_provider=None,
                             default_cloud_id: str | None = None):
     """Apply the recovered subset at this Reader API-family boundary.
@@ -1003,21 +1072,10 @@ def decorate_reader_headers(url: str, headers, context: ApiRequestContext | None
     if msid:
         _valid_value(msid)
         fields.append(("X-MS-ID", msid.strip(" \t")))
-    # LaunchAdDecorator.header replaces prior X-AD; AdHeaderDecorator then
-    # appends a second occurrence using the same current context.
-    ad = format_ad_header(context.canvas_version, context.ad_preference)
-    provider = context.suger_provider if context.suger_provider is not None else default_suger_provider
-    existing_suger = next((value for name, value in reversed(fields) if name.lower() == "x-suger"), None)
-    if isinstance(existing_suger, str):
-        existing_suger = existing_suger.strip(" \t")
-    if provider is not None and not existing_suger:
-        suger = (provider.value() if context.suger_provider is not None
-                 else provider.value(cloud_id=default_cloud_id))
-        if suger:
-            fields = [(name, value) for name, value in fields if name.lower() != "x-suger"]
-            fields.append(("X-SUGER", suger))
-    fields = [(name, value) for name, value in fields if name.lower() != "x-ad"]
-    fields.extend((("X-AD", ad), ("X-AD", ad)))
+    fields = _launch_ad_fields(fields, context, default_suger_provider=default_suger_provider,
+                               default_cloud_id=default_cloud_id)
+    # The following decorator runs independently, even if LaunchAd stopped.
+    fields.append(("X-AD", format_ad_header(context.canvas_version, context.ad_preference)))
     if ordered is not None and not isinstance(page_headers, ApiHeaderMap):
         return SignedHeaderMap(fields)
     return ApiHeaderMap._from_ordered_fields(fields)

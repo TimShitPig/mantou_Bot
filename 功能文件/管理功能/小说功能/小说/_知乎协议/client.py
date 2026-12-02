@@ -24,7 +24,7 @@ from urllib.parse import urlencode, urlsplit
 
 from .app_protocol import PreparedRequest, encrypt_wire_request, normalize_header_values
 from .app_profile import reference_headers
-from .content import (PUBLIC_REFERENCE_WINDOW_WIDTH, StoryContent, StoryContentError,
+from .content import (PUBLIC_REFERENCE_WINDOW_WIDTH, ReaderQueryContext, StoryContent, StoryContentError,
                       read_public_content, resolve_reader_window_width)
 from .offline import decode as decode_offline
 from .parser import parse
@@ -990,7 +990,9 @@ class ZhihuClient:
         return reader_transport
 
     def get_content(self, text: str, *, window_width: int | None = PUBLIC_REFERENCE_WINDOW_WIDTH,
-                    width_pixels: int | None = None, system_density: float | None = None) -> StoryContent:
+                    width_pixels: int | None = None, system_density: float | None = None,
+                    extra_query: Mapping[str, str] | None = None,
+                    reader_context: ReaderQueryContext | None = None) -> StoryContent:
         """Read with an explicit width, or supplied Android metrics in None mode.
 
         The omitted-width360 is the legacy public fixture, not device discovery.
@@ -1008,7 +1010,8 @@ class ZhihuClient:
             raise StoryContentError("content_session_failed", "正文请求的匿名会话初始化失败",
                                     getattr(error, "http_status", None)) from None
         return read_public_content(transport, result.book_id, result.section_id,
-                                   self.timeout, MAX_RESPONSE_BYTES, window_width=resolved_width)
+                                   self.timeout, MAX_RESPONSE_BYTES, window_width=resolved_width,
+                                   extra_query=extra_query, reader_context=reader_context)
 
     def get_catalog(self, bookid: str, *, max_pages: int = 100, context: str = "client"):
         """Read catalog metadata with this client's App session and signing.

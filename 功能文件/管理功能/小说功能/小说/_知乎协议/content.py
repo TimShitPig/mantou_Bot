@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Mapping
 from dataclasses import dataclass
 from html.parser import HTMLParser
 import json
@@ -10,6 +11,7 @@ import math
 import re
 import secrets
 import struct
+import threading
 
 
 @dataclass(frozen=True)
@@ -242,6 +244,117 @@ def _official_content_request(window_width: int = PUBLIC_REFERENCE_WINDOW_WIDTH)
     return body, trans_key
 
 
+def _reader_query_is_blank(value: str) -> bool:
+    # Kotlin isBlank uses Character.isWhitespace || Character.isSpaceChar.
+    # Python str.isspace/strip also accepts U+0085, which the App preserves.
+    return all(
+        0x09 <= ord(char) <= 0x0D or 0x1C <= ord(char) <= 0x20
+        or ord(char) in (0x00A0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000)
+        or 0x2000 <= ord(char) <= 0x200A
+        for char in value
+    )
+
+
+class ReaderArgumentsRequiredError(RuntimeError):
+    """The initial lazy track_id read requires explicit Fragment arguments."""
+
+
+_READER_TRACK_ID_UNINITIALIZED = object()
+
+
+class ReaderQueryContext:
+    """Original lazy track_id and live koc_title rules for unpacked arguments.
+
+    The mapping is an explicit, already unpacked Bundle input. Android parcel
+    loading and type-warning side effects are outside this String-value model.
+    Construction keeps its reference without reading or enumerating entries.
+    """
+
+    def __init__(self, arguments: Mapping[str, object] | None = None):
+        self.arguments = arguments
+        self._track_id = _READER_TRACK_ID_UNINITIALIZED
+        self._track_id_lock = threading.RLock()
+
+    def _resolved_track_id(self) -> str:
+        track_id = self._track_id
+        if track_id is _READER_TRACK_ID_UNINITIALIZED:
+            with self._track_id_lock:
+                track_id = self._track_id
+                if track_id is _READER_TRACK_ID_UNINITIALIZED:
+                    arguments = self.arguments
+                    if arguments is None:
+                        raise ReaderArgumentsRequiredError(
+                            "Fragment arguments are required to resolve track_id")
+                    if not isinstance(arguments, Mapping):
+                        raise TypeError("arguments must be an explicit unpacked mapping or None")
+                    value = arguments.get("track_id", "")
+                    track_id = value if isinstance(value, str) else ""
+                    self._track_id = track_id
+        return track_id
+
+    def extra_query_for(self, section_id: str) -> dict[str, str]:
+        if not isinstance(section_id, str):
+            raise TypeError("section_id must be a Java String")
+        track_id = self._resolved_track_id()
+        if (section_id.encode("utf-16-le", "surrogatepass")
+                != track_id.encode("utf-16-le", "surrogatepass")):
+            return {}
+        arguments = self.arguments
+        if arguments is None:
+            return {}
+        if not isinstance(arguments, Mapping):
+            raise TypeError("arguments must be an explicit unpacked mapping or None")
+        value = arguments.get("koc_title")
+        if not isinstance(value, str) or _reader_query_is_blank(value):
+            return {}
+        return {"koc_title": value}
+
+
+def filter_reader_extra_query(extra_query: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Copy explicit normal-Reader query inputs using the original ne filters."""
+    if extra_query is None:
+        return {}
+    if not isinstance(extra_query, Mapping):
+        raise TypeError("extra_query must be a mapping of Java Strings or None")
+    selected = {}
+    for name in extra_query:
+        if not isinstance(name, str):
+            raise TypeError("extra_query keys must be Java Strings")
+        if name != "is_mid_long":
+            selected[name] = extra_query[name]
+    result = {}
+    for name, value in selected.items():
+        if not isinstance(value, str):
+            raise TypeError("extra_query values must be Java Strings")
+        if not _reader_query_is_blank(value):
+            result[name] = value
+    return result
+
+
+def _encode_reader_query_component(value: str) -> str:
+    # OkHttp addQueryParameter(encoded=false) preserves '*' but encodes '~'.
+    # Okio writes a valid UTF-16 pair as one scalar and isolated units as '?'.
+    text = value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+    safe = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._*"
+    return "".join(chr(byte) if byte in safe else f"%{byte:02X}"
+                   for byte in text.encode("utf-8", "replace"))
+
+
+def build_reader_content_url(bookid: str, section_id: str, window_width: int, *,
+                             extra_query: Mapping[str, str] | None = None) -> str:
+    """Build the Reader URL with its fixed query followed by explicit extras."""
+    extra = filter_reader_extra_query(extra_query)
+    if not all(isinstance(identifier, str) and re.fullmatch(r"[0-9]{1,32}", identifier)
+               for identifier in (bookid, section_id)):
+        raise StoryContentError("invalid_id", "书籍或章节 ID 格式不正确")
+    resolved_width = resolve_reader_window_width(window_width)
+    url = (f"https://api.zhihu.com/remix-pre-web/manuscript/{bookid}/{section_id}"
+           f"/content?window_width={resolved_width}")
+    for name, value in extra.items():
+        url += "&" + _encode_reader_query_component(name) + "=" + _encode_reader_query_component(value)
+    return url
+
+
 def restore_font_text(text: str, font: dict) -> str:
     """Reject the legacy web-font route; Reader decoding uses its own crypto."""
     raise StoryContentError(
@@ -301,7 +414,11 @@ def _read_json(transport, url: str, data: bytes, timeout: float, limit: int) -> 
         raise StoryContentError(reason, detail, status)
     if not isinstance(raw, (str, bytes)):
         raise StoryContentError("invalid_response", "知乎正文接口返回了无效数据", status)
-    if (len(raw.encode("utf-8")) if isinstance(raw, str) else len(raw)) > limit:
+    try:
+        raw_size = len(raw.encode("utf-8")) if isinstance(raw, str) else len(raw)
+    except UnicodeError:
+        raise StoryContentError("invalid_response", "知乎正文接口返回了无效编码", status) from None
+    if raw_size > limit:
         raise StoryContentError("response_too_large", "正文响应超出大小限制", status)
     try:
         result = json.loads(raw)
@@ -316,13 +433,21 @@ def _read_json(transport, url: str, data: bytes, timeout: float, limit: int) -> 
 
 def read_public_content(transport, bookid: str, section_id: str, timeout: float, limit: int, *,
                         window_width: int | None = PUBLIC_REFERENCE_WINDOW_WIDTH,
-                        width_pixels: int | None = None, system_density: float | None = None) -> StoryContent:
-    if not all(re.fullmatch(r"[0-9]{1,32}", identifier) for identifier in (bookid, section_id)):
+                        width_pixels: int | None = None, system_density: float | None = None,
+                        extra_query: Mapping[str, str] | None = None,
+                        reader_context: ReaderQueryContext | None = None) -> StoryContent:
+    if reader_context is not None and extra_query is not None:
+        raise ValueError("reader_context and extra_query cannot both be supplied")
+    if reader_context is not None and not isinstance(reader_context, ReaderQueryContext):
+        raise TypeError("reader_context must be ReaderQueryContext or None")
+    if not all(isinstance(identifier, str) and re.fullmatch(r"[0-9]{1,32}", identifier)
+               for identifier in (bookid, section_id)):
         raise StoryContentError("invalid_id", "书籍或章节 ID 格式不正确")
     resolved_width = resolve_reader_window_width(window_width, width_pixels=width_pixels,
                                                 system_density=system_density)
-    url = (f"https://api.zhihu.com/remix-pre-web/manuscript/{bookid}/{section_id}"
-           f"/content?window_width={resolved_width}")
+    extra = (reader_context.extra_query_for(section_id) if reader_context is not None
+             else extra_query)
+    url = build_reader_content_url(bookid, section_id, resolved_width, extra_query=extra)
     body, trans_key = _official_content_request(resolved_width)
     response = _read_json(transport, url, body, timeout, limit)
     manuscript = response.get("manuscript_sum")
@@ -331,7 +456,9 @@ def read_public_content(transport, bookid: str, section_id: str, timeout: float,
     if not isinstance(info, dict):
         raise StoryContentError("invalid_response", "知乎未返回章节元数据", 200)
     title = info.get("title")
-    if not isinstance(title, str) or not title.strip() or str(info.get("id", section_id)) != section_id:
+    returned_id = info.get("id")
+    if (type(returned_id) not in (str, int) or str(returned_id) != section_id
+            or not isinstance(title, str) or not title.strip()):
         raise StoryContentError("invalid_response", "知乎返回的章节信息无效", 200)
     authors = info.get("authors")
     names = tuple(author["name"].strip() for author in authors if isinstance(author, dict)
