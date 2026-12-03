@@ -5,25 +5,23 @@ import copy
 import json
 import re
 import time
-from collections import deque
 from datetime import datetime
 from types import SimpleNamespace
 
 import aiohttp
 from astrbot.api import logger
 from 功能文件.管理功能.基础功能 import 消息记录
+from 功能文件.管理功能.基础功能.QQ官方频率限制 import QQ官方限流错误
 from 功能文件.管理功能.群聊功能 import 群管功能
 
 
 _标识格式 = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _AppID格式 = re.compile(r"[0-9]{4,32}\Z")
 _读取缓存 = globals().get("_读取缓存", {})
-_频率记录 = globals().get("_频率记录", {})
 _群写入锁 = globals().get("_群写入锁", {})
 _读取锁 = globals().get("_读取锁", {})
 _缓存代次 = globals().get("_缓存代次", {})
 _缓存上限 = 1024
-_频率上限 = {"members": 60, "member": 30, "remove": 30, "blacklist": 30, "blacklist_op": 60}
 _踢人事件记录 = globals().get("_踢人事件记录", {})
 _踢人事件有效期秒 = 600
 _踢人事件记录上限 = 4096
@@ -155,13 +153,7 @@ async def _读取移除响应(响应):
 
 
 async def _请求(chat_id, appid, http, stage, method, path, *, params=None, body=None, 权限上下文=None):
-    记录 = _频率记录.setdefault((appid, stage), deque())
-    现在 = time.monotonic()
-    while 记录 and 现在 - 记录[0] >= 60:
-        记录.popleft()
-    if len(记录) >= _频率上限[stage]:
-        return _错误("rate_limited", "操作过于频繁，请稍后重试", 429)
-    记录.append(现在)
+    # 核心、网页、身份核验及群管在实际发送处共用官方额度。
     请求已提交 = False
     try:
         if stage == "member" and method == "GET":
@@ -206,6 +198,8 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
         return {"ok": True, "data": 数据}
     except asyncio.CancelledError:
         raise
+    except QQ官方限流错误:
+        return _错误("rate_limited", "操作过于频繁，请稍后重试", 429)
     except 群管功能.QQ官方群操作错误 as exc:
         return _错误(exc.reason, exc.message, 403)
     except Exception as exc:

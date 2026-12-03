@@ -49,6 +49,7 @@ except Exception as 导入异常:
 
 from 功能文件.管理功能.基础功能.消息工具 import 是本地系统消息
 from .QQ官方错误 import 获取QQ官方异常说明, 提取QQ官方错误字段
+from .QQ官方频率限制 import QQ官方限流错误
 
 from .QQ官方消息发送 import (
     主动消息权限被拒绝, 被动回复已过期, 被动回复ID无效,
@@ -73,14 +74,8 @@ _群成员移除状态缓存: dict[tuple[str, str, str, str], dict[str, Any]] = 
 _群消息撤回待同步: dict[tuple[str, str, str, str], float] = globals().get("_群消息撤回待同步") or {}
 群资源失效移除来源 = "resource_unavailable_11255_40011028"
 群非成员移除来源 = "bot_not_member_11293_40011026"
-# 各接口按 AppID 共用滚动60秒额度，换 Token 和同进程重载均不重置。
-群资料每分钟请求上限 = 30
-群资料配额迁移截止: float = globals().get("群资料配额迁移截止", time.monotonic() + 60.0 if "_群资料GET任务" in globals() else 0.0)
-群资料请求尝试: dict[tuple[str, str], list[float]] = globals().get("群资料请求尝试", {})
-群资料限流截止: dict[tuple[str, str], float] = globals().get("群资料限流截止", {})
+# 实际发送额度统一由 QQ官方频率限制 统计，核心和插件不再各算一份。
 _用户资料端点 = "/v2/users/{user_openid}/info"
-_用户资料请求尝试: dict[str, list[float]] = globals().get("_用户资料请求尝试", {})
-_用户资料限流截止: dict[str, float] = globals().get("_用户资料限流截止", {})
 _私聊官方资料缓存: dict[tuple[str, str], dict[str, Any]] = globals().get("_私聊官方资料缓存", {})
 好友关系状态命名空间 = "qq_friend_membership"
 好友关系缓存: dict[tuple[str, str], dict[str, Any]] = globals().get("好友关系缓存") or {}
@@ -7240,35 +7235,9 @@ class _群资料请求错误(RuntimeError):
 
 class _群资料配额耗尽(_群资料查询冷却中):
     """本地额度或官方限流冷却中，不代表权限或成员关系变化。"""
-
-
-def _领取群资料查询额度(appid: str, 端点: str) -> None:
-    """所有群共用同 AppID/接口的30 QPM；计数与检查之间不让出循环。"""
-    键 = (appid, 端点)
-    现在 = time.monotonic()
-    if 群资料配额迁移截止 > 现在:
-        raise _群资料配额耗尽("群资料配额升级等待旧请求窗口结束")
-    if 群资料限流截止.get(键, 0.0) > 现在:
-        raise _群资料配额耗尽("群资料官方限流冷却中")
-    群资料限流截止.pop(键, None)
-    已用 = [时间 for 时间 in 群资料请求尝试.get(键, []) if 时间 > 现在 - 60.0]
-    群资料请求尝试[键] = 已用
-    if len(已用) >= 群资料每分钟请求上限:
-        raise _群资料配额耗尽("群资料每分钟请求额度已用完")
-    已用.append(现在)
-
-
-def _领取用户资料查询额度(appid: str) -> None:
-    """用户资料独立计算同一 AppID 的滚动 10 QPS。"""
-    现在 = time.monotonic()
-    if _用户资料限流截止.get(appid, 0.0) > 现在:
-        raise _群资料配额耗尽("用户资料官方限流冷却中")
-    _用户资料限流截止.pop(appid, None)
-    已用 = [时间 for 时间 in _用户资料请求尝试.get(appid, []) if 时间 > 现在 - 1.0]
-    if len(已用) >= 10:
-        raise _群资料配额耗尽("用户资料每秒请求额度已用完")
-    已用.append(现在)
-    _用户资料请求尝试[appid] = 已用
+    status = 429
+    http_status = 429
+    reason = "rate_limited"
 
 
 async def _读取群资料官方响应(http: Any, route: Any, *, 用户资料AppID: str = "") -> dict[str, Any]:
@@ -7300,12 +7269,10 @@ async def _读取群资料官方响应(http: Any, route: Any, *, 用户资料App
         or not re.fullmatch(路径规则, 地址.path)):
         raise ValueError("资料请求仅接受固定官方GET")
     async def 配额中间件(请求: Any, 发送: Any) -> Any:
-        # aiohttp 的内部连接重试也会重新经过中间件，逐次计算实际请求。
-        if 用户资料:
-            _领取用户资料查询额度(appid)
-        else:
-            _领取群资料查询额度(appid, 端点)
-        return await 发送(请求)
+        try:
+            return await 发送(请求)
+        except QQ官方限流错误:
+            raise _群资料配额耗尽("群资料请求暂缓") from None
 
     超时 = min(10.0, http.timeout) if 用户资料 else http.timeout
     async with 会话.request(
@@ -7314,11 +7281,6 @@ async def _读取群资料官方响应(http: Any, route: Any, *, 用户资料App
         middlewares=(配额中间件,),
     ) as 响应:
         状态码 = 响应.status
-        if 状态码 == 429:
-            if 用户资料:
-                _用户资料限流截止[appid] = time.monotonic() + 60.0
-            else:
-                群资料限流截止[(appid, 端点)] = time.monotonic() + 60.0
         内容 = bytearray()
         async for 片段 in 响应.content.iter_chunked(8192):
             内容.extend(片段)
@@ -7394,8 +7356,10 @@ async def _请求群资料GET(http: Any, route: Any, *, 请求实现: Any = None
         if 状态["task"] is not None:
             return copy.deepcopy(await asyncio.shield(状态["task"]))
         if 状态["failed_until"] > 现在:
+            if 状态.get("rate_limited") is True:
+                raise _群资料配额耗尽("群资料限流冷却中") from None
             raise _群资料查询冷却中("群资料查询失败冷却中") from None
-    状态 = {"task": None, "failed_until": 0.0}
+    状态 = {"task": None, "failed_until": 0.0, "rate_limited": False}
     查询表[请求键] = 状态
 
     async def 执行() -> Any:
@@ -7404,6 +7368,7 @@ async def _请求群资料GET(http: Any, route: Any, *, 请求实现: Any = None
         except _群资料查询冷却中:
             raise
         except Exception as 异常:
+            状态["rate_limited"] = _提取群资料错误字段(异常)["http_status"] == "429"
             状态["failed_until"] = time.monotonic() + (60 if 用户资料 else _群信息冷却秒数(异常))
             raise
         finally:
@@ -7540,6 +7505,9 @@ def 失效群禁言状态(会话标识: str, appid: str = "") -> None:
 
 
 class _群禁言查询配额耗尽(RuntimeError):
+    status = 429
+    http_status = 429
+    reason = "rate_limited"
     pass
 
 
@@ -7549,19 +7517,6 @@ class _群禁言请求错误(RuntimeError):
         self.status = status
         self.code = code if isinstance(code, (int, str)) else None
         self.err_code = err_code if isinstance(err_code, (int, str)) else None
-
-
-_群禁言查询尝试: dict[str, list[float]] = globals().get("_群禁言查询尝试") or {}
-
-
-def _领取群禁言查询额度(appid: str) -> None:
-    """同 AppID 的全部群共用 30 QPM；检查与记账之间不让出事件循环。"""
-    现在 = time.monotonic()
-    已用 = [时间 for 时间 in _群禁言查询尝试.get(appid, []) if 时间 > 现在 - 60]
-    _群禁言查询尝试[appid] = 已用
-    if len(已用) >= 30:
-        raise _群禁言查询配额耗尽("禁言状态查询暂缓")
-    已用.append(现在)
 
 
 async def _读取群禁言官方状态(http: Any, 会话标识: str, appid: str) -> dict[str, Any]:
@@ -7578,8 +7533,10 @@ async def _读取群禁言官方状态(http: Any, 会话标识: str, appid: str)
         raise ValueError("群资料认证 AppID 缺失或不匹配")
 
     async def 配额中间件(请求: Any, 发送: Any) -> Any:
-        _领取群禁言查询额度(appid)
-        return await 发送(请求)
+        try:
+            return await 发送(请求)
+        except QQ官方限流错误:
+            raise _群禁言查询配额耗尽("禁言状态查询暂缓") from None
 
     地址 = "https://api.sgroup.qq.com/v2/groups/" + _网址编码(会话标识, safe="") + "/restrict_chat_setting"
     async with 会话.request(

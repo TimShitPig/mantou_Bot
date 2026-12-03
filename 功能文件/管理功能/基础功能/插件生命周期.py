@@ -10,7 +10,7 @@ from typing import Any
 
 from astrbot.api import logger
 
-from . import QQ官方交互桥, 文件缓存, 权限工具, 消息日志防护, 消息记录, 机器人作用域, 图床媒体归档
+from . import QQ官方频率限制, QQ官方交互桥, 文件缓存, 权限工具, 消息日志防护, 消息记录, 机器人作用域, 图床媒体归档
 from 功能文件.页面功能 import 帮助网页
 from 功能文件.管理功能.网盘功能 import 小说网盘
 from 功能文件.管理功能.小说功能.功能 import 小说下载任务, 小说功能开关, 平台隔离执行
@@ -221,6 +221,7 @@ async def 启动插件(上下文: Any, 配置: Any, 版本: str, 源码目录: A
         平台隔离执行.启动平台执行器()
         知乎小说.启动知乎账号服务()
         书耽小说.启动书耽资源()
+        句柄["qq_rate"] = QQ官方频率限制.安装QQ官方限流()
         句柄["log_filter"] = 消息日志防护.安装消息日志过滤器()
         QQ官方交互桥.安装QQ官方帮助交互(上下文)
         消息记录.安装消息记录(上下文, 配置)
@@ -301,6 +302,7 @@ async def _完成停止插件(句柄: dict[str, Any]) -> None:
         except Exception as 异常:
             logger.warning("插件资源关闭失败：stage=%s, error_type=%s", 阶段, type(异常).__name__)
     await _停止("platform_executors", 平台隔离执行.关闭全部平台执行器)
+    QQ官方频率限制.停止QQ官方限流(句柄.get("qq_rate"))
     消息日志防护.移除消息日志过滤器(句柄.get("log_filter"))
     if _当前句柄 is 句柄:
         _当前句柄 = None

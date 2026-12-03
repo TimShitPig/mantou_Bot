@@ -15,6 +15,7 @@ import aiohttp
 from PIL import Image
 
 from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方错误码, 获取QQ官方异常说明
+from .QQ官方频率限制 import QQ官方限流错误
 
 
 图片大小上限 = 10 * 1024 * 1024
@@ -147,6 +148,8 @@ async def _请求素材(http: Any, appid: str, 阶段: str, 请求体: dict[str,
         raise
     except QQ素材错误:
         raise
+    except QQ官方限流错误:
+        raise QQ素材错误(阶段, 429, unknown=False) from None
     except Exception:
         raise QQ素材错误(阶段 + "_unknown", unknown=True) from None
 

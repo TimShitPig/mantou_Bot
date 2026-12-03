@@ -2008,21 +2008,14 @@ def resolve_book_id(value: str) -> str:
     if m:
         return m.group(1)
     # 公开页：https://fanqienovel.com/page/<book_id>
-    m = re.search(r"fanqienovel\.com/(?:page|book)/([0-9]{8,})", text)
+    m = re.search(r"fanqienovel\.com/(?:page|book|reader)/([0-9]{8,})", text)
     if m:
         return m.group(1)
     # 有些分享文本里只暴露 /page/数字 或 aweme schema 内的 page%2F数字
-    m = re.search(r"(?:/|%2[fF])(?:page|book)(?:/|%2[fF])([0-9]{8,})", text)
+    m = re.search(r"(?:/|%2[fF])(?:page|book|reader)(?:/|%2[fF])([0-9]{8,})", text)
     if m:
         return m.group(1)
-    # 最后兜底：如果整段文本只有一个长数字，认为是 book_id。
-    ids = re.findall(r"\d{16,}", text)
-    uniq = []
-    for x in ids:
-        if x not in uniq:
-            uniq.append(x)
-    if len(uniq) == 1:
-        return uniq[0]
+    # 分享页中的视频 ID、设备号和日志号也可能是长数字，只接受明确书籍字段/路径。
     raise ValueError(f"无法从输入提取 book_id: {value!r}")
 
 
@@ -4343,10 +4336,16 @@ async def 生成番茄下载回复流(
             yield "没有识别到番茄小说链接"
             return
 
+        if 是否番茄短剧分享链接(解析来源):
+            yield "这是番茄短剧视频链接，请发送小说详情或章节链接"
+            return
         书籍编号 = 提取番茄书籍编号(解析来源)
         短篇编号 = 提取番茄短篇编号(解析来源)
         if not 书籍编号 and not 短篇编号 and 番茄长读短链正则.search(解析来源):
             解析来源 = await 展开番茄短链(解析来源)
+            if 是否番茄短剧分享链接(解析来源):
+                yield "这是番茄短剧视频链接，请发送小说详情或章节链接"
+                return
             书籍编号 = 提取番茄书籍编号(解析来源)
             短篇编号 = 提取番茄短篇编号(解析来源)
         if not 书籍编号 and not 短篇编号:
@@ -5252,6 +5251,9 @@ async def 展开番茄短链(来源: str) -> str:
                         ):
                             原因 = "redirect_url_invalid"
                             break
+                        # 官方 302 已明确短剧类型时，交给下载入口提示，不扫描视频页面。
+                        if 是否番茄短剧分享链接(下一链接):
+                            return 下一链接
                         # 官方 302 的 Location 已带编号，不必等待分享落地页加载。
                         if 提取番茄书籍编号(下一链接) or 提取番茄短篇编号(下一链接):
                             return 下一链接
@@ -5261,6 +5263,8 @@ async def 展开番茄短链(来源: str) -> str:
                         原因 = "http_error"
                         break
                     最终链接 = str(响应.url)
+                    if 是否番茄短剧分享链接(最终链接):
+                        return 最终链接
                     if 提取番茄书籍编号(最终链接) or 提取番茄短篇编号(最终链接):
                         return 最终链接
                     阶段 = "read"
@@ -5342,6 +5346,7 @@ def 提取番茄链接(值: Any) -> str:
             提取番茄书籍编号(链接)
             or 提取番茄短篇编号(链接)
             or 番茄长读短链正则.search(链接)
+            or 是否番茄短剧分享链接(链接)
         ):
             return 链接
     if 番茄域名正则.search(文本) and (提取番茄书籍编号(文本) or 提取番茄短篇编号(文本)):
@@ -5357,22 +5362,34 @@ def 提取番茄书籍编号(文本: Any) -> str:
         return ""
     try:
         return resolve_book_id(原文)
-    except Exception:
-        pass
-    for 规则 in (
-        r"(?:book[_-]?id|bookId|bookid)=([0-9]{8,})",
-        r"fanqienovel\.com/(?:page|book)/([0-9]{8,})",
-        r"(?:/|%2[fF])(?:page|book)(?:/|%2[fF])([0-9]{8,})",
-    ):
-        匹配 = re.search(规则, 原文, re.I)
-        if 匹配:
-            return 匹配.group(1)
-    编号列表 = re.findall(r"\d{16,25}", 原文)
-    去重列表: list[str] = []
-    for 编号 in 编号列表:
-        if 编号 not in 去重列表:
-            去重列表.append(编号)
-    return 去重列表[0] if len(去重列表) == 1 else ""
+    except ValueError:
+        return ""
+
+
+def 是否番茄短剧分享链接(文本: Any) -> bool:
+    """仅识别官方已核实的短剧落地路径与 series 参数，不按泛视频字段猜类型。"""
+    for 匹配 in 番茄链接正则.finditer(str(文本 or "")):
+        try:
+            地址 = urllib.parse.urlsplit(html.unescape(匹配.group(0)))
+            主机 = (地址.hostname or "").lower().rstrip(".")
+            if not (主机 == "changdunovel.com" or 主机.endswith(".changdunovel.com")):
+                continue
+            if 地址.path.rstrip("/") != "/ug/pages/video-list-share-novel":
+                continue
+            查询 = urllib.parse.parse_qs(地址.query)
+            # 有明确小说/一章短篇字段的分享仍走既有下载流程。
+            if any(
+                re.fullmatch(r"\d{8,}", 值)
+                for 键, 值列表 in 查询.items()
+                if 键.lower() in {"book_id", "book-id", "bookid", "post_id", "post-id", "postid"}
+                for 值 in 值列表
+            ):
+                continue
+            if any(re.fullmatch(r"\d{8,}", 值) for 值 in 查询.get("video_series_id", [])):
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def 是否番茄关键词搜索页链接(文本: Any) -> bool:

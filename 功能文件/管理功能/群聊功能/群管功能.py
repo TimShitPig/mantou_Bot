@@ -32,6 +32,7 @@ except Exception:
     Comp = None
 
 from 功能文件.管理功能.基础功能.消息工具 import 是本地系统消息
+from 功能文件.管理功能.基础功能.QQ官方频率限制 import QQ官方限流错误
 from 功能文件.管理功能.基础功能.权限工具 import (
     是QQ官方机器人,
     是群文件清理管理员,
@@ -92,10 +93,8 @@ At消息规则 = re.compile(
 数字撤回去重缓存秒数 = 120.0
 # 此缓存只防止同一事件重复处理，不限制消息发送时间。
 广告联动撤回上限 = 30
-QQ官方禁言请求尝试 = globals().get("QQ官方禁言请求尝试", {})
 QQ官方撤回请求间隔秒 = 0.125
-QQ官方撤回调度锁: asyncio.Lock | None = None
-QQ官方撤回上次请求时间 = 0.0
+QQ官方撤回调度 = globals().get("QQ官方撤回调度", {})
 群管功能模块版本 = "1.27.0"
 QQ群管理角色集合 = {"owner", "admin", "群主", "管理员"}
 QQ官方机器人权限缓存秒数 = 30.0
@@ -1957,14 +1956,13 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
         quote(群号文本, safe=""), quote(消息编号文本, safe=""),
     )
     # 官方群消息撤回接口为 10 QPS；网页与广告撤回共用调度，留出间隔余量。
-    global QQ官方撤回调度锁, QQ官方撤回上次请求时间
-    if QQ官方撤回调度锁 is None:
-        QQ官方撤回调度锁 = asyncio.Lock()
-    async with QQ官方撤回调度锁:
-        等待秒数 = QQ官方撤回请求间隔秒 - (time.monotonic() - QQ官方撤回上次请求时间)
+    appid = str(getattr(getattr(http客户端, "_token", None), "app_id", ""))
+    调度 = QQ官方撤回调度.setdefault(appid, {"lock": asyncio.Lock(), "last": 0.0})
+    async with 调度["lock"]:
+        等待秒数 = QQ官方撤回请求间隔秒 - (time.monotonic() - 调度["last"])
         if 等待秒数 > 0:
             await asyncio.sleep(等待秒数)
-        QQ官方撤回上次请求时间 = time.monotonic()
+        调度["last"] = time.monotonic()
     状态 = None
     try:
         # aiohttp 3.14 默认会重试幂等 DELETE。独立会话借用 SDK 连接池，
@@ -2003,6 +2001,8 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
                     }.get(业务码, "upstream_error")
                     raise QQ官方撤回错误(原因, 状态, 业务码)
                 return True
+    except QQ官方限流错误:
+        raise QQ官方撤回错误("rate_limited", 429) from None
     except QQ官方撤回错误:
         raise
     except asyncio.TimeoutError:
@@ -2084,12 +2084,7 @@ async def 使用QQ官方成员禁言接口(
     if (str(getattr(http客户端._token, "app_id", "")) != appid
             or not str(请求头.get("Authorization", "")).startswith("QQBot ")):
         raise QQ官方群操作错误("scope_mismatch")
-    # 群成员禁言全群共用同 AppID 的60 QPM，不等待或重放未知消耗结果。
-    现在 = time.monotonic()
-    记录 = [时间 for 时间 in QQ官方禁言请求尝试.get(appid, ()) if 时间 > 现在 - 60]
-    if len(记录) >= 60:
-        raise QQ官方群操作错误("rate_limited")
-    QQ官方禁言请求尝试[appid] = [*记录, 现在]
+    # 统一实际发送限流；额度不足立即拒绝，不延后提交消耗操作。
     # POST 仅提交一次，避开 SDK 对未知连接结果的请求重放。
     _校验QQ官方固定权限(bot, 群OpenID, 权限上下文, "unmute" if 操作 == "del" else "mute")
     async with http客户端._session.request(
