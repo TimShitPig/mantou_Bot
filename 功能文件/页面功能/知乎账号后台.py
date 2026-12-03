@@ -89,6 +89,7 @@ _协议原因 = frozenset({
     "invalid_self_profile_response", "self_profile_response_too_large", "unexpected_error",
     "ticket_invalid", "ticket_lack", "ticket_needed", "captcha_invalid", "captcha_required",
     "captcha_unavailable", "captcha_response_invalid", "captcha_not_verified",
+    "captcha_not_required", "verification_required",
 })
 _错误类型 = frozenset({
     "知乎账号错误", "LoginError", "SessionBootstrapError", "FingerprintBootstrapError", "PermissionError",
@@ -163,7 +164,7 @@ def _验证图数据(value):
     return value
 
 
-def _登录尝试结果(result, *, expected="", challenge=False):
+def _登录尝试结果(result, *, expected="", challenge=False, image_failed=False):
     if not isinstance(result, dict):
         raise _账号响应错误()
     attempt = result.get("attempt_id")
@@ -181,7 +182,10 @@ def _登录尝试结果(result, *, expected="", challenge=False):
         raise _账号响应错误()
     public = {"ok": True, "attempt_id": attempt, "expires_in": expires}
     if required:
-        public.update(captcha_required=True, captcha_image=_验证图数据(result.get("captcha_image", "")))
+        image = _验证图数据(result.get("captcha_image", ""))
+        if not image and not image_failed:
+            raise _账号响应错误()
+        public.update(captcha_required=True, captcha_image=image)
         if "sms_sent" in result:
             if type(result["sms_sent"]) is not bool:
                 raise _账号响应错误()
@@ -210,7 +214,7 @@ class 知乎账号后台:
             return not self.stopped and backend._晋江操作仍有效(state)
         return state, valid
 
-    def _错误(self, error: BaseException, action: str = "summary"):
+    def _错误(self, error: BaseException, action: str = "summary", *, challenge=None):
         reason = getattr(error, 'category', None) or getattr(error, 'reason', None)
         reason = reason if type(reason) is str else ''
         diagnostic = _错误诊断(error)
@@ -232,6 +236,8 @@ class 知乎账号后台:
             'captcha_unavailable': '验证图暂未取得，请手动刷新验证图后重试',
             'captcha_response_invalid': '验证图返回格式异常，请手动刷新后重试',
             'captcha_not_verified': '请先完成本次登录的图形验证，再手动重试',
+            'captcha_get_failed': '验证图片获取失败，请手动刷新图片后重试',
+            'captcha_not_required': '当前登录会话未提供文字验证图，请重新发起登录或按知乎官方要求完成验证',
             'invalid_response': '知乎返回格式异常，本次操作未完成',
             'login_required': '知乎登录已失效，请重新登录',
             'access_token_expired': '知乎登录已失效，请重新登录',
@@ -248,13 +254,14 @@ class 知乎账号后台:
         }
         public_reason = reason if type(reason) is str and reason in messages else 'operation_failed'
         cause = diagnostic['cause']
-        if reason in {'sms_failed', 'login_failed', 'refresh_failed'}:
+        if reason in {'sms_failed', 'login_failed', 'refresh_failed', 'captcha_get_failed', 'captcha_verify_failed'}:
             if getattr(error, 'login_reason', '') == 'session_initialization_failed':
                 public_reason = 'session_initialization_failed'
             elif cause in {'rate_limited'}:
                 public_reason = 'rate_limited'
             elif cause in {'ticket_invalid', 'ticket_lack', 'ticket_needed', 'captcha_invalid',
-                           'captcha_unavailable', 'captcha_response_invalid', 'captcha_not_verified'}:
+                           'captcha_unavailable', 'captcha_response_invalid', 'captcha_not_verified',
+                           'captcha_not_required', 'verification_required'}:
                 public_reason = cause
             elif cause in {'network_error', 'self_profile_network_error'}:
                 public_reason = 'network_error'
@@ -276,7 +283,7 @@ class 知乎账号后台:
         if (action in {'sms', 'login', 'captcha', 'captcha_verify'} and ticket_stage
                 and not initialization_failed):
             public_reason = {
-                120001: "ticket_invalid", 120002: "ticket_lack", 120005: "ticket_needed",
+                120001: "ticket_invalid", 120002: "ticket_lack", 120005: "verification_required",
             }.get(diagnostic['error_code'], public_reason)
         messages.update({
             'session_initialization_failed': '登录初始化未完成，验证码尚未发送，请稍后重试' if action == 'sms' else '登录初始化未完成，请稍后重试',
@@ -294,7 +301,28 @@ class 知乎账号后台:
             diagnostic['business_status'] if diagnostic['business_status'] is not None else 'none',
             diagnostic['error_type'],
         )
-        return _JSON({'ok': False, 'reason': public_reason, 'error': messages[public_reason]}, 409)
+        public = {'ok': False, 'reason': public_reason, 'error': messages[public_reason]}
+        if challenge is not None:
+            public.update({key: challenge[key] for key in (
+                'attempt_id', 'expires_in', 'captcha_required', 'captcha_image', 'sms_sent',
+            ) if key in challenge})
+        return _JSON(public, 409)
+
+    def _登录尝试响应(self, result, marker, *, action, expected="", challenge=False):
+        from 功能文件.管理功能.小说功能.小说 import 知乎小说
+        error = result.get('_captcha_error') if isinstance(result, dict) else None
+        if error is not None and (
+                not isinstance(error, 知乎小说.知乎账号错误)
+                or error.category not in {'captcha_get_failed', 'captcha_response_invalid'}):
+            raise _账号响应错误()
+        public = _登录尝试结果(result, expected=expected, challenge=challenge, image_failed=error is not None)
+        marker['attempt'] = public['attempt_id']
+        marker['expires'] = min(marker['expires'], time.monotonic() + public['expires_in'])
+        if error is not None:
+            if public.get('captcha_required') is not True:
+                raise _账号响应错误()
+            return self._错误(error, action, challenge=public)
+        return _JSON(public)
 
     async def summary(self, request):
         try:
@@ -368,17 +396,12 @@ class 知乎账号后台:
                 result = await 知乎小说.发送知乎验证码(state['config'], phone, 尝试ID=attempt, 所有者=state['owner'], 授权校验=valid)
                 if not valid():
                     raise PermissionError()
-                public = _登录尝试结果(result, expected=attempt)
-                marker['attempt'] = public['attempt_id']
-                marker['expires'] = min(marker['expires'], time.monotonic() + public['expires_in'])
-                return _JSON(public)
+                return self._登录尝试响应(result, marker, action=action, expected=attempt)
             if action == 'captcha':
                 result = await 知乎小说.获取知乎登录验证图(state['config'], attempt, 所有者=state['owner'], 授权校验=valid)
                 if not valid():
                     raise PermissionError()
-                public = _登录尝试结果(result, expected=attempt, challenge=True)
-                marker['expires'] = min(marker['expires'], time.monotonic() + public['expires_in'])
-                return _JSON(public)
+                return self._登录尝试响应(result, marker, action=action, expected=attempt, challenge=True)
             if action == 'captcha_verify':
                 text = data.get('input_text')
                 if not isinstance(text, str) or not 1 <= len(text) <= 128 or any(ord(char) < 32 or ord(char) == 127 for char in text):
@@ -410,10 +433,7 @@ class 知乎账号后台:
                 if not valid():
                     raise PermissionError()
                 if isinstance(result, dict) and result.get('captcha_required') is True:
-                    public = _登录尝试结果(result, expected=attempt, challenge=True)
-                    marker['attempt'] = public['attempt_id']
-                    marker['expires'] = min(marker['expires'], time.monotonic() + public['expires_in'])
-                    return _JSON(public)
+                    return self._登录尝试响应(result, marker, action=action, expected=attempt, challenge=True)
                 if (not isinstance(result, dict) or result.get('logged_in') is not True or
                         (result.get('captcha_required') is not None and result.get('captcha_required') is not False)):
                     raise _账号响应错误()

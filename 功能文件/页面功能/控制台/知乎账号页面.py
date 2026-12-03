@@ -24,7 +24,7 @@
                       <legend>图形验证码</legend>
                       <p id="zhihu-captcha-hint" class="qq-reader-field-hint">请手动输入知乎图片中的文字。验证通过后，再次点击发送验证码或登录；不会自动提交。</p>
                       <img id="zhihu-captcha-image" class="zhihu-captcha-image" width="320" height="120" alt="知乎图形验证码，请输入图片中的文字" hidden>
-                      <p id="zhihu-captcha-empty" class="qq-reader-field-hint">暂未取得验证码图片，请点击刷新图片。</p>
+                      <p id="zhihu-captcha-empty" class="qq-reader-field-hint">验证图片未加载，请按下方提示操作。</p>
                       <label for="zhihu-captcha-answer">图中文字</label>
                       <input id="zhihu-captcha-answer" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="128" aria-describedby="zhihu-captcha-hint zhihu-captcha-status" aria-invalid="false" disabled>
                       <div class="config-actions"><button id="zhihu-captcha-refresh" class="outline-button" type="button">刷新图片</button><button id="zhihu-captcha-verify" class="outline-button" type="button">验证图形验证码</button></div>
@@ -79,7 +79,17 @@
         $('zhihu-captcha-fields').hidden = !visible;
         const image = visible ? zhihuCaptchaImage(challenge.image) : '';
         const element = $('zhihu-captcha-image');
-        if (image) element.src = image; else element.removeAttribute('src');
+        if (image) {
+          const context = zhihuContext();
+          element.onerror = () => {
+            if (!zhihuContextCurrent(context) || zhihuState.challenge !== challenge || challenge.image !== image || element.getAttribute('src') !== image) return;
+            challenge.image = ''; $('zhihu-captcha-answer').value = ''; renderZhihuCaptcha();
+            const message = '验证图片加载失败，请手动刷新图片后重试。';
+            $('zhihu-captcha-status').textContent = message; zhihuMessage(message);
+            focusZhihuField('zhihu-captcha-refresh', context);
+          };
+          if (element.getAttribute('src') !== image) element.src = image;
+        } else { element.onerror = null; element.removeAttribute('src'); }
         element.hidden = !image; $('zhihu-captcha-empty').hidden = Boolean(image);
         $('zhihu-captcha-answer').disabled = zhihuState.pending || !visible || !image;
         $('zhihu-captcha-answer').required = false;
@@ -144,13 +154,15 @@
       const zhihuContextCurrent = (context) => zhihuCurrent(context.appid,context.scope,context.generation) && context.operation === zhihuState.operation && context.attempt === zhihuState.attempt && zhihuSameIdentity(context.identity);
       const focusZhihuField = (id, context) => queueMicrotask(() => { if (zhihuContextCurrent(context) && $('zhihu-login-dialog').open && !zhihuState.pending) $(id)?.focus({preventScroll:true}); });
       const acceptZhihuCaptcha = (data, context, action, sameAttempt = false) => {
-        if (!zhihuContextCurrent(context) || data?.captcha_required !== true || !zhihuAttemptId(data.attempt_id) || (sameAttempt && data.attempt_id !== context.attempt)) return false;
+        if (!zhihuContextCurrent(context) || data?.captcha_required !== true || data.reason === 'captcha_not_required' || !zhihuAttemptId(data.attempt_id) || (sameAttempt && data.attempt_id !== context.attempt)) return false;
         zhihuState.attempt = data.attempt_id;
         if (!sameAttempt) zhihuState.smsReady = context.identity.method === 'sms' && action === 'login' && data.sms_sent === true;
         zhihuState.challenge = {method:context.identity.method,username:context.identity.username,action,operation:context.operation,attempt:data.attempt_id,verified:false,image:zhihuCaptchaImage(data.captcha_image)};
         $('zhihu-captcha-answer').value = ''; $('zhihu-captcha-answer').setAttribute('aria-invalid','false');
-        $('zhihu-captcha-status').textContent = zhihuState.challenge.image ? '请输入图片中的文字，再点击验证。' : '暂未取得验证码图片，请点击刷新图片。';
-        zhihuMessage('知乎要求先完成图形验证码；验证通过后，请再次提交原操作。'); renderZhihuCaptcha();
+        const reason = data.ok === true ? 'captcha_response_invalid' : ['captcha_get_failed','captcha_unavailable','captcha_response_invalid','network_error','service_rejected','invalid_response','ticket_invalid','ticket_lack','rate_limited','verification_required'].includes(data.reason) ? data.reason : 'captcha_get_failed';
+        const message = zhihuState.challenge.image ? '请输入图片中的文字，再点击验证。' : zhihuAuthErrorMessage({data:{reason}});
+        $('zhihu-captcha-status').textContent = message;
+        zhihuMessage(zhihuState.challenge.image ? '知乎要求先完成图形验证码；验证通过后，请再次提交原操作。' : message); renderZhihuCaptcha();
         focusZhihuField(zhihuState.challenge.image ? 'zhihu-captcha-answer' : 'zhihu-captcha-refresh', zhihuContext());
         return true;
       };
@@ -168,6 +180,7 @@
           ticket_invalid:'本次登录的图形验证票据无效，请刷新验证图并手动验证',ticket_lack:'本次登录缺少图形验证票据，请获取验证图并手动验证',ticket_needed:'本次登录需要图形验证，请获取验证图并手动验证',
           captcha_invalid:'图形验证码错误或已过期，请刷新验证图后重试',captcha_unavailable:'验证图暂未取得，请手动刷新验证图后重试',
           captcha_response_invalid:'验证图返回格式异常，请手动刷新后重试',captcha_not_verified:'请先完成本次登录的图形验证，再手动重试',
+          captcha_get_failed:'验证图获取失败，请手动刷新后重试。',captcha_not_required:'当前会话未提供文字验证图，请重新发起登录或按知乎官方要求验证。',
           login_required:'知乎登录已失效，请重新登录。',access_token_expired:'知乎登录已失效，请重新登录。',credential_invalid:'知乎登录已失效，请重新登录。',
           sms_cooldown:'验证码发送间隔至少60秒，请稍后重试。',rate_limited:'知乎请求较多，请稍后重试。',
           session_initialization_failed:sms ? '登录初始化未完成，验证码尚未发送，请稍后重试。' : '登录初始化未完成，请稍后重试。',
@@ -177,6 +190,11 @@
         };
         const reason = error?.data?.reason;
         return typeof reason === 'string' && Object.prototype.hasOwnProperty.call(messages, reason) ? messages[reason] : sms ? '验证码发送未完成，请稍后重试。' : '登录未完成，请稍后重试。';
+      };
+      const resetExpiredZhihuAttempt = (error) => {
+        if (error?.data?.reason !== 'attempt_expired') return false;
+        invalidateZhihuIdentity(); zhihuMessage(zhihuAuthErrorMessage(error));
+        return true;
       };
       const sendZhihuCode = async () => {
         if (!zhihuActive() || zhihuState.pending || !zhihuState.auth?.editable) return;
@@ -195,6 +213,7 @@
           zhihuMessage('验证码已发送，请填写后登录。'); focusZhihuField('zhihu-code',zhihuContext());
         } catch (error) {
           if (zhihuContextCurrent(context) && error.name !== 'AbortError') {
+            if (resetExpiredZhihuAttempt(error)) return;
             if (!acceptZhihuCaptcha(error.data,context,'sms')) zhihuMessage(zhihuAuthErrorMessage(error,true));
           }
         } finally { if (zhihuCurrent(context.appid,context.scope,context.generation) && operation === zhihuState.operation) { zhihuState.abort = null; updateZhihuBusy(false); } }
@@ -218,6 +237,7 @@
           zhihuState.auth = data; zhihuState.loadedAppid = context.appid; closeZhihuLogin(); renderZhihuAccount(data); toast(data.is_vip === true ? '知乎 VIP 账号已保存' : '知乎账号已保存，继续使用原有流程');
         } catch (error) {
           if (zhihuContextCurrent(context) && error.name !== 'AbortError') {
+            if (resetExpiredZhihuAttempt(error)) return;
             if (!acceptZhihuCaptcha(error.data,context,'login')) zhihuMessage(zhihuAuthErrorMessage(error));
           }
         } finally { if (zhihuCurrent(context.appid,context.scope,context.generation) && operation === zhihuState.operation) { zhihuState.abort = null; updateZhihuBusy(false); } }
@@ -235,19 +255,23 @@
         try {
           const data = await api(verify ? 'zhihu-auth/captcha/verify' : 'zhihu-auth/captcha', {method:'POST',body:JSON.stringify(body),botAppid:context.appid,signal:controller.signal});
           if (!zhihuContextCurrent(context) || data.attempt_id !== context.attempt || zhihuState.challenge !== challenge) return;
-          if (verify && data.verified === true) {
+          if (verify && data.ok === true && data.verified === true) {
             challenge.verified = true; challenge.image = ''; renderZhihuCaptcha();
             zhihuMessage(challenge.action === 'sms' ? '图形验证通过。请等待发码间隔后，再次点击“发送验证码”。' : methodZhihuRetryMessage(challenge.method));
             focusZhihuField(challenge.action === 'sms' ? 'zhihu-send-code' : challenge.method === 'password' ? 'zhihu-password' : 'zhihu-code',context);
           } else if (verify) {
             $('zhihu-captcha-answer').setAttribute('aria-invalid','true'); $('zhihu-captcha-status').textContent = '图形验证码未通过，请重新输入或刷新图片。'; focusZhihuField('zhihu-captcha-answer',context);
           } else {
-            challenge.image = zhihuCaptchaImage(data.captcha_image); renderZhihuCaptcha();
-            $('zhihu-captcha-status').textContent = challenge.image ? '图片已刷新，请输入图中文字。' : '暂未取得验证码图片，请稍后刷新。'; focusZhihuField(challenge.image ? 'zhihu-captcha-answer' : 'zhihu-captcha-refresh',context);
+            challenge.image = data.ok === true && data.captcha_required === true ? zhihuCaptchaImage(data.captcha_image) : ''; renderZhihuCaptcha();
+            const message = challenge.image ? '图片已刷新，请输入图中文字。' : zhihuAuthErrorMessage({data:{reason:'captcha_response_invalid'}});
+            $('zhihu-captcha-status').textContent = message; if (!challenge.image) zhihuMessage(message);
+            focusZhihuField(challenge.image ? 'zhihu-captcha-answer' : 'zhihu-captcha-refresh',context);
           }
         } catch (error) {
           if (zhihuContextCurrent(context) && zhihuState.challenge === challenge && error.name !== 'AbortError') {
-            if (!acceptZhihuCaptcha(error.data,context,challenge.action,true)) $('zhihu-captcha-status').textContent = zhihuAuthErrorMessage(error);
+            if (resetExpiredZhihuAttempt(error)) return;
+            if (error?.data?.reason === 'captcha_not_required') { clearZhihuCaptcha(); zhihuMessage(zhihuAuthErrorMessage(error)); }
+            else if (!acceptZhihuCaptcha(error.data,context,challenge.action,true)) $('zhihu-captcha-status').textContent = zhihuAuthErrorMessage(error);
           }
         } finally { if (zhihuCurrent(context.appid,context.scope,context.generation) && context.operation === zhihuState.operation) { zhihuState.abort = null; updateZhihuBusy(false); } }
       };

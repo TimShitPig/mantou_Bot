@@ -6805,6 +6805,8 @@ class 知乎账号错误(ValueError):
             "save_conflict": "账号状态已更新，请刷新后重试", "attempt_expired": "本次登录验证已过期，请重新操作",
             "captcha_required": "请先完成图片验证，再重新提交", "captcha_invalid": "图片验证未通过，请核对图片后重试",
             "captcha_get_failed": "验证图片获取失败，请刷新图片", "captcha_verify_failed": "图片验证未完成，请重新操作",
+            "captcha_not_required": "当前登录会话未提供文字验证图，请重新发起登录或按知乎官方要求完成验证",
+            "captcha_response_invalid": "验证图片返回格式异常，请手动刷新后重试",
         }.get(category, "知乎账号操作未完成，请稍后重试"))
 
 
@@ -7112,28 +7114,62 @@ def _丢弃登录短会话(attempt_id: str, item: dict | None) -> None:
         _短会话.pop(attempt_id, None)
 
 
-async def _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item) -> dict:
+async def _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item, *, initial=False) -> dict:
     await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
-    item["captcha_required"] = True
     item["captcha_verified"] = False
-    image = ""
+    if initial:
+        item["captcha_checked"] = False
+        item["captcha_required"] = False
+    if item.get("captcha_checked") is not True:
+        def check():
+            _要求有效(配置, bound, token, 授权校验)
+            return item["client"].check_login_captcha()
+        try:
+            payload = await _调用(check)
+        except asyncio.CancelledError:
+            raise
+        except 知乎账号错误:
+            raise
+        except Exception as error:
+            await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+            raise 知乎账号错误("captcha_get_failed", protocol_error=error) from None
+        await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+        shown = payload.get("show_captcha") if isinstance(payload, dict) else None
+        if type(shown) is not bool:
+            raise 知乎账号错误("captcha_response_invalid", protocol_error=_知乎_app_login_LoginError(
+                "invalid_response", stage="captcha_check", http_status=200))
+        item["captcha_required"] = shown
+        if not shown:
+            # GET false 只说明没有文字验证图，不能替代验证或重发短信。
+            raise 知乎账号错误("captcha_not_required", protocol_error=_知乎_app_login_LoginError(
+                "captcha_not_required", stage="captcha_check", http_status=200))
+        item["captcha_checked"] = True
+    image = ""; fetch_error = None
     def fetch():
         _要求有效(配置, bound, token, 授权校验)
         return item["client"].get_login_captcha()
     try:
-        # 已核实挑战码后直接 PUT /captcha；不增加会改变分支的 GET 预检。
         image = _登录图片(await _调用(fetch))
     except asyncio.CancelledError:
         raise
     except 知乎账号错误 as error:
-        if error.category in {"stale_operation", "save_conflict", "attempt_expired"}:
+        if error.category != "captcha_get_failed":
             raise
-    except Exception:
-        pass
+        fetch_error = 知乎账号错误("captcha_response_invalid", protocol_error=_知乎_app_login_LoginError(
+            "captcha_response_invalid", stage="captcha_get", http_status=200))
+    except Exception as error:
+        if isinstance(error, _知乎_app_login_LoginError) and error.error_code == 120001:
+            # 官方在此码后重新检查；保留到下一次用户明确刷新，不循环取图。
+            item["captcha_checked"] = False
+        fetch_error = 知乎账号错误("captcha_get_failed", protocol_error=error)
     await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
-    return {"captcha_required": True, "captcha_image": image, "attempt_id": attempt_id,
-            "expires_in": max(0, min(300, int(item["expires"] - time.monotonic() + 0.999))),
-            "sms_sent": item.get("sms_sent") is True}
+    result = {"captcha_required": True, "captcha_image": image, "attempt_id": attempt_id,
+              "expires_in": max(0, min(300, int(item["expires"] - time.monotonic() + 0.999))),
+              "sms_sent": item.get("sms_sent") is True}
+    if fetch_error is not None:
+        # 仅供同进程后台投影受控错误；绝不将异常对象放进 JSON 响应。
+        result["_captcha_error"] = fetch_error
+    return result
 
 
 @_账号操作
@@ -7304,7 +7340,7 @@ async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = ""
                 attempt_id, item = _保存登录短会话(bound, owner, raw, client, method="sms", username=phone,
                                                phase="auth_digits", attempt_id=attempt_id, item=item)
                 item["sms_sent"] = False
-                return await _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+                return await _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item, initial=True)
             await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
             attempt_id, item = _保存登录短会话(bound, owner, raw, client, method="sms", username=phone,
                                            phase="sign_in", attempt_id=attempt_id, item=item)
@@ -7373,7 +7409,7 @@ async def 登录知乎账号(配置: Any, 方法: str, 用户名: str, 密码: s
                                                phase="sign_in", attempt_id=attempt_id, item=item)
                 # 密码与答案不放入短会话；验证通过后仍须用户重新输入并显式提交。
                 item["sms_sent"] = 方法 == "sms"
-                return await _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+                return await _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item, initial=True)
             await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
             state = {"version": 1, "generation": uuid.uuid4().hex, "account": _账号字段(client.account_session),
                      "name": info["name"], "updated_at": int(time.time())}
