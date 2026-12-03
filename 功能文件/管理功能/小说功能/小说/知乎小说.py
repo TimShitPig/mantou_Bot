@@ -2495,11 +2495,15 @@ _知乎_app_login_DEFAULT_CLIENT_SECRET = 'ecbefbf6b17e47ecb9035107866380'
 class LoginError(ValueError):
     """A fixed diagnostic that never includes a request or server message."""
 
-    def __init__(self, reason: str, *, http_status: int | None=None, error_code: int | None=None):
+    def __init__(self, reason: str, *, http_status: int | None=None, error_code: int | None=None,
+                 stage: str='account', cause_reason: str | None=None, business_status: int | None=None):
         super().__init__('App login protocol request or response was rejected')
         self.reason = reason
         self.http_status = http_status
         self.error_code = error_code
+        self.stage = stage
+        self.cause_reason = cause_reason or reason
+        self.business_status = business_status
 _知乎_app_login_LoginError = LoginError
 del LoginError
 
@@ -6101,8 +6105,11 @@ class ZhihuClient:
         import base64
         try:
             headers = self._request_headers(_allow_expired_account=True)
-        except (_知乎_client_SessionBootstrapError, _知乎_client_FingerprintBootstrapError):
-            raise LoginError('session_initialization_failed') from None
+        except (_知乎_client_SessionBootstrapError, _知乎_client_FingerprintBootstrapError) as error:
+            raise LoginError(
+                'session_initialization_failed', stage=error.stage, cause_reason=error.reason,
+                http_status=error.http_status, error_code=error.error_code, business_status=error.business_status,
+            ) from None
         transport = self._account_transport_for(headers)
         account_cookies = getattr(headers, 'account_cookies', None)
         headers = {name: value for name, value in headers.items() if name.lower() not in ('content-type', 'content-length')}
@@ -6769,8 +6776,17 @@ def _账号读取(function):
 
 
 class 知乎账号错误(ValueError):
-    def __init__(self, category: str):
+    def __init__(self, category: str, *, protocol_error: BaseException | None = None):
         self.category = category
+        # 不复制原异常文字、响应、请求或会话；后台另以固定白名单投影这些字段。
+        protocol = isinstance(protocol_error, _知乎_app_login_LoginError)
+        self.protocol_stage = protocol_error.stage if protocol else "account"
+        self.protocol_reason = protocol_error.cause_reason if protocol else "unexpected_error" if protocol_error is not None else ""
+        self.login_reason = protocol_error.reason if protocol else ""
+        self.http_status = protocol_error.http_status if protocol else None
+        self.error_code = protocol_error.error_code if protocol else None
+        self.business_status = protocol_error.business_status if protocol else None
+        self.source_error_type = type(protocol_error).__name__ if protocol_error is not None else ""
         super().__init__({
             "invalid_scope": "请先选择机器人", "database_required": "请先配置数据库",
             "invalid_input": "账号参数无效", "stale_operation": "账号操作已结束，请重新操作",
@@ -7098,8 +7114,8 @@ async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = ""
             raise
         except 知乎账号错误:
             raise
-        except Exception:
-            raise 知乎账号错误("sms_failed") from None
+        except Exception as error:
+            raise 知乎账号错误("sms_failed", protocol_error=error) from None
 
 
 @_账号操作
@@ -7149,8 +7165,8 @@ async def 登录知乎账号(配置: Any, 方法: str, 用户名: str, 密码: s
             raise
         except 知乎账号错误:
             raise
-        except Exception:
-            raise 知乎账号错误("login_failed") from None
+        except Exception as error:
+            raise 知乎账号错误("login_failed", protocol_error=error) from None
 
 
 @_账号操作
@@ -7184,8 +7200,8 @@ async def 刷新知乎账号(配置: Any, 授权校验=None) -> dict:
             raise
         except 知乎账号错误:
             raise
-        except Exception:
-            raise 知乎账号错误("refresh_failed") from None
+        except Exception as error:
+            raise 知乎账号错误("refresh_failed", protocol_error=error) from None
 
 
 @_账号操作

@@ -69,6 +69,53 @@ def _清理操作() -> None:
             mapping.pop(next(iter(mapping)))
 
 
+
+_协议阶段 = frozenset({
+    "account", "new_flow_check", "udid", "udid_guest", "guest_token", "session_fields",
+    "fingerprint_config", "fingerprint_register",
+})
+_协议原因 = frozenset({
+    "network_error", "invalid_transport_response", "response_too_large", "redirect_not_allowed",
+    "http_error", "bad_json", "server_error", "illegal_request", "access_denied", "rate_limited",
+    "interface_forbidden", "risk_control", "login_required", "invalid_udid", "invalid_access_token",
+    "invalid_cookie", "missing_udid", "msid_required", "missing_access_token", "invalid_encrypted_response",
+    "invalid_policy", "invalid_clock", "missing_or_invalid_st_ruid", "invalid_tfraud_response",
+    "session_initialization_failed", "invalid_response", "service_rejected", "access_token_expired",
+    "invalid_session_response", "api_error", "client_credentials_unavailable", "invalid_input",
+    "invalid_form", "invalid_phone", "invalid_timestamp", "explicit_method_transport_required",
+    "self_profile_http_error", "self_profile_api_error", "self_profile_network_error",
+    "invalid_self_profile_response", "self_profile_response_too_large", "unexpected_error",
+})
+_错误类型 = frozenset({
+    "知乎账号错误", "LoginError", "SessionBootstrapError", "FingerprintBootstrapError", "PermissionError",
+    "ValueError", "TypeError", "RuntimeError", "OSError", "TimeoutError", "KeyError", "AttributeError",
+    "NameError", "ImportError", "ModuleNotFoundError",
+})
+
+
+def _数字诊断(value, *, http=False):
+    if not http and isinstance(value, str):
+        digits = value[1:] if value.startswith("-") else value
+        value = int(value) if digits.isascii() and digits.isdecimal() and 1 <= len(digits) <= 12 else None
+    if type(value) is not int:
+        return None
+    return value if (100 <= value <= 599 if http else abs(value) < 10 ** 12) else None
+
+
+def _错误诊断(error):
+    stage = getattr(error, "protocol_stage", "")
+    cause = getattr(error, "protocol_reason", "")
+    root = getattr(error, "source_error_type", "") or type(error).__name__
+    return {
+        "stage": stage if type(stage) is str and stage in _协议阶段 else "unknown",
+        "cause": cause if type(cause) is str and cause in _协议原因 else "unknown",
+        "http_status": _数字诊断(getattr(error, "http_status", None), http=True),
+        "error_code": _数字诊断(getattr(error, "error_code", None)),
+        "business_status": _数字诊断(getattr(error, "business_status", None)),
+        "error_type": root if type(root) is str and root in _错误类型 else "Error",
+    }
+
+
 class 知乎账号后台:
     def __init__(self, backend):
         self.backend = backend
@@ -86,26 +133,66 @@ class 知乎账号后台:
             return not self.stopped and backend._晋江操作仍有效(state)
         return state, valid
 
-    def _错误(self, error: BaseException):
+    def _错误(self, error: BaseException, action: str = "summary"):
         reason = getattr(error, 'category', None) or getattr(error, 'reason', None)
+        reason = reason if type(reason) is str else ''
+        diagnostic = _错误诊断(error)
         if isinstance(error, PermissionError):
             if error.args == ('session_required',):
-                return _JSON({'ok': False, 'error': '请先登录控制台'}, 401)
-            return _JSON({'ok': False, 'error': '登录或机器人状态已变化，请重新操作'}, 409)
+                return _JSON({'ok': False, 'reason': 'session_required', 'error': '请先登录控制台'}, 401)
+            return _JSON({'ok': False, 'reason': 'stale_operation', 'error': '登录或机器人状态已变化，请重新操作'}, 409)
         if isinstance(error, (ValueError, TypeError)) and not reason:
-            return _JSON({'ok': False, 'error': '账号或操作参数无效，请检查后重试'}, 400)
-        if reason in {'database_required', 'database_unavailable'}:
-            message = '数据库不可用，知乎账号未保存'
-        elif reason in {'captcha_required', 'verification_required', 'access_denied'}:
-            message = '请先在官方知乎 App 完成安全验证后重试'
-        elif reason in {'login_required', 'access_token_expired', 'credential_invalid'}:
-            message = '知乎登录已失效，请重新登录'
-        elif reason in {'sms_cooldown', 'rate_limited'}:
-            message = '请求较多，请稍后重试'
-        else:
-            message = '知乎账号操作未完成，请检查账号后重试'
-        self.backend.logger.warning('知乎账号后台失败：error_type=%s', type(error).__name__)
-        return _JSON({'ok': False, 'error': message}, 409)
+            return _JSON({'ok': False, 'reason': 'invalid_input', 'error': '账号或操作参数无效，请检查后重试'}, 400)
+        messages = {
+            'database_required': '数据库不可用，知乎账号未保存',
+            'database_unavailable': '数据库不可用，知乎账号未保存',
+            'captcha_required': '请先在官方知乎 App 完成安全验证后重试',
+            'verification_required': '请先在官方知乎 App 完成安全验证后重试',
+            'login_required': '知乎登录已失效，请重新登录',
+            'access_token_expired': '知乎登录已失效，请重新登录',
+            'credential_invalid': '知乎登录已失效，请重新登录',
+            'sms_cooldown': '验证码发送间隔至少60秒，请稍后重试',
+            'rate_limited': '知乎请求较多，请稍后重试',
+            'invalid_input': '账号或操作参数无效，请检查后重试',
+            'stale_operation': '登录或机器人状态已变化，请重新操作',
+            'save_conflict': '账号状态已更新，请刷新后重试',
+            'attempt_expired': '验证码登录已过期，请重新发送',
+            'not_logged_in': '请先登录知乎账号',
+            'identity_mismatch': '账号身份未确认，请重新登录',
+            'state_invalid': '账号状态无效，请重新登录',
+        }
+        public_reason = reason if type(reason) is str and reason in messages else 'operation_failed'
+        cause = diagnostic['cause']
+        if reason in {'sms_failed', 'login_failed', 'refresh_failed'}:
+            if getattr(error, 'login_reason', '') == 'session_initialization_failed':
+                public_reason = 'session_initialization_failed'
+            elif cause in {'rate_limited'}:
+                public_reason = 'rate_limited'
+            elif cause in {'network_error', 'self_profile_network_error'}:
+                public_reason = 'network_error'
+            elif cause in {'service_rejected', 'http_error', 'access_denied', 'illegal_request',
+                           'interface_forbidden', 'risk_control', 'login_required', 'self_profile_http_error', 'self_profile_api_error'}:
+                public_reason = 'service_rejected'
+            elif cause in {'invalid_response', 'invalid_transport_response', 'invalid_session_response',
+                           'invalid_self_profile_response', 'response_too_large', 'self_profile_response_too_large', 'api_error'}:
+                public_reason = 'invalid_response'
+        messages.update({
+            'session_initialization_failed': '登录初始化未完成，验证码尚未发送，请稍后重试' if action == 'sms' else '登录初始化未完成，请稍后重试',
+            'network_error': '连接知乎失败，操作结果未确认，请稍后重试',
+            'service_rejected': '知乎暂未接受本次请求，请稍后重试',
+            'invalid_response': '知乎返回格式异常，本次操作未完成',
+            'operation_failed': '知乎账号操作未完成，请稍后重试',
+        })
+        operation = action if type(action) is str and action in {'summary', 'sms', 'login', 'refresh', 'delete'} else 'unknown'
+        self.backend.logger.warning(
+            '知乎账号后台失败：操作=%s，阶段=%s，原因=%s，底层分类=%s，HTTP状态=%s，业务码=%s，业务状态=%s，错误类型=%s',
+            operation, diagnostic['stage'], public_reason, cause,
+            diagnostic['http_status'] if diagnostic['http_status'] is not None else 'none',
+            diagnostic['error_code'] if diagnostic['error_code'] is not None else 'none',
+            diagnostic['business_status'] if diagnostic['business_status'] is not None else 'none',
+            diagnostic['error_type'],
+        )
+        return _JSON({'ok': False, 'reason': public_reason, 'error': messages[public_reason]}, 409)
 
     async def summary(self, request):
         try:
@@ -199,7 +286,7 @@ class 知乎账号后台:
                 state['cancelled'] = True
             raise
         except Exception as error:
-            return self._错误(error)
+            return self._错误(error, action)
 
     async def close(self, app):
         self.stopped = True

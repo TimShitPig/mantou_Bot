@@ -104,6 +104,33 @@
         try { const data = await api('zhihu-auth', {botAppid:appid}); if (!zhihuCurrent(appid,scope,generation) || request !== zhihuState.request) return; zhihuState.auth = data; zhihuState.loadedAppid = appid; renderZhihuAccount(data); }
         catch (_) { if (zhihuCurrent(appid,scope,generation)) $('zhihu-summary').textContent = '账号状态读取失败，请稍后重新进入知乎分区。'; }
       };
+      const zhihuAuthErrorMessage = (error, sms = false) => {
+        const messages = {
+          session_required:'请先登录控制台。',
+          stale_operation:'登录或机器人状态已变化，请重新操作。',
+          invalid_input:'账号或操作参数无效，请检查后重试。',
+          database_required:'数据库不可用，知乎账号未保存。',
+          database_unavailable:'数据库不可用，知乎账号未保存。',
+          captcha_required:'请先在官方知乎 App 完成安全验证后重试。',
+          verification_required:'请先在官方知乎 App 完成安全验证后重试。',
+          login_required:'知乎登录已失效，请重新登录。',
+          access_token_expired:'知乎登录已失效，请重新登录。',
+          credential_invalid:'知乎登录已失效，请重新登录。',
+          sms_cooldown:'验证码发送间隔至少60秒，请稍后重试。',
+          rate_limited:'知乎请求较多，请稍后重试。',
+          session_initialization_failed:sms ? '登录初始化未完成，验证码尚未发送，请稍后重试。' : '登录初始化未完成，请稍后重试。',
+          network_error:'连接知乎失败，操作结果未确认，请稍后重试。',
+          service_rejected:'知乎暂未接受本次请求，请稍后重试。',
+          invalid_response:'知乎返回格式异常，本次操作未完成。',
+          save_conflict:'账号状态已更新，请刷新后重试。',
+          attempt_expired:'验证码登录已过期，请重新发送。',
+          not_logged_in:'请先登录知乎账号。',
+          identity_mismatch:'账号身份未确认，请重新登录。',
+          state_invalid:'账号状态无效，请重新登录。',
+        };
+        const reason = error?.data?.reason;
+        return typeof reason === 'string' && Object.prototype.hasOwnProperty.call(messages, reason) ? messages[reason] : sms ? '验证码发送未完成，请稍后重试。' : '登录未完成，请稍后重试。';
+      };
       const sendZhihuCode = async () => {
         if (!zhihuActive() || zhihuState.pending || !zhihuState.auth?.editable) return;
         const phone = $('zhihu-phone').value.trim(); if (!/^[0-9]{11}$/.test(phone)) return zhihuMessage('请输入国内 11 位手机号。');
@@ -111,7 +138,7 @@
         const appid = consoleAppid, scope = consoleGeneration, generation = zhihuState.generation;
         const controller = new AbortController(); zhihuState.abort = controller; updateZhihuBusy(true); zhihuMessage('正在发送验证码，请勿重复点击。');
         try { const data = await api('zhihu-auth/sms', {method:'POST', body:JSON.stringify({phone,operation_id:operation}), botAppid:appid, signal:controller.signal}); if (!zhihuCurrent(appid,scope,generation) || operation !== zhihuState.operation) return; zhihuState.attempt = String(data.attempt_id || ''); zhihuMessage('验证码已发送，请填写后登录。'); }
-        catch (error) { if (zhihuCurrent(appid,scope,generation) && error.name !== 'AbortError') zhihuMessage('验证码发送未完成，请检查手机号或先在官方 App 完成验证。'); }
+        catch (error) { if (zhihuCurrent(appid,scope,generation) && error.name !== 'AbortError') zhihuMessage(zhihuAuthErrorMessage(error, true)); }
         finally { if (zhihuCurrent(appid,scope,generation)) { zhihuState.abort = null; updateZhihuBusy(false); } }
       };
       const submitZhihuLogin = async (event) => {
@@ -124,7 +151,7 @@
         const appid = consoleAppid, scope = consoleGeneration, generation = zhihuState.generation, controller = new AbortController();
         clearZhihuSecrets(); zhihuState.abort = controller; updateZhihuBusy(true); zhihuMessage('正在登录并检查会员状态…');
         try { const data = await api('zhihu-auth/login', {method:'POST', body:JSON.stringify({method,username,password,code,attempt_id:attempt,operation_id:operation}), botAppid:appid, signal:controller.signal}); if (!zhihuCurrent(appid,scope,generation) || operation !== zhihuState.operation) return; zhihuState.auth = data; zhihuState.loadedAppid = appid; closeZhihuLogin(); renderZhihuAccount(data); toast(data.is_vip === true ? '知乎 VIP 账号已保存' : '知乎账号已保存，继续使用原有流程'); }
-        catch (error) { if (zhihuCurrent(appid,scope,generation) && error.name !== 'AbortError') zhihuMessage('登录未完成，请检查账号或验证码；如需安全验证，请先在官方 App 完成。'); }
+        catch (error) { if (zhihuCurrent(appid,scope,generation) && error.name !== 'AbortError') zhihuMessage(zhihuAuthErrorMessage(error)); }
         finally { if (zhihuCurrent(appid,scope,generation)) { zhihuState.abort = null; updateZhihuBusy(false); } }
       };
       const mutateZhihu = async (action) => {
