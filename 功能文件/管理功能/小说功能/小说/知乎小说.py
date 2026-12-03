@@ -6103,6 +6103,10 @@ class ZhihuClient:
         encrypt = _知乎_bangcle_crypto_encrypt
         APP_CLIENT_ID = _知乎_session_APP_CLIENT_ID
         import base64
+        path = _知乎_client_urlsplit(request.url).path
+        stage = {'/api/account/prod/auth/digits': 'auth_digits',
+                 '/api/account/prod/sign_in': 'sign_in',
+                 '/captcha': {'GET': 'captcha_check', 'PUT': 'captcha_get', 'POST': 'captcha_verify'}.get(request.method, 'account')}.get(path, 'account')
         try:
             headers = self._request_headers(_allow_expired_account=True)
         except (_知乎_client_SessionBootstrapError, _知乎_client_FingerprintBootstrapError) as error:
@@ -6137,28 +6141,28 @@ class ZhihuClient:
             else:
                 explicit = getattr(self._http_session or self._transport, 'request', None)
                 if not callable(explicit):
-                    raise LoginError('explicit_method_transport_required')
+                    raise LoginError('explicit_method_transport_required', stage=stage)
                 options = {'account_cookies': account_cookies} if self._http_session is not None else {}
                 status, raw = explicit(request.method, request.url, signed.body, signed.headers, self.timeout, **options)
         except LoginError:
             raise
         except _知乎_client__ResponseTooLarge:
-            raise LoginError('response_too_large') from None
+            raise LoginError('response_too_large', stage=stage) from None
         except Exception:
-            raise LoginError('network_error') from None
+            raise LoginError('network_error', stage=stage) from None
         if type(status) is not int or not isinstance(raw, (bytes, str)):
-            raise LoginError('invalid_response', http_status=status)
+            raise LoginError('invalid_response', stage=stage, http_status=status)
         try:
             raw_bytes = raw.encode('utf-8') if isinstance(raw, str) else raw
             if len(raw_bytes) > _知乎_client_MAX_RESPONSE_BYTES:
-                raise LoginError('response_too_large', http_status=status)
+                raise LoginError('response_too_large', stage=stage, http_status=status)
             payload = _知乎_client_json.loads(raw_bytes.decode('utf-8', 'strict'))
         except LoginError:
             raise
         except (ValueError, UnicodeError, RecursionError):
-            raise LoginError('invalid_response', http_status=status) from None
+            raise LoginError('invalid_response', stage=stage, http_status=status) from None
         if not isinstance(payload, dict):
-            raise LoginError('invalid_response', http_status=status)
+            raise LoginError('invalid_response', stage=stage, http_status=status)
         error = payload.get('error')
         error_code = error.get('code') if isinstance(error, dict) else None
         if isinstance(error_code, str):
@@ -6167,8 +6171,10 @@ class ZhihuClient:
         if type(error_code) is not int or abs(error_code) >= 10 ** 12:
             error_code = None
         if not 200 <= status < 300 or error:
-            reason = 'rate_limited' if status == 429 else 'service_rejected'
-            raise LoginError(reason, http_status=status, error_code=error_code)
+            reason = ('captcha_required' if error_code in {120001, 120002, 120005}
+                      and stage in {'auth_digits', 'sign_in', 'captcha_verify'}
+                      else 'rate_limited' if status == 429 else 'service_rejected')
+            raise LoginError(reason, stage=stage, http_status=status, error_code=error_code)
         return payload
 
     def _install_account_session(self, account):
@@ -6302,7 +6308,10 @@ class ZhihuClient:
 
     def request_auth_digits(self, username: str, *, sms_type=None):
         build_auth_digits_request = _知乎_app_login_build_auth_digits_request
-        return self._send_account_request(build_auth_digits_request(username, sms_type=sms_type))
+        payload = self._send_account_request(build_auth_digits_request(username, sms_type=sms_type))
+        if payload.get('success') is not True:
+            raise _知乎_app_login_LoginError('invalid_response', stage='auth_digits')
+        return payload
 
     def validate_sms_code(self, phone_no: str, digits: str):
         build_validate_digits = _知乎_app_login_build_validate_digits
@@ -6793,7 +6802,9 @@ class 知乎账号错误(ValueError):
             "state_invalid": "账号状态无效，请重新登录", "login_failed": "知乎登录未完成，请检查后重试",
             "sms_cooldown": "验证码发送过于频繁，请稍后重试", "sms_failed": "验证码发送未完成，请稍后重试", "refresh_failed": "账号刷新未完成，请稍后重试",
             "identity_mismatch": "账号身份未确认，请重新登录", "not_logged_in": "请先登录知乎账号",
-            "save_conflict": "账号状态已更新，请刷新后重试", "attempt_expired": "验证码登录已过期，请重新发送",
+            "save_conflict": "账号状态已更新，请刷新后重试", "attempt_expired": "本次登录验证已过期，请重新操作",
+            "captcha_required": "请先完成图片验证，再重新提交", "captcha_invalid": "图片验证未通过，请核对图片后重试",
+            "captcha_get_failed": "验证图片获取失败，请刷新图片", "captcha_verify_failed": "图片验证未完成，请重新操作",
         }.get(category, "知乎账号操作未完成，请稍后重试"))
 
 
@@ -7019,6 +7030,178 @@ def _清短会话(绑定: dict, owner: str | None = None, attempt: str = "") -> 
             _短会话.pop(key, None)
 
 
+
+def _需要登录验证(error: BaseException) -> bool:
+    return (isinstance(error, _知乎_app_login_LoginError)
+            and type(error.error_code) is int and error.error_code in {120001, 120002, 120005}
+            and error.stage in {"auth_digits", "sign_in", "captcha_verify"})
+
+
+def _登录图片(payload: Any) -> str:
+    # 官方 img_base64 只作为本地图片交付，不接收 URL、SVG 或可执行内容。
+    import base64
+    value = payload.get("img_base64") if isinstance(payload, dict) else None
+    if not isinstance(value, str) or len(value) > 1_500_000:
+        raise 知乎账号错误("captcha_get_failed")
+    value = "".join(value.split())
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except (ValueError, UnicodeError):
+        raise 知乎账号错误("captcha_get_failed") from None
+    if not raw or len(raw) > 1024 * 1024:
+        raise 知乎账号错误("captcha_get_failed")
+    mime = ("image/png" if raw.startswith(b"\x89PNG\r\n\x1a\n") else
+            "image/jpeg" if raw.startswith(b"\xff\xd8\xff") else
+            "image/gif" if raw.startswith((b"GIF87a", b"GIF89a")) else
+            "image/webp" if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP" else "")
+    if not mime:
+        raise 知乎账号错误("captcha_get_failed")
+    return "data:" + mime + ";base64," + base64.b64encode(raw).decode("ascii")
+
+
+def _取登录短会话(bound: dict, owner: str, attempt_id: str, raw: str | None) -> dict:
+    _清短会话(bound, attempt="__no_match__")
+    item = _短会话.get(attempt_id) if isinstance(attempt_id, str) and len(attempt_id) <= 128 else None
+    if not item or item.get("scope") != bound["key"] or item.get("owner") != owner:
+        raise 知乎账号错误("attempt_expired")
+    if item.get("raw") != raw or item.get("epoch", _服务代次) is not _服务代次:
+        _短会话.pop(attempt_id, None)
+        raise 知乎账号错误("attempt_expired")
+    method = item.get("method", "sms")
+    username = item.get("username", item.get("phone"))
+    phase = item.get("phase", "sign_in")
+    if (method not in {"sms", "password"} or phase not in {"auth_digits", "sign_in"}
+            or not isinstance(username, str) or not 0 < len(username) <= 128
+            or (method == "password" and phase != "sign_in")
+            or (method == "sms" and item.get("phone") != username)):
+        _短会话.pop(attempt_id, None)
+        raise 知乎账号错误("attempt_expired")
+    return item
+
+
+def _保存登录短会话(bound: dict, owner: str, raw: str | None, client, *, method: str,
+                 username: str, phase: str, attempt_id: str = "", item: dict | None = None) -> tuple[str, dict]:
+    if item is None:
+        _清短会话(bound, owner)
+        attempt_id = uuid.uuid4().hex
+        if len(_短会话) >= 128:
+            _短会话.pop(next(iter(_短会话)))
+        item = {"scope": bound["key"], "owner": owner, "raw": raw, "client": client,
+                "expires": time.monotonic() + 300, "epoch": _服务代次}
+        _短会话[attempt_id] = item
+    item.update(method=method, username=username, phase=phase)
+    if method == "sms":
+        item["phone"] = username
+    return attempt_id, item
+
+
+async def _核对登录操作(配置, bound: dict, owner: str, token, 授权校验, raw,
+                   attempt_id: str = "", item: dict | None = None) -> None:
+    _要求有效(配置, bound, token, 授权校验)
+    if await _调用(_读原值, bound) != raw:
+        if item is not None and _短会话.get(attempt_id) is item:
+            _短会话.pop(attempt_id, None)
+        raise 知乎账号错误("save_conflict")
+    _要求有效(配置, bound, token, 授权校验)
+    if item is not None and _取登录短会话(bound, owner, attempt_id, raw) is not item:
+        raise 知乎账号错误("attempt_expired")
+
+
+def _丢弃登录短会话(attempt_id: str, item: dict | None) -> None:
+    if item is not None and _短会话.get(attempt_id) is item:
+        _短会话.pop(attempt_id, None)
+
+
+async def _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item) -> dict:
+    await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+    item["captcha_required"] = True
+    item["captcha_verified"] = False
+    image = ""
+    def fetch():
+        _要求有效(配置, bound, token, 授权校验)
+        return item["client"].get_login_captcha()
+    try:
+        # 已核实挑战码后直接 PUT /captcha；不增加会改变分支的 GET 预检。
+        image = _登录图片(await _调用(fetch))
+    except asyncio.CancelledError:
+        raise
+    except 知乎账号错误 as error:
+        if error.category in {"stale_operation", "save_conflict", "attempt_expired"}:
+            raise
+    except Exception:
+        pass
+    await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+    return {"captcha_required": True, "captcha_image": image, "attempt_id": attempt_id,
+            "expires_in": max(0, min(300, int(item["expires"] - time.monotonic() + 0.999))),
+            "sms_sent": item.get("sms_sent") is True}
+
+
+@_账号操作
+async def 获取知乎登录验证图(配置: Any, 尝试ID: str, 所有者: str = "", 授权校验=None) -> dict:
+    bound = _作用域(配置); owner = _所有者(所有者); _校验授权(授权校验)
+    token = _新操作(bound, owner); item = None
+    async with _锁(bound):
+        try:
+            _要求有效(配置, bound, token, 授权校验)
+            raw, _ = await _读状态(bound)
+            item = _取登录短会话(bound, owner, 尝试ID, raw)
+            if item.get("captcha_required") is not True or item.get("phase") not in {"auth_digits", "sign_in"}:
+                raise 知乎账号错误("attempt_expired")
+            return await _返回登录验证图(配置, bound, owner, token, 授权校验, raw, 尝试ID, item)
+        except asyncio.CancelledError:
+            _丢弃登录短会话(尝试ID, item)
+            if _操作代次.get(bound["key"], (None,))[0] is token:
+                _操作代次.pop(bound["key"], None)
+            raise
+        except Exception:
+            if not _仍有效(配置, bound, token, 授权校验):
+                _丢弃登录短会话(尝试ID, item)
+            raise
+
+
+@_账号操作
+async def 校验知乎登录验证图(配置: Any, 尝试ID: str, 输入文字: str, 所有者: str = "", 授权校验=None) -> dict:
+    bound = _作用域(配置); owner = _所有者(所有者); _校验授权(授权校验)
+    if not isinstance(输入文字, str) or not 输入文字.strip() or len(输入文字) > 128 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in 输入文字):
+        raise 知乎账号错误("invalid_input")
+    token = _新操作(bound, owner); item = None
+    async with _锁(bound):
+        try:
+            _要求有效(配置, bound, token, 授权校验)
+            raw, _ = await _读状态(bound)
+            item = _取登录短会话(bound, owner, 尝试ID, raw)
+            if item.get("captcha_required") is not True or item.get("phase") not in {"auth_digits", "sign_in"}:
+                raise 知乎账号错误("attempt_expired")
+            await _核对登录操作(配置, bound, owner, token, 授权校验, raw, 尝试ID, item)
+            item["captcha_verified"] = False
+            def verify():
+                _要求有效(配置, bound, token, 授权校验)
+                return item["client"].verify_login_captcha(输入文字)
+            try:
+                payload = await _调用(verify)
+                verified = isinstance(payload, dict) and payload.get("success") is True
+            except _知乎_app_login_LoginError as error:
+                if not _需要登录验证(error):
+                    raise
+                verified = False
+            await _核对登录操作(配置, bound, owner, token, 授权校验, raw, 尝试ID, item)
+            item["captcha_verified"] = verified
+            return {"verified": verified, "attempt_id": 尝试ID}
+        except asyncio.CancelledError:
+            _丢弃登录短会话(尝试ID, item)
+            if _操作代次.get(bound["key"], (None,))[0] is token:
+                _操作代次.pop(bound["key"], None)
+            raise
+        except 知乎账号错误:
+            if not _仍有效(配置, bound, token, 授权校验):
+                _丢弃登录短会话(尝试ID, item)
+            raise
+        except Exception as error:
+            if not _仍有效(配置, bound, token, 授权校验):
+                _丢弃登录短会话(尝试ID, item)
+            raise 知乎账号错误("captcha_verify_failed", protocol_error=error) from None
+
+
 def _缓存会员(绑定: dict, raw: str, state: dict, client, info: dict) -> dict:
     fingerprint = hashlib.sha256(json.dumps(_账号字段(client.account_session), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     lease = {**info, "raw": raw, "client": client, "generation": state["generation"], "account_fingerprint": fingerprint,
@@ -7070,51 +7253,74 @@ async def 获取知乎账号摘要(配置: Any) -> dict:
 
 
 @_账号操作
-async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = "", 授权校验=None) -> dict:
+async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = "", 授权校验=None, 尝试ID: str = "") -> dict:
     bound = _作用域(配置); owner = _所有者(所有者); _校验授权(授权校验)
     if not isinstance(手机号, str) or not re.fullmatch(r"(?:1[3-9][0-9]{9}|\+[1-9][0-9]{6,18})", 手机号):
         raise 知乎账号错误("invalid_input")
     phone = format_login_phone(手机号); token = _新操作(bound, owner)
+    attempt_id = 尝试ID; item = None; admitted = False
     async with _锁(bound):
-        _要求有效(配置, bound, token, 授权校验)
-        raw, _ = await _读状态(bound)
-        client = _新客户端()
-        def send():
-            _要求有效(配置, bound, token, 授权校验)
-            # 按管理员与机器人限流；发送结果未知或明确失败也不自动补发。
-            with _发码锁:
-                now = time.monotonic()
-                cooldown_key = (owner, bound["appid"])
-                if _发码冷却.get(cooldown_key, 0) > now:
-                    raise 知乎账号错误("sms_cooldown")
-                for key, deadline in list(_发码冷却.items()):
-                    if deadline <= now:
-                        _发码冷却.pop(key, None)
-                if len(_发码冷却) >= 2048:
-                    raise 知乎账号错误("sms_cooldown")
-                _发码冷却[cooldown_key] = now + 60
-            _要求有效(配置, bound, token, 授权校验)
-            return client.request_auth_digits(phone)
         try:
-            await _调用(send)
             _要求有效(配置, bound, token, 授权校验)
-            if await _调用(_读原值, bound) != raw:
-                raise 知乎账号错误("save_conflict")
-            _要求有效(配置, bound, token, 授权校验)
-            _清短会话(bound, owner)
-            attempt = uuid.uuid4().hex
-            if len(_短会话) >= 128:
-                _短会话.pop(next(iter(_短会话)))
-            _短会话[attempt] = {"scope": bound["key"], "owner": owner, "phone": phone,
-                                "raw": raw, "client": client, "expires": time.monotonic() + 300}
-            return {"attempt_id": attempt, "expires_in": 300}
+            raw, _ = await _读状态(bound)
+            if attempt_id:
+                item = _取登录短会话(bound, owner, attempt_id, raw)
+                if item.get("method", "sms") != "sms" or item.get("phone") != phone or item.get("phase") != "auth_digits":
+                    raise 知乎账号错误("attempt_expired")
+                if item.get("captcha_verified") is not True:
+                    raise 知乎账号错误("captcha_required")
+                client = item["client"]
+            else:
+                client = _新客户端()
+            await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+            def send():
+                nonlocal admitted
+                _要求有效(配置, bound, token, 授权校验)
+                # 官方成功、挑战、拒绝和结果未知都保留原 60 秒冷却，不自动重放。
+                with _发码锁:
+                    now = time.monotonic(); cooldown_key = (owner, bound["appid"])
+                    if _发码冷却.get(cooldown_key, 0) > now:
+                        raise 知乎账号错误("sms_cooldown")
+                    for key, deadline in list(_发码冷却.items()):
+                        if deadline <= now:
+                            _发码冷却.pop(key, None)
+                    if len(_发码冷却) >= 2048:
+                        raise 知乎账号错误("sms_cooldown")
+                    _发码冷却[cooldown_key] = now + 60
+                _要求有效(配置, bound, token, 授权校验)
+                admitted = True
+                if item is not None:
+                    item["captcha_verified"] = False
+                payload = client.request_auth_digits(phone)
+                if not isinstance(payload, dict) or payload.get("success") is not True:
+                    raise _知乎_app_login_LoginError("invalid_response", stage="auth_digits")
+                return payload
+            try:
+                await _调用(send)
+            except _知乎_app_login_LoginError as error:
+                if not _需要登录验证(error):
+                    raise
+                await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+                attempt_id, item = _保存登录短会话(bound, owner, raw, client, method="sms", username=phone,
+                                               phase="auth_digits", attempt_id=attempt_id, item=item)
+                item["sms_sent"] = False
+                return await _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+            await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+            attempt_id, item = _保存登录短会话(bound, owner, raw, client, method="sms", username=phone,
+                                           phase="sign_in", attempt_id=attempt_id, item=item)
+            item.update(sms_sent=True, captcha_required=False, captcha_verified=False)
+            return {"attempt_id": attempt_id, "expires_in": max(0, min(300, int(item["expires"] - time.monotonic() + 0.999))), "sms_sent": True}
         except asyncio.CancelledError:
+            _丢弃登录短会话(attempt_id, item)
             if _操作代次.get(bound["key"], (None,))[0] is token:
                 _操作代次.pop(bound["key"], None)
             raise
-        except 知乎账号错误:
+        except 知乎账号错误 as error:
+            if admitted or not _仍有效(配置, bound, token, 授权校验):
+                _丢弃登录短会话(attempt_id, item)
             raise
         except Exception as error:
+            _丢弃登录短会话(attempt_id, item)
             raise 知乎账号错误("sms_failed", protocol_error=error) from None
 
 
@@ -7128,31 +7334,47 @@ async def 登录知乎账号(配置: Any, 方法: str, 用户名: str, 密码: s
         raise 知乎账号错误("invalid_input")
     if 方法 == "sms" and (not isinstance(验证码, str) or not re.fullmatch(r"[0-9]{4,8}", 验证码)):
         raise 知乎账号错误("invalid_input")
-    token = _新操作(bound, owner)
+    token = _新操作(bound, owner); attempt_id = 尝试ID; item = None; submitted = False
+    username = format_login_phone(用户名) if 方法 == "sms" else 用户名
     async with _锁(bound):
-        _要求有效(配置, bound, token, 授权校验)
-        raw, _ = await _读状态(bound)
-        _清短会话(bound, attempt="__no_match__")
-        if 方法 == "sms":
-            attempt = _短会话.get(尝试ID)
-            phone = format_login_phone(用户名)
-            if not attempt or attempt["scope"] != bound["key"] or attempt["owner"] != owner or attempt["phone"] != phone or attempt["raw"] != raw:
-                raise 知乎账号错误("attempt_expired")
-            _短会话.pop(尝试ID, None)
-            client = attempt["client"]
-        else:
-            client = _新客户端()
-        def login():
-            _要求有效(配置, bound, token, 授权校验)
-            if 方法 == "sms":
-                client.login_sms(phone, 验证码)
-            else:
-                client.login_password(用户名, 密码)
-            _要求有效(配置, bound, token, 授权校验)
-            return _核验资料(client, client.get_self_profile())
         try:
-            info = await _调用(login)
             _要求有效(配置, bound, token, 授权校验)
+            raw, _ = await _读状态(bound)
+            if 方法 == "sms" or attempt_id:
+                item = _取登录短会话(bound, owner, attempt_id, raw)
+                if (item.get("method", "sms") != 方法 or item.get("username", item.get("phone")) != username
+                        or item.get("phase", "sign_in") != "sign_in" or (方法 == "sms" and item.get("sms_sent", True) is not True)):
+                    raise 知乎账号错误("attempt_expired")
+                if item.get("captcha_required") is True and item.get("captcha_verified") is not True:
+                    raise 知乎账号错误("captcha_required")
+                client = item["client"]
+            else:
+                client = _新客户端()
+            await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+            def login():
+                nonlocal submitted
+                _要求有效(配置, bound, token, 授权校验)
+                submitted = True
+                if item is not None:
+                    item["captcha_verified"] = False
+                if 方法 == "sms":
+                    client.login_sms(username, 验证码)
+                else:
+                    client.login_password(username, 密码)
+                _要求有效(配置, bound, token, 授权校验)
+                return _核验资料(client, client.get_self_profile())
+            try:
+                info = await _调用(login)
+            except _知乎_app_login_LoginError as error:
+                if not _需要登录验证(error):
+                    raise
+                await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+                attempt_id, item = _保存登录短会话(bound, owner, raw, client, method=方法, username=username,
+                                               phase="sign_in", attempt_id=attempt_id, item=item)
+                # 密码与答案不放入短会话；验证通过后仍须用户重新输入并显式提交。
+                item["sms_sent"] = 方法 == "sms"
+                return await _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+            await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
             state = {"version": 1, "generation": uuid.uuid4().hex, "account": _账号字段(client.account_session),
                      "name": info["name"], "updated_at": int(time.time())}
             new = await _提交(配置, bound, token, 授权校验, raw, state)
@@ -7160,12 +7382,16 @@ async def 登录知乎账号(配置: Any, 方法: str, 用户名: str, 密码: s
             _清短会话(bound)
             return _摘要(bound, state, new)
         except asyncio.CancelledError:
+            _丢弃登录短会话(attempt_id, item)
             if _操作代次.get(bound["key"], (None,))[0] is token:
                 _操作代次.pop(bound["key"], None)
             raise
         except 知乎账号错误:
+            if submitted or not _仍有效(配置, bound, token, 授权校验):
+                _丢弃登录短会话(attempt_id, item)
             raise
         except Exception as error:
+            _丢弃登录短会话(attempt_id, item)
             raise 知乎账号错误("login_failed", protocol_error=error) from None
 
 

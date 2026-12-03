@@ -2,19 +2,19 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，提供独立网页控制台和 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.572-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.573-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.572 |
+| 版本 | v6.1.573 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
 
-**知乎登录排错**：登录失败保留固定操作、初始化阶段、底层分类及严格数字HTTP/业务码；日志不包含手机号、密码、验证码、票据或响应原文。控制台按白名单原因显示固定提示，不把未知拒绝统一解释为手机号错误或需要App验证。初始化失败须明确尚未提交验证码请求，短信失败或结果未知仍保留原60秒冷却且不自动重发。
+**知乎登录验证**：官方 App 将 `120001/120002/120005` 分别定义为验证票据无效、缺少或需要验证。控制台遇到这些明确响应时，保留同一登录客户端，在当前弹窗提供官方图形验证码，由用户手动填写和验证；图形验证只有明确 `success=true` 才通过，完成后仍需用户再次点击发送短信或重新输入密码登录，不自动补发或重试。发短信仍遵守原60秒间隔，失败和未知结果也不绕过。切换账号、机器人、登录方式、关闭或离页会清理图形和答案并使旧会话失效；图形答案、密码及临时会话不保存。
 
 ## QQ 官方接口频率
 
