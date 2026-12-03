@@ -93,6 +93,7 @@ def _上传错误字段(异常: BaseException) -> dict[str, str]:
         "category": 分类 if type(分类) is str and 分类 in {
             "connect_timeout", "read_timeout", "server_timeout", "total_timeout", "dns", "tls",
             "payload", "connect", "network", "http", "io", "invalid_data", "invalid_response", "unknown",
+            "server_storage_write", "server_storage_unconfigured",
         } else "",
         "source_error_type": 根类型 if type(根类型) is str and 根类型 in {
             "ConnectionTimeoutError", "SocketTimeoutError", "ServerTimeoutError", "ClientConnectorDNSError",

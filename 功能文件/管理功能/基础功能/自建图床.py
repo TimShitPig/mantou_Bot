@@ -23,6 +23,8 @@ from PIL import Image
 图床地址 = "https://mantou-imgbed.pages.dev"
 上传分片大小 = 16 * 1024 * 1024
 _响应上限 = 64 * 1024
+_错误响应上限 = 16 * 1024
+_错误读取时限 = 10
 _图片类型 = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif", "WEBP": "image/webp"}
 _媒体目录 = {"image": "图片", "file": "文件", "audio": "音频", "video": "视频"}
 # 热重载丢弃旧版额度，独立文件不再共享固定并发限额。
@@ -253,9 +255,39 @@ async def _回调(函数, 状态: dict[str, Any], *, 已提交: bool, 操作: st
         raise 图床错误("progress", submitted=已提交, operation=操作, progress=状态) from None
 
 
+async def _读取错误分类(响应) -> str:
+    """只识别官方固定错误；读取不完整、超限或未知时保留 HTTP 分类。"""
+    async def 读取完整响应():
+        原文 = bytearray()
+        async for 块 in 响应.content.iter_chunked(4096):
+            if len(原文) + len(块) > _错误响应上限:
+                return "http"
+            原文.extend(块)
+        if 响应.status != 500:
+            return "http"
+        if 原文 == b"Error: Failed to write to KV database":
+            return "server_storage_write"
+        try:
+            数据 = json.loads(原文.decode("utf-8"))
+        except (ValueError, UnicodeError, RecursionError):
+            return "http"
+        if (
+            isinstance(数据, dict) and 数据.get("success") is False
+            and 数据.get("error") == "数据库未配置 / Database not configured"
+        ):
+            return "server_storage_unconfigured"
+        return "http"
+
+    try:
+        return await asyncio.wait_for(读取完整响应(), timeout=_错误读取时限)
+    except (aiohttp.ClientError, OSError, ValueError, TypeError, RecursionError, asyncio.TimeoutError):
+        return "http"
+
+
 async def _读取响应(响应) -> Any:
     if 响应.status != 200:
-        raise 图床错误("upload", 响应.status)
+        分类 = await _读取错误分类(响应)
+        raise 图床错误("upload", 响应.status, request_category=分类)
     原文 = bytearray()
     async for 块 in 响应.content.iter_chunked(16384):
         原文.extend(块)
@@ -300,7 +332,7 @@ async def _请求(客户端, 上传Token, 参数, 表单, 状态, 操作, 提交
             错误.stage, 错误.status if 错误.status is not None else HTTP状态,
             submitted=True, operation=操作, progress=待确认,
             request_stage=请求阶段,
-            request_category="http" if 错误.stage == "upload" else "invalid_response",
+            request_category=(错误.request_category or "http") if 错误.stage == "upload" else "invalid_response",
             source_error_type="图床错误",
         ) from None
     except (aiohttp.ClientError, OSError, ValueError, TypeError, asyncio.TimeoutError) as 异常:
