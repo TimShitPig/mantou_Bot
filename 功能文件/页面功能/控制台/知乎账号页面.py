@@ -90,7 +90,14 @@
         const focus = zhihuState.focus; zhihuState.focus = null; if (restore && focus?.isConnected) focus.focus({preventScroll:true});
       };
       const leaveZhihu = () => { closeZhihuLogin(false); zhihuState.auth = null; zhihuState.loadedAppid = ''; if ($('zhihu-account')) $('zhihu-account').replaceChildren(); if ($('zhihu-summary')) $('zhihu-summary').textContent = '选择知乎分区后读取账号。'; };
-      const newZhihuOperation = () => { cancelZhihuOperation(); zhihuState.operation = crypto.randomUUID().replaceAll('-', ''); zhihuState.operationAppid = consoleAppid; return zhihuState.operation; };
+      const newZhihuOperation = () => {
+        try {
+          const bytes = new Uint8Array(16); crypto.getRandomValues(bytes);
+          const operation = Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
+          cancelZhihuOperation(); zhihuState.operation = operation; zhihuState.operationAppid = consoleAppid;
+          return operation;
+        } catch (_) { zhihuMessage('当前浏览器无法准备登录，请更新浏览器后重试。'); return ''; }
+      };
       const loadZhihuAccount = async () => {
         if (!zhihuActive() || zhihuState.pending || zhihuState.loadedAppid === consoleAppid) return;
         const appid = consoleAppid, scope = consoleGeneration, generation = zhihuState.generation, request = ++zhihuState.request;
@@ -100,7 +107,8 @@
       const sendZhihuCode = async () => {
         if (!zhihuActive() || zhihuState.pending || !zhihuState.auth?.editable) return;
         const phone = $('zhihu-phone').value.trim(); if (!/^[0-9]{11}$/.test(phone)) return zhihuMessage('请输入国内 11 位手机号。');
-        const operation = newZhihuOperation(), appid = consoleAppid, scope = consoleGeneration, generation = zhihuState.generation;
+        const operation = newZhihuOperation(); if (!operation) return;
+        const appid = consoleAppid, scope = consoleGeneration, generation = zhihuState.generation;
         const controller = new AbortController(); zhihuState.abort = controller; updateZhihuBusy(true); zhihuMessage('正在发送验证码，请勿重复点击。');
         try { const data = await api('zhihu-auth/sms', {method:'POST', body:JSON.stringify({phone,operation_id:operation}), botAppid:appid, signal:controller.signal}); if (!zhihuCurrent(appid,scope,generation) || operation !== zhihuState.operation) return; zhihuState.attempt = String(data.attempt_id || ''); zhihuMessage('验证码已发送，请填写后登录。'); }
         catch (error) { if (zhihuCurrent(appid,scope,generation) && error.name !== 'AbortError') zhihuMessage('验证码发送未完成，请检查手机号或先在官方 App 完成验证。'); }
@@ -112,6 +120,7 @@
         const password = method === 'password' ? $('zhihu-password').value : '', code = method === 'sms' ? $('zhihu-code').value.trim() : '';
         if (method === 'sms' && !zhihuState.attempt) return zhihuMessage('请先发送验证码。');
         const operation = method === 'password' ? newZhihuOperation() : zhihuState.operation, attempt = zhihuState.attempt;
+        if (!operation) { clearZhihuSecrets(); return; }
         const appid = consoleAppid, scope = consoleGeneration, generation = zhihuState.generation, controller = new AbortController();
         clearZhihuSecrets(); zhihuState.abort = controller; updateZhihuBusy(true); zhihuMessage('正在登录并检查会员状态…');
         try { const data = await api('zhihu-auth/login', {method:'POST', body:JSON.stringify({method,username,password,code,attempt_id:attempt,operation_id:operation}), botAppid:appid, signal:controller.signal}); if (!zhihuCurrent(appid,scope,generation) || operation !== zhihuState.operation) return; zhihuState.auth = data; zhihuState.loadedAppid = appid; closeZhihuLogin(); renderZhihuAccount(data); toast(data.is_vip === true ? '知乎 VIP 账号已保存' : '知乎账号已保存，继续使用原有流程'); }
