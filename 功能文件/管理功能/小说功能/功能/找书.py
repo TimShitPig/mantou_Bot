@@ -160,9 +160,9 @@ except Exception as exc:
     logger.warning("找书加载少年梦失败：错误类型=%s", type(exc).__name__)
 
 try:
-    from 功能文件.管理功能.小说功能.小说 import 知乎小说, 知乎账号
+    from 功能文件.管理功能.小说功能.小说 import 知乎小说
 except Exception as exc:
-    知乎小说 = 知乎账号 = None
+    知乎小说 = None
     logger.warning("找书加载知乎失败：错误类型=%s", type(exc).__name__)
 
 try:
@@ -2928,8 +2928,8 @@ async def 聚合搜索(
     允许平台集合 = _规范化允许平台(允许平台)
     知乎身份 = None
     if "盐言" in 允许平台集合:
-        if 知乎账号 is not None:
-            登录态 = await 知乎账号.获取知乎VIP登录态(配置)
+        if 知乎小说 is not None:
+            登录态 = await 知乎小说.获取知乎VIP登录态(配置)
             if 登录态 is not None:
                 知乎身份 = (登录态["appid"], 登录态["database_key"], 登录态["account_fingerprint"], 登录态["account_generation"])
         if 知乎身份 is None:
@@ -2950,7 +2950,7 @@ async def 聚合搜索(
     async def _复核知乎结果(结果: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
         if 知乎身份 is None:
             return 结果, True
-        当前登录态 = await 知乎账号.获取知乎VIP登录态(配置)
+        当前登录态 = await 知乎小说.获取知乎VIP登录态(配置)
         当前身份 = (
             (
                 当前登录态["appid"], 当前登录态["database_key"],

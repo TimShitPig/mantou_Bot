@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，提供独立网页控制台和 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.567-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.568-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.567 |
+| 版本 | v6.1.568 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -247,6 +247,8 @@ UC、夸克、百度以配置目录为总目录，小说上传进入 `总目录/
 ## 知乎账号与小说
 
 在“机器人与账号 → 知乎”中，选择手机验证码或账号密码登录。每个机器人独立保存一个账号，登录结果写入当前数据库的运行状态；密码、短信验证码和临时登录会话不落盘、不回显。短信只在点击发送后提交一次，至少间隔 60 秒；官方要求额外安全验证时，先在官方知乎 App 完成再重试。未配置 MySQL 时不保存账号。
+
+知乎小说、账号和全部 App 协议统一维护在 `知乎小说.py`，STV 的协议、账号及小说功能统一维护在 `STV小说.py`；运行时不生成或读取拆分协议源码。
 
 新增通道包含 App 正文、详情、搜索、目录、登录、纯 Python 解密和分享链接转换，不依赖模拟器、ADB 或参考项目目录。先用同一登录凭据读取官方自账号资料，核对账号身份，并且只有 `vip_info.is_vip` 明确为 `true` 才使用；当前身份最多复用 60 秒，下载逐章及结束前再次检查。登录成功不等于 VIP，未知、失效、非 VIP 或未登录时仍走原盐言 / 知乎流程。点击“刷新会员状态”可手动更新；退出后恢复原流程。
 

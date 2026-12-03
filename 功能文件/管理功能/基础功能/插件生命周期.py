@@ -14,7 +14,7 @@ from . import QQ官方交互桥, 文件缓存, 权限工具, 消息日志防护,
 from 功能文件.页面功能 import 帮助网页
 from 功能文件.管理功能.网盘功能 import 小说网盘
 from 功能文件.管理功能.小说功能.功能 import 小说下载任务, 小说功能开关, 平台隔离执行
-from 功能文件.管理功能.小说功能.小说 import QQ阅读, 得间小说, 塔读小说, STV小说, 书耽小说, 知乎账号
+from 功能文件.管理功能.小说功能.小说 import QQ阅读, 得间小说, 塔读小说, STV小说, 书耽小说, 知乎小说
 
 _ZLibrary = importlib.import_module("功能文件.管理功能.小说功能.小说.Z-Library小说")
 _缓存准备任务: asyncio.Task[Any] | None = globals().get("_缓存准备任务")
@@ -24,6 +24,36 @@ _当前句柄: dict[str, Any] | None = globals().get("_当前句柄")
 _旧聊天归档停止任务 = globals().get("_旧聊天归档停止任务")
 if _旧聊天归档停止任务 is None:
     _旧聊天归档停止任务 = {}
+
+_旧知乎账号停止任务 = globals().get("_旧知乎账号停止任务")
+if _旧知乎账号停止任务 is None:
+    _旧知乎账号停止任务 = {}
+
+
+async def _停止旧知乎账号服务() -> None:
+    """首次合并升级时等待旧账号操作结束，不重新导入已移除的模块。"""
+    旧模块 = sys.modules.get("功能文件.管理功能.小说功能.小说.知乎账号")
+    停止 = getattr(旧模块, "停止知乎账号服务", None)
+    if not callable(停止):
+        return
+    任务 = _旧知乎账号停止任务.get(旧模块)
+    if 任务 is None:
+        任务 = asyncio.create_task(停止(), name="停止旧知乎账号服务")
+        _旧知乎账号停止任务[旧模块] = 任务
+    try:
+        await asyncio.shield(任务)
+    except asyncio.CancelledError:
+        # 旧账号请求和写入真正收尾后再传播取消，不能与新版账号服务交叉。
+        while not 任务.done():
+            try:
+                await asyncio.shield(任务)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not 任务.cancelled():
+            任务.exception()
+        raise
 
 
 async def _停止旧聊天媒体归档() -> None:
@@ -187,8 +217,9 @@ async def 启动插件(上下文: Any, 配置: Any, 版本: str, 源码目录: A
     _当前句柄 = 句柄
     try:
         await _停止旧聊天媒体归档()
+        await _停止旧知乎账号服务()
         平台隔离执行.启动平台执行器()
-        知乎账号.启动知乎账号服务()
+        知乎小说.启动知乎账号服务()
         书耽小说.启动书耽资源()
         句柄["log_filter"] = 消息日志防护.安装消息日志过滤器()
         QQ官方交互桥.安装QQ官方帮助交互(上下文)
@@ -251,7 +282,8 @@ async def _完成停止插件(句柄: dict[str, Any]) -> None:
     await _停止("pan", 小说网盘.停止网盘后台任务)
     await _停止("accounts", _ZLibrary.停止ZLibrary账号任务)
     await _停止("stv", STV小说.停止STV后台任务)
-    await _停止("zhihu", 知乎账号.停止知乎账号服务)
+    await _停止("legacy_zhihu", _停止旧知乎账号服务)
+    await _停止("zhihu", 知乎小说.停止知乎账号服务)
     await _停止("legacy_chat_media", _停止旧聊天媒体归档)
     await _停止("imgbed_media", 图床媒体归档.停止媒体归档任务)
     await _停止("web", 帮助网页.停止帮助网页服务, 句柄["web"], 保留会话=True)

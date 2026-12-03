@@ -110,8 +110,8 @@ class 知乎账号后台:
     async def summary(self, request):
         try:
             state, valid = self._环境(request)
-            from 功能文件.管理功能.小说功能.小说 import 知乎账号
-            data = await 知乎账号.获取知乎账号摘要(state['config'])
+            from 功能文件.管理功能.小说功能.小说 import 知乎小说
+            data = await 知乎小说.获取知乎账号摘要(state['config'])
             if not valid():
                 raise PermissionError()
             return _JSON(_摘要(data, self.backend._数据库会话可用(state['config'])))
@@ -129,7 +129,7 @@ class 知乎账号后台:
             data = await _读取JSON(request)
             if 'appid' in data and data['appid'] != state['appid']:
                 raise ValueError()
-            from 功能文件.管理功能.小说功能.小说 import 知乎账号
+            from 功能文件.管理功能.小说功能.小说 import 知乎小说
             _清理操作()
             operation = data.get('operation_id', '')
             scope = (state['owner'], state['appid'])
@@ -145,7 +145,7 @@ class 知乎账号后台:
                     attempt = data.get('attempt_id', '')
                     if not isinstance(attempt, str) or len(attempt) > 128:
                         raise ValueError()
-                    await 知乎账号.取消知乎登录(state['config'], 所有者=state['owner'], 尝试ID=attempt, 授权校验=original_valid)
+                    await 知乎小说.取消知乎登录(state['config'], 所有者=state['owner'], 尝试ID=attempt, 授权校验=original_valid)
                     return _JSON({'ok': True})
                 if token_key in _取消墓碑:
                     raise PermissionError()
@@ -160,7 +160,7 @@ class 知乎账号后台:
                 phone = data.get('phone')
                 if not isinstance(phone, str) or not re.fullmatch(r'[0-9]{11}', phone):
                     raise ValueError()
-                result = await 知乎账号.发送知乎验证码(state['config'], phone, 所有者=state['owner'], 授权校验=valid)
+                result = await 知乎小说.发送知乎验证码(state['config'], phone, 所有者=state['owner'], 授权校验=valid)
                 if not valid():
                     raise PermissionError()
                 attempt = result.get('attempt_id') if isinstance(result, dict) else None
@@ -180,15 +180,15 @@ class 知乎账号后台:
                     raise ValueError()
                 if method == 'password' and not password:
                     raise ValueError()
-                result = await 知乎账号.登录知乎账号(state['config'], method, username, 密码=password, 验证码=code, 尝试ID=attempt, 所有者=state['owner'], 授权校验=valid)
+                result = await 知乎小说.登录知乎账号(state['config'], method, username, 密码=password, 验证码=code, 尝试ID=attempt, 所有者=state['owner'], 授权校验=valid)
             elif action == 'refresh':
                 if set(data) - {'appid'}:
                     raise ValueError()
-                result = await 知乎账号.刷新知乎账号(state['config'], 授权校验=valid)
+                result = await 知乎小说.刷新知乎账号(state['config'], 授权校验=valid)
             elif action == 'delete':
                 if set(data) - {'appid'}:
                     raise ValueError()
-                result = await 知乎账号.删除知乎账号(state['config'], 授权校验=valid)
+                result = await 知乎小说.删除知乎账号(state['config'], 授权校验=valid)
             else:
                 raise ValueError()
             if not valid():
