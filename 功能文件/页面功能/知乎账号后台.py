@@ -237,7 +237,7 @@ class 知乎账号后台:
             'captcha_response_invalid': '验证图返回格式异常，请手动刷新后重试',
             'captcha_not_verified': '请先完成本次登录的图形验证，再手动重试',
             'captcha_get_failed': '验证图片获取失败，请手动刷新图片后重试',
-            'captcha_not_required': '当前登录会话未提供文字验证图，请重新发起登录或按知乎官方要求完成验证',
+            'captcha_session_unavailable': '知乎拒绝了本次请求，且同一会话未提供文字验证图；请稍后重新发起操作',
             'invalid_response': '知乎返回格式异常，本次操作未完成',
             'login_required': '知乎登录已失效，请重新登录',
             'access_token_expired': '知乎登录已失效，请重新登录',
@@ -281,7 +281,7 @@ class 知乎账号后台:
         if initialization_failed:
             public_reason = 'session_initialization_failed'
         if (action in {'sms', 'login', 'captcha', 'captcha_verify'} and ticket_stage
-                and not initialization_failed):
+                and not initialization_failed and public_reason != 'captcha_session_unavailable'):
             public_reason = {
                 120001: "ticket_invalid", 120002: "ticket_lack", 120005: "verification_required",
             }.get(diagnostic['error_code'], public_reason)

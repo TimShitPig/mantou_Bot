@@ -6805,7 +6805,7 @@ class 知乎账号错误(ValueError):
             "save_conflict": "账号状态已更新，请刷新后重试", "attempt_expired": "本次登录验证已过期，请重新操作",
             "captcha_required": "请先完成图片验证，再重新提交", "captcha_invalid": "图片验证未通过，请核对图片后重试",
             "captcha_get_failed": "验证图片获取失败，请刷新图片", "captcha_verify_failed": "图片验证未完成，请重新操作",
-            "captcha_not_required": "当前登录会话未提供文字验证图，请重新发起登录或按知乎官方要求完成验证",
+            "captcha_session_unavailable": "知乎拒绝了本次请求，且同一会话未提供文字验证图；请稍后重新发起操作",
             "captcha_response_invalid": "验证图片返回格式异常，请手动刷新后重试",
         }.get(category, "知乎账号操作未完成，请稍后重试"))
 
@@ -7082,7 +7082,8 @@ def _取登录短会话(bound: dict, owner: str, attempt_id: str, raw: str | Non
 
 
 def _保存登录短会话(bound: dict, owner: str, raw: str | None, client, *, method: str,
-                 username: str, phase: str, attempt_id: str = "", item: dict | None = None) -> tuple[str, dict]:
+                 username: str, phase: str, attempt_id: str = "", item: dict | None = None,
+                 rejection: BaseException | None = None) -> tuple[str, dict]:
     if item is None:
         _清短会话(bound, owner)
         attempt_id = uuid.uuid4().hex
@@ -7092,6 +7093,12 @@ def _保存登录短会话(bound: dict, owner: str, raw: str | None, client, *, 
                 "expires": time.monotonic() + 300, "epoch": _服务代次}
         _短会话[attempt_id] = item
     item.update(method=method, username=username, phase=phase)
+    if _需要登录验证(rejection):
+        # 只保留固定诊断字段；异常及其 traceback 可能引用密码或短信码。
+        item["captcha_rejection"] = {name: getattr(rejection, name) for name in (
+            "stage", "cause_reason", "http_status", "error_code", "business_status")}
+    else:
+        item.pop("captcha_rejection", None)
     if method == "sms":
         item["phone"] = username
     return attempt_id, item
@@ -7140,9 +7147,11 @@ async def _返回登录验证图(配置, bound, owner, token, 授权校验, raw,
                 "invalid_response", stage="captcha_check", http_status=200))
         item["captcha_required"] = shown
         if not shown:
-            # GET false 只说明没有文字验证图，不能替代验证或重发短信。
-            raise 知乎账号错误("captcha_not_required", protocol_error=_知乎_app_login_LoginError(
-                "captcha_not_required", stage="captcha_check", http_status=200))
+            # 无图不改变先前的发码/登录拒绝，也不能替代验证或重发请求。
+            diagnostic = item.get("captcha_rejection") or {"stage": "captcha_check", "http_status": 200}
+            _丢弃登录短会话(attempt_id, item)
+            raise 知乎账号错误("captcha_session_unavailable", protocol_error=_知乎_app_login_LoginError(
+                "service_rejected", **diagnostic))
         item["captcha_checked"] = True
     image = ""; fetch_error = None
     def fetch():
@@ -7338,7 +7347,7 @@ async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = ""
                     raise
                 await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
                 attempt_id, item = _保存登录短会话(bound, owner, raw, client, method="sms", username=phone,
-                                               phase="auth_digits", attempt_id=attempt_id, item=item)
+                                               phase="auth_digits", attempt_id=attempt_id, item=item, rejection=error)
                 item["sms_sent"] = False
                 return await _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item, initial=True)
             await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
@@ -7406,7 +7415,7 @@ async def 登录知乎账号(配置: Any, 方法: str, 用户名: str, 密码: s
                     raise
                 await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
                 attempt_id, item = _保存登录短会话(bound, owner, raw, client, method=方法, username=username,
-                                               phase="sign_in", attempt_id=attempt_id, item=item)
+                                               phase="sign_in", attempt_id=attempt_id, item=item, rejection=error)
                 # 密码与答案不放入短会话；验证通过后仍须用户重新输入并显式提交。
                 item["sms_sent"] = 方法 == "sms"
                 return await _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item, initial=True)

@@ -180,7 +180,7 @@
           ticket_invalid:'本次登录的图形验证票据无效，请刷新验证图并手动验证',ticket_lack:'本次登录缺少图形验证票据，请获取验证图并手动验证',ticket_needed:'本次登录需要图形验证，请获取验证图并手动验证',
           captcha_invalid:'图形验证码错误或已过期，请刷新验证图后重试',captcha_unavailable:'验证图暂未取得，请手动刷新验证图后重试',
           captcha_response_invalid:'验证图返回格式异常，请手动刷新后重试',captcha_not_verified:'请先完成本次登录的图形验证，再手动重试',
-          captcha_get_failed:'验证图获取失败，请手动刷新后重试。',captcha_not_required:'当前会话未提供文字验证图，请重新发起登录或按知乎官方要求验证。',
+          captcha_get_failed:'验证图获取失败，请手动刷新后重试。',captcha_session_unavailable:'知乎拒绝了本次请求，且同一会话未提供文字验证图；请稍后重新发起操作。',
           login_required:'知乎登录已失效，请重新登录。',access_token_expired:'知乎登录已失效，请重新登录。',credential_invalid:'知乎登录已失效，请重新登录。',
           sms_cooldown:'验证码发送间隔至少60秒，请稍后重试。',rate_limited:'知乎请求较多，请稍后重试。',
           session_initialization_failed:sms ? '登录初始化未完成，验证码尚未发送，请稍后重试。' : '登录初始化未完成，请稍后重试。',
@@ -192,7 +192,7 @@
         return typeof reason === 'string' && Object.prototype.hasOwnProperty.call(messages, reason) ? messages[reason] : sms ? '验证码发送未完成，请稍后重试。' : '登录未完成，请稍后重试。';
       };
       const resetExpiredZhihuAttempt = (error) => {
-        if (error?.data?.reason !== 'attempt_expired') return false;
+        if (!['attempt_expired','captcha_session_unavailable'].includes(error?.data?.reason)) return false;
         invalidateZhihuIdentity(); zhihuMessage(zhihuAuthErrorMessage(error));
         return true;
       };
