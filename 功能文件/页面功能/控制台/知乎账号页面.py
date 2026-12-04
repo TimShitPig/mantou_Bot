@@ -122,7 +122,7 @@
       };
       const zhihuVipLabel = (auth) => { const profile = zhihuProfileDisplay(auth); return profile.status + (profile.historical ? '（上次查询）' : ''); };
       const zhihuProfileHint = (profile) => !profile.available ? '尚未取得账号资料，请点击“刷新资料”补齐头像和会员信息。' : profile.historical ? '会员资料为上次查询结果，尚未重新核验；请点击“刷新资料”确认当前状态。' : '会员资料已查询，资料时间见上方。';
-      const zhihuChannelLabel = (auth) => zhihuEnabled(auth) && auth.is_vip === true && auth.auth_status === 'valid' ? '知乎 App（使用前复核）' : '原有盐言 / 知乎';
+      const zhihuChannelLabel = (auth) => zhihuEnabled(auth) && auth.is_vip === true && auth.auth_status === 'valid' ? '知乎 App（使用前复核）' : '知乎小说';
       const zhihuAvatarUrl = (value) => {
         if (typeof value !== 'string' || !value || value.length > 1024 || !/^[\x21-\x7e]+$/.test(value)) return '';
         return /^https:\/\/pic(?:[1-5]|x)\.zhimg\.com(?::443)?\/(?:[0-9]{1,4}\/)?(?:da8e974dc|(?:v2-)?[0-9a-f]{16,64})(?:_[A-Za-z0-9]{1,24})?\.(?:jpe?g|png|webp|gif)(?:\?source=[0-9a-f]{8})?$/i.test(value) ? value : '';

@@ -221,7 +221,12 @@ async def _创建恢复回复流(记录: dict[str, Any]) -> Any:
     工厂 = 记录.get("factory")
     if not 工厂:
         raise RuntimeError("reply_factory_missing")
-    模块 = importlib.import_module(工厂["module"])
+    模块名 = 工厂["module"]
+    if (模块名 == "功能文件.管理功能.小说功能.小说.盐言小说"
+            and 工厂["name"] == "生成下载回复流"):
+        # 首次合并后接管旧生成器输入，不重新导入已移除模块或复活旧实现。
+        模块名 = "功能文件.管理功能.小说功能.小说.知乎小说"
+    模块 = importlib.import_module(模块名)
     return getattr(模块, 工厂["name"])(*工厂["args"], **工厂["kwargs"])
 
 

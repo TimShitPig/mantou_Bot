@@ -3184,13 +3184,85 @@ async def _补全本页平台状态(会话: dict[str, Any]) -> None:
         logger.debug("找书平台状态补查提前结束：错误类型=%s", type(exc).__name__)
 
 
+async def _补全本页知乎章节资料(会话: dict[str, Any]) -> None:
+    """仅补本页同章缺失的作者和状态，不读取父合集、目录或正文。"""
+    if 知乎小说 is None:
+        return
+    当前页, _, _ = _获取找书分页(会话)
+    待补项 = [
+        项 for 项 in 当前页
+        if 项 and _盐言单章去重身份(项) is not None
+        and not 项.get("_知乎章节资料已核验")
+        and (
+            规范标题(项.get("author")) in 无效作者名称
+            or 规范化找书状态(项, platform="盐言") == "未知"
+        )
+    ]
+    if not 待补项:
+        return
+    信号量 = asyncio.Semaphore(4)
+    任务: list[asyncio.Task[None]] = []
+
+    async def 补查(客户端: Any, 项: dict[str, Any]) -> None:
+        身份 = _盐言单章去重身份(项)
+        if 身份 is None:
+            return
+        书号, 章号 = 身份
+        try:
+            async with 信号量:
+                详情 = await 知乎小说.获取知乎章节公开资料(客户端, 书号, 章号)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("找书知乎章节资料补查失败：错误类型=%s", type(exc).__name__)
+            return
+        if (
+            not isinstance(详情, dict)
+            or 详情.get("book_id") != 书号 or 详情.get("section_id") != 章号
+            or _盐言单章去重身份(项) != 身份
+            or type(详情.get("title")) is not str
+            or not 规范标题(项.get("title"))
+            or 规范标题(详情["title"]) != 规范标题(项.get("title"))
+        ):
+            return
+        if 规范标题(项.get("author")) in 无效作者名称:
+            作者 = 清理文本(详情.get("author")) if type(详情.get("author")) is str else ""
+            if 规范标题(作者) not in 无效作者名称:
+                项["author"] = 作者
+        if 规范化找书状态(项, platform="盐言") == "未知":
+            状态 = 规范化找书状态(详情, platform="盐言")
+            if 状态 != "未知":
+                项["status"] = 状态
+        项["_知乎章节资料已核验"] = True
+
+    try:
+        async with asyncio.timeout(2.5):
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=2.5),
+                connector=aiohttp.TCPConnector(limit=4, limit_per_host=4),
+                cookie_jar=aiohttp.DummyCookieJar(), trust_env=False,
+            ) as 客户端:
+                任务 = [asyncio.create_task(补查(客户端, 项)) for 项 in 待补项]
+                await asyncio.gather(*任务)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.debug("找书知乎章节资料补查提前结束：错误类型=%s", type(exc).__name__)
+    finally:
+        for 子任务 in 任务:
+            if not 子任务.done():
+                子任务.cancel()
+        if 任务:
+            await asyncio.gather(*任务, return_exceptions=True)
+
+
 def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str, str]:
     书名 = 清理文本(项.get("title") or "未知") or "未知"
     作者 = 清理文本(项.get("author") or "未知") or "未知"
     平台 = 清理文本(项.get("platform") or "未知") or "未知"
     状态 = 规范化找书状态(项, platform=平台)
     if 平台 == "盐言":
-        平台 = "知乎"
+        平台 = "知乎小说"
     if 平台 == "STV":
         平台 = STV小说.获取STV书源名称(项.get("book_id")) if STV小说 is not None else "未知书源"
     return 书名, 作者, 平台, 状态
@@ -3202,6 +3274,8 @@ def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str, str]:
 def 格式化找书结果(会话: dict[str, Any]) -> str:
     当前页, 页码, 总页 = _获取找书分页(会话)
     平台 = 清理文本(会话.get("requested_platform") or "")
+    if 平台 == "盐言":
+        平台 = "知乎小说"
     关键词 = 清理搜索关键词(会话.get("keyword"))
     行: list[str] = [f"{平台}找书结果 · {页码}/{总页}"]
     if 关键词:
@@ -3248,6 +3322,8 @@ def 格式化找书结果MD(会话: dict[str, Any]) -> str:
     """每本两行，书名、作者、平台和状态均可点选同一本书。"""
     当前页, 页码, 总页 = _获取找书分页(会话)
     平台 = 清理文本(会话.get("requested_platform") or "")
+    if 平台 == "盐言":
+        平台 = "知乎小说"
     关键词 = 清理搜索关键词(会话.get("keyword"))
     行: list[str] = [f"**{平台}找书结果 · {页码}/{总页}**"]
     if 关键词:
@@ -3375,8 +3451,8 @@ async def 获取找书下载回复流(
     if 平台 == "追书" and 追书小说 is not None:
         return 追书小说.生成下载回复流(event, 链接, 配置)
     if 平台 == "盐言":
-        from 功能文件.管理功能.小说功能.小说 import 盐言小说
-        return 盐言小说.生成下载回复流(event, 链接, 配置)
+        from 功能文件.管理功能.小说功能.小说 import 知乎小说
+        return 知乎小说.生成下载回复流(event, 链接, 配置)
     if 平台 == "QQ阅读" and QQ阅读小说 is not None:
         return QQ阅读小说.生成下载回复流(event, 链接, 配置)
     if 平台 == "QQ浏览器" and QQ浏览器小说 is not None:
@@ -3556,7 +3632,10 @@ async def 处理找书指令(
     if 当前会话 is None:
         return None
     页码 = 会话["page"]
-    await asyncio.gather(_补全本页番茄状态(会话), _补全本页米读状态(会话), _补全本页平台状态(会话))
+    await asyncio.gather(
+        _补全本页番茄状态(会话), _补全本页米读状态(会话),
+        _补全本页平台状态(会话), _补全本页知乎章节资料(会话),
+    )
     if 找书会话.get(会话键) is not 当前会话 or 当前会话["page"] != 页码:
         return None
     if 是QQ官方机器人(event):
