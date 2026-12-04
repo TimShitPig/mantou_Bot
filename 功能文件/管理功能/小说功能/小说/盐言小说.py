@@ -872,7 +872,8 @@ def 生成小说文件内容(书籍: dict[str, Any]) -> tuple[str, bytes]:
 
 
 def 生成小说文件名(书籍: dict[str, Any]) -> str:
-    状态 = "完结" if str(书籍.get("status") or "").find("完") >= 0 else "连载"
+    状态原值 = str(书籍.get("status") or "")
+    状态 = "完结" if "完" in 状态原值 else "连载" if "连载" in 状态原值 else "未知"
     return f"[{状态}]书名：{清理文件名(书籍.get('title') or '盐言文章')} 作者：{清理文件名(书籍.get('author') or '未知')}.txt"
 
 
@@ -892,7 +893,8 @@ def 格式化下载提示(书籍: dict[str, Any]) -> str:
 
 
 def 格式化字数(值: Any) -> str:
-    return 格式化小说字数(解析字数(值))
+    显示值 = 格式化小说字数(值)
+    return 显示值 if 显示值 != "未知" else 格式化小说字数(解析字数(值))
 
 
 async def 准备发送文本文件(

@@ -4592,6 +4592,8 @@ class StoryContent:
     is_preview: bool
     preview_evidence: tuple[str, ...] = ()
     content_completeness: str = 'unknown'
+    is_finished: bool | None = None
+    word_count_text: str = ''
 _知乎_content_StoryContent = StoryContent
 del StoryContent
 
@@ -4991,8 +4993,16 @@ def read_public_content(transport, bookid: str, section_id: str, timeout: float,
     returned_id = info.get('id')
     if type(returned_id) not in (str, int) or str(returned_id) != section_id or (not isinstance(title, str)) or (not title.strip()):
         raise _知乎_content_StoryContentError('invalid_response', '知乎返回的章节信息无效', 200)
+    parent = info.get('parent')
+    parent_id = parent.get('id') if isinstance(parent, dict) else None
+    if type(parent_id) not in (str, int) or str(parent_id) != bookid:
+        raise _知乎_content_StoryContentError('invalid_response', '知乎返回的章节所属书籍不匹配', 200)
     authors = info.get('authors')
     names = tuple((author['name'].strip() for author in authors if isinstance(author, dict) and isinstance(author.get('name'), str) and author['name'].strip())) if isinstance(authors, list) else ()
+    finished = info.get('is_finished')
+    finished = finished if type(finished) is bool else None
+    word_count_text = info.get('word_count_text')
+    word_count_text = word_count_text if isinstance(word_count_text, str) and len(word_count_text) <= 64 else ''
     manuscript_content = manuscript.get('manuscript_content')
     content_data = manuscript_content.get('data') if isinstance(manuscript_content, dict) else None
     if not isinstance(content_data, dict) or not isinstance(content_data.get('script'), str):
@@ -5031,7 +5041,10 @@ def read_public_content(transport, bookid: str, section_id: str, timeout: float,
     if bool(info.get('truncate_jump_url')):
         evidence.append('truncate_jump_url_present')
     is_preview = info.get('is_free') is not True or bool(info.get('truncate_jump_url'))
-    return _知乎_content_StoryContent(bookid, section_id, title.strip(), names, text, is_preview, tuple(evidence), 'unknown')
+    return _知乎_content_StoryContent(
+        bookid, section_id, title.strip(), names, text, is_preview, tuple(evidence), 'unknown',
+        is_finished=finished, word_count_text=word_count_text,
+    )
 _知乎_content_read_public_content = read_public_content
 del read_public_content
 
@@ -7743,7 +7756,17 @@ def _作者(value: Any) -> str:
         value = [value]
     if not isinstance(value, list):
         return "未知"
-    names = [_清理文本(item.get("name")) for item in value if isinstance(item, dict)]
+    names = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        # Reader 为 ManuscriptAuthorInfo.name；合集 KmAuthor 则包装为 user.name。
+        user = item.get("user")
+        name = _清理文本(item.get("name"))
+        if not name and isinstance(user, dict):
+            name = _清理文本(user.get("name"))
+        if name:
+            names.append(name)
     return "、".join(dict.fromkeys(name for name in names if name)) or "未知"
 
 
@@ -7753,6 +7776,19 @@ def _状态(value: Any) -> str:
 
 def _字数(value: Any) -> int | None:
     return value if type(value) is int and value > 0 else None
+
+
+def _章节字数(value: Any) -> str | None:
+    """保留官方章节显示字数，不用正文长度或合集字数补齐。"""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    text = re.sub(r"\s+", "", value)
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(万|亿)?字?", text)
+    if match is None or not any(char in "123456789" for char in match[1]):
+        return None
+    if match[2] is None and "." in match[1] and any(char != "0" for char in match[1].split(".", 1)[1]):
+        return None
+    return value.strip()
 
 
 def _付费链接(source: Any) -> list[Any]:
@@ -7860,7 +7896,7 @@ def _书目详情(payload: Any, book_id: str) -> dict[str, Any]:
     }
 
 
-def _正文(story: Any, book_id: str, chapter_id: str, expected_title: str = "") -> dict[str, str]:
+def _正文(story: Any, book_id: str, chapter_id: str, expected_title: str = "") -> dict[str, Any]:
     if str(getattr(story, "bookid", "")) != book_id or str(getattr(story, "section_id", "")) != chapter_id:
         raise 知乎小说错误("chapter", "chapter_mismatch")
     title = _清理文本(getattr(story, "title", None))
@@ -7875,7 +7911,13 @@ def _正文(story: Any, book_id: str, chapter_id: str, expected_title: str = "")
         raise 知乎小说错误("chapter", "preview_unavailable")
     if expected_title and title != expected_title:
         raise 知乎小说错误("chapter", "chapter_mismatch")
-    return {"id": chapter_id, "title": title, "content": content}
+    authors = getattr(story, "authors", ())
+    author = _作者([{"name": name} for name in authors]) if isinstance(authors, (list, tuple)) else "未知"
+    return {
+        "id": chapter_id, "title": title, "content": content,
+        "author": author, "status": _状态(getattr(story, "is_finished", None)),
+        "word_count": _章节字数(getattr(story, "word_count_text", None)),
+    }
 
 
 async def 获取知乎VIP书籍(来源: str, 配置: Any = None) -> dict[str, Any] | None:
@@ -7917,7 +7959,7 @@ async def 获取知乎VIP书籍(来源: str, 配置: Any = None) -> dict[str, An
                 raise 知乎小说错误("catalog", "invalid_response")
             seen.add(cid)
             catalog_rows.append((cid, title))
-    chapters: list[dict[str, str]] = []
+    chapters: list[dict[str, Any]] = []
     total = 0
     for cid, expected_title in catalog_rows:
         url = f"https://story.zhihu.com/manuscript/paid_column/{book_id}/{cid}"
@@ -7931,7 +7973,10 @@ async def 获取知乎VIP书籍(来源: str, 配置: Any = None) -> dict[str, An
     if len(chapters) != len(catalog_rows):
         raise 知乎小说错误("chapter", "chapter_missing")
     if chapter_id:
-        book["title"] = chapters[0]["title"]
+        # 分享链接只交付此章节；标题、作者、状态和字数全部取同章资料。
+        # 合集可能包含不同作者，缺失章节字段时不能拿合集资料补成已知。
+        for key in ("title", "author", "status", "word_count"):
+            book[key] = chapters[0][key]
     book["chapters"] = chapters
     return book
 
