@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，提供独立网页控制台和 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.577-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.578-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.577 |
+| 版本 | v6.1.578 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -277,6 +277,8 @@ UC、夸克、百度以配置目录为总目录，小说上传进入 `总目录/
 ## 知乎账号与小说
 
 在“机器人与账号 → 知乎”中，选择手机验证码或账号密码登录。每个机器人独立保存一个账号，登录结果写入当前数据库的运行状态；密码、短信验证码和临时登录会话不落盘、不回显。HTTP 与 HTTPS 控制台均使用浏览器安全随机数生成登录操作编号；浏览器无法准备登录时显示固定提示。短信只在点击发送后提交一次，至少间隔 60 秒；官方要求额外安全验证时，先在官方知乎 App 完成再重试。未配置 MySQL 时不保存账号。
+
+知乎账号以与 QQ 阅读一致的头像卡片展示昵称、账号编号、登录及会员状态，点击卡片打开资料详情，可刷新资料、更换或退出账号。头像来自已核对身份的官方资料；旧账号点击“刷新资料”后补齐，缺失或加载失败显示昵称首字。仍为每机器人单账号，不显示未返回的会员到期信息。
 
 知乎小说、账号和全部 App 协议统一维护在 `知乎小说.py`，STV 的协议、账号及小说功能统一维护在 `STV小说.py`；运行时不生成或读取拆分协议源码。
 

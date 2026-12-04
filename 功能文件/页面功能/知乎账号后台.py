@@ -22,12 +22,23 @@ def _JSON(data: dict, status: int = 200) -> web.Response:
     })
 
 
+def _头像地址(value: Any) -> str:
+    # 后台响应边界再次限定头像来源，不将持久化展示字段当成任意媒体地址。
+    if not isinstance(value, str) or len(value) > 1024 or not value.isascii():
+        return ""
+    pattern = (r"https://pic(?:[1-5]|x)\.zhimg\.com(?::443)?/"
+               r"(?:[0-9]{1,4}/)?(?:v2-)?[0-9a-f]{16,64}(?:_[A-Za-z0-9]{1,24})?"
+               r"\.(?:jpe?g|png|webp|gif)(?:\?source=[0-9a-f]{8})?")
+    return value if re.fullmatch(pattern, value, flags=re.I) else ""
+
+
 def _摘要(data: Any, editable: bool) -> dict:
     data = data if isinstance(data, dict) else {}
     result = {'ok': True, 'editable': editable, 'logged_in': data.get('logged_in') is True}
     for key in ('uid', 'user_id', 'username'):
         value = data.get(key)
         result[key] = str(value)[:256] if type(value) in (str, int) else ''
+    result['avatar_url'] = _头像地址(data.get('avatar_url')) if result['logged_in'] else ''
     status = data.get('auth_status')
     result['auth_status'] = 'invalid' if status == 'expired' else status if status in {'valid', 'invalid', 'unknown'} else 'unknown'
     result['is_vip'] = data.get('is_vip') if type(data.get('is_vip')) is bool else None
