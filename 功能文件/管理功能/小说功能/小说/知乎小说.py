@@ -6528,39 +6528,68 @@ class ZhihuClient:
         """同一账号签名 GET 读取个人资料；单次请求、完整且至多 1 MiB JSON。"""
         LoginError = _知乎_app_login_LoginError
         limit = 1024 * 1024
+        request_started = False
         try:
             with self._account_operation_lock:
                 with self._account_lock:
                     if self._account_session is None:
                         raise LoginError('account_session_required')
                 transport = self._signed_reader_transport()
-                response = transport('https://api.zhihu.com/people/self', None, {'Accept': 'application/json'}, self.timeout)
+                request_started = True
+                try:
+                    response = transport('https://api.zhihu.com/people/self', None, {'Accept': 'application/json'}, self.timeout)
+                except (TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+                        _知乎_client_http.client.RemoteDisconnected) as error:
+                    reason = 'self_profile_timeout' if isinstance(error, TimeoutError) else 'self_profile_disconnected'
+                    raise LoginError(reason, stage='self_get') from None
+                except _知乎_client_urllib.error.URLError as error:
+                    cause = error.reason
+                    if isinstance(cause, TimeoutError):
+                        raise LoginError('self_profile_timeout', stage='self_get') from None
+                    if isinstance(cause, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+                                          _知乎_client_http.client.RemoteDisconnected)):
+                        raise LoginError('self_profile_disconnected', stage='self_get') from None
+                    raise LoginError('self_profile_network_error', stage='self_get') from None
             if not isinstance(response, tuple) or len(response) != 2:
-                raise LoginError('invalid_self_profile_response')
+                raise LoginError('invalid_self_profile_response', stage='self_get')
             status, raw = response
             if type(status) is not int or status != 200:
-                raise LoginError('self_profile_http_error', http_status=status if type(status) is int and 100 <= status <= 599 else None)
+                code = None
+                if isinstance(raw, (str, bytes)):
+                    encoded = raw.encode('utf-8') if isinstance(raw, str) else raw
+                    if len(encoded) <= limit:
+                        try:
+                            rejected = _知乎_client_json.loads(encoded.decode('utf-8', 'strict'),
+                                parse_constant=_知乎_client__reject_nonfinite_json)
+                            error = rejected.get('error') if isinstance(rejected, dict) else None
+                            value = error.get('code') if isinstance(error, dict) else None
+                            if type(value) is int and abs(value) < 10 ** 12:
+                                code = value
+                        except (ValueError, UnicodeError, TypeError, RecursionError):
+                            pass
+                raise LoginError('self_profile_http_error', stage='self_get',
+                    http_status=status if type(status) is int and 100 <= status <= 599 else None, error_code=code)
             if not isinstance(raw, (str, bytes)):
-                raise LoginError('invalid_self_profile_response', http_status=200)
+                raise LoginError('invalid_self_profile_response', stage='self_get', http_status=200)
             encoded = raw.encode('utf-8') if isinstance(raw, str) else raw
             if len(encoded) > limit:
-                raise LoginError('self_profile_response_too_large', http_status=200)
+                raise LoginError('self_profile_response_too_large', stage='self_get', http_status=200)
             payload = _知乎_client_json.loads(encoded.decode('utf-8'), parse_constant=_知乎_client__reject_nonfinite_json)
             if not isinstance(payload, dict):
-                raise LoginError('invalid_self_profile_response', http_status=200)
+                raise LoginError('invalid_self_profile_response', stage='self_get', http_status=200)
             if payload.get('error'):
                 error = payload['error']
                 code = error.get('code') if isinstance(error, dict) else None
-                raise LoginError('self_profile_api_error', http_status=200, error_code=code if type(code) is int else None)
+                raise LoginError('self_profile_api_error', stage='self_get', http_status=200, error_code=code if type(code) is int else None)
             return payload
         except LoginError:
             raise
         except _知乎_client__ResponseTooLarge:
-            raise LoginError('self_profile_response_too_large') from None
+            raise LoginError('self_profile_response_too_large', stage='self_get') from None
         except (ValueError, UnicodeError, TypeError, RecursionError):
-            raise LoginError('invalid_self_profile_response') from None
+            raise LoginError('invalid_self_profile_response', stage='self_get') from None
         except Exception:
-            raise LoginError('self_profile_network_error') from None
+            raise LoginError('self_profile_network_error', stage='self_get' if request_started else 'self_prepare') from None
 
     def _perform_account_login(self, request):
         AccountSession = _知乎_app_login_AccountSession
@@ -7124,6 +7153,8 @@ _已知原值 = globals().get("_已知原值", {})
 _发码冷却 = globals().get("_发码冷却", {})
 _发码锁 = globals().get("_发码锁") or threading.Lock()
 _会员缓存 = globals().get("_会员缓存", {})
+_会员核验中 = globals().get("_会员核验中", {})
+_会员失败缓存 = globals().get("_会员失败缓存", {})
 _使用代次 = globals().get("_使用代次", {})
 _在途操作 = globals().get("_在途操作", set())
 _服务运行 = globals().get("_服务运行", False)
@@ -7425,6 +7456,7 @@ async def _读状态(绑定: dict) -> tuple[str | None, dict]:
     if not _服务运行:
         return raw, state
     if _已知原值.get(绑定["key"], _不存在) != raw:
+        _失效会员核验(绑定)
         _会员缓存.pop(绑定["key"], None)
         _客户端表.pop(绑定["key"], None)
     _已知原值[绑定["key"]] = raw
@@ -7539,6 +7571,7 @@ async def _提交(配置, 绑定, token, 授权校验, old: str | None, state: d
         raise 知乎账号错误("save_conflict")
     _要求有效(配置, 绑定, token, 授权校验)
     _已知原值[绑定["key"]] = new
+    _失效会员核验(绑定)
     _客户端表.pop(绑定["key"], None)
     _会员缓存.pop(绑定["key"], None)
     return new
@@ -7830,12 +7863,13 @@ async def 校验知乎登录验证图(配置: Any, 尝试ID: str, 输入文字: 
             raise 知乎账号错误("captcha_verify_failed", protocol_error=error) from None
 
 
-def _缓存会员(绑定: dict, raw: str, state: dict, client, info: dict) -> dict:
+def _缓存会员(绑定: dict, raw: str, state: dict, client, info: dict, *, checked_at: float | None = None) -> dict:
     fingerprint = hashlib.sha256(json.dumps(_账号字段(client.account_session), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     lease = {**info, "raw": raw, "client": client, "generation": state["generation"], "account_fingerprint": fingerprint,
              "usage_epoch": _使用代次.setdefault(绑定["key"], object()),
-             "checked_at": time.monotonic(), "updated_at": int(time.time())}
+             "checked_at": time.monotonic() if checked_at is None else checked_at, "updated_at": int(time.time())}
     _会员缓存[绑定["key"]] = lease
+    _会员失败缓存.pop(绑定["key"], None)
     _客户端表[绑定["key"]] = {"raw": raw, "client": client}
     return lease
 
@@ -8132,6 +8166,7 @@ async def 设置知乎账号启用(配置: Any, 启用: bool, 授权校验=None)
     # 切换先让当前阅读快照失效；不删除账号，也不提交任何远端请求。
     # 此代次不随取消删除，防止排队前的资料请求在取消后回填旧授权。
     _使用代次[bound["key"]] = object()
+    _失效会员核验(bound)
     _清短会话(bound); _会员缓存.pop(bound["key"], None)
     async with _锁(bound):
         _要求有效(配置, bound, token, 授权校验)
@@ -8158,64 +8193,274 @@ async def 取消知乎登录(配置: Any, 所有者: str = "", 尝试ID: str = "
             raise 知乎账号错误("stale_operation")
 
 
-@_账号读取
-async def 获取知乎VIP登录态(配置: Any) -> dict | None:
+def _失效会员核验(bound: dict) -> None:
+    _会员缓存.pop(bound["key"], None)
+    _会员失败缓存.pop(bound["key"], None)
+    item = _会员核验中.get(bound["key"])
+    if item is not None:
+        item["invalidated"] = True
+        task = item.get("task")
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+
+def _会员身份仍有效(config, bound: dict, item: dict) -> bool:
+    """身份检查不读取会员TTL，不据过期授权发出正文。"""
     try:
-        if not _服务运行:
-            return None
-        epoch = _服务代次
-        bound = _作用域(配置)
-        usage_epoch = _使用代次.setdefault(bound["key"], object())
+        if (not _服务运行 or _服务代次 is not item["epoch"] or item.get("invalidated")
+                or not _同作用域(config, bound)
+                or _使用代次.get(bound["key"]) is not item["usage_epoch"]
+                or _已知原值.get(bound["key"], _不存在) != item.get("raw", item["known"])):
+            return False
+        client = item.get("client")
+        if client is None:
+            return True
+        current = _客户端表.get(bound["key"])
+        return bool(current and current["raw"] == item["raw"] and current["client"] is client
+                    and _账号字段指纹(_账号字段(client.account_session)) == item["fingerprint"])
+    except Exception:
+        return False
+
+
+def _会员失败诊断(error: Exception) -> dict:
+    fixed = _固定错误("vip_check", error)
+    diagnostic = {name: getattr(fixed, name) for name in (
+        "stage", "category", "http_status", "code", "request_stage",
+        "source_error_type", "business_status")}
+    identity_reason = getattr(error, "protocol_reason", "")
+    if (getattr(error, "category", None) == "identity_mismatch" and identity_reason in {
+            "account_session_missing", "account_expired", "profile_invalid",
+            "token_identity_invalid", "profile_identity_invalid", "string_identity_conflict",
+            "numeric_identity_invalid", "numeric_identity_conflict"}):
+        diagnostic.update(request_stage="identity_check", identity_reason=identity_reason)
+    return diagnostic
+
+
+def _会员失败结果(category: str, *, stage: str = "vip_check") -> dict:
+    return {"snapshot": None, "diagnostic": _会员失败诊断(知乎小说错误(stage, category))}
+
+
+def _会员绑定标识(item: dict) -> tuple:
+    raw = item.get("raw", item["known"])
+    raw_digest = hashlib.sha256(raw.encode("utf-8")).hexdigest() if isinstance(raw, str) else None
+    return (item["epoch"], item["usage_epoch"], raw_digest,
+            item.get("generation"), id(item.get("client")), item.get("fingerprint"))
+
+
+def _会员核验完成(task, bound: dict, item: dict) -> None:
+    _在途操作.discard(task)
+    # Task在第一次调度前被取消时不会进入协程finally，也必须释放自己的槽。
+    if _会员核验中.get(bound["key"]) is item and item.get("task") is task:
+        _会员核验中.pop(bound["key"], None)
+
+
+def _保存会员失败(bound: dict, item: dict, diagnostic: dict) -> None:
+    now = time.monotonic()
+    for key, previous in list(_会员失败缓存.items()):
+        if previous["until"] <= now:
+            _会员失败缓存.pop(key, None)
+    if bound["key"] not in _会员失败缓存 and len(_会员失败缓存) >= 128:
+        _会员失败缓存.pop(next(iter(_会员失败缓存)))
+    # 只保存简单诊断，不保存异常、堆栈、响应或登录票据。
+    _会员失败缓存[bound["key"]] = {
+        "binding": _会员绑定标识(item), "diagnostic": dict(diagnostic), "until": now + 5,
+    }
+
+
+def _生成会员快照(config, bound: dict, item: dict, state: dict, lease: dict) -> dict:
+    client, raw = item["client"], item["raw"]
+    identity = (bound["database_key"], bound["appid"], lease["uid"], lease["user_id"], state["generation"])
+
+    def is_identity_current():
+        return _会员身份仍有效(config, bound, item)
+
+    def is_current():
+        current = _会员缓存.get(bound["key"])
+        return bool(is_identity_current() and current and current["is_vip"] is True
+                    and current["generation"] == state["generation"]
+                    and current["account_fingerprint"] == item["fingerprint"]
+                    and _会员仍有效(bound, raw, client))
+
+    return {"client": client, "identity": identity, "is_vip": True,
+            "is_identity_current": is_identity_current, "is_current": is_current,
+            "appid": bound["appid"], "database_key": bound["database_key"], "uid": lease["uid"],
+            "user_id": lease["user_id"], "account_generation": state["generation"],
+            "account_fingerprint": item["fingerprint"]}
+
+
+async def _读取会员核验原值(config, bound: dict, item: dict) -> str | None:
+    # 读库也不持账号锁；迟到的读不能覆盖本进程已确认的新状态。
+    raw = await _调用(_读原值, bound)
+    async with _锁(bound):
+        if not _会员身份仍有效(config, bound, item):
+            raise 知乎小说错误("scope", "account_changed")
+        if "raw" in item and raw != item["raw"]:
+            _已知原值[bound["key"]] = raw
+            _会员缓存.pop(bound["key"], None)
+            _客户端表.pop(bound["key"], None)
+            _会员失败缓存.pop(bound["key"], None)
+            raise 知乎小说错误("scope", "account_changed")
+    return raw
+
+
+async def _执行会员核验(config, bound: dict, item: dict) -> dict:
+    try:
+        raw = await _读取会员核验原值(config, bound, item)
+        state = _解析状态(raw)
         async with _锁(bound):
-            raw, state = await _读状态(bound)
-            if not _同作用域(配置, bound) or _使用代次.get(bound["key"]) is not usage_epoch:
-                return None
-            if state.get("enabled", True) is not True:
+            if not _会员身份仍有效(config, bound, item):
+                return _会员失败结果("account_changed", stage="scope")
+            if _已知原值.get(bound["key"], _不存在) != raw:
                 _会员缓存.pop(bound["key"], None)
-                return None
+                _客户端表.pop(bound["key"], None)
+                _会员失败缓存.pop(bound["key"], None)
+            _已知原值[bound["key"]] = raw
+            item["raw"] = raw
+            if state.get("enabled", True) is not True or not state.get("account"):
+                _会员缓存.pop(bound["key"], None)
+                return {"snapshot": None, "unavailable": True}
             client = _取得客户端(bound, raw, state)
-            if client is None or client.account_session.is_expired() is True:
+            item.update(client=client, generation=state["generation"],
+                        fingerprint=_账号字段指纹(_账号字段(client.account_session)))
+            if client.account_session.is_expired() is True:
+                return _会员失败结果("access_token_expired")
+            failure = _会员失败缓存.get(bound["key"])
+            if failure and failure["binding"] == _会员绑定标识(item) and time.monotonic() < failure["until"]:
+                return {"snapshot": None, "diagnostic": dict(failure["diagnostic"])}
+            if _会员仍有效(bound, raw, client):
+                lease = _会员缓存[bound["key"]]
+                if lease["is_vip"] is False:
+                    return {"snapshot": None, "unavailable": True}
+                if lease["is_vip"] is True:
+                    return {"snapshot": _生成会员快照(config, bound, item, state, lease)}
+
+        info = None
+        diagnostic = None
+        checked_at = 0.0
+        for attempt in range(2):
+            def fetch():
+                if not _会员身份仍有效(config, bound, item):
+                    raise 知乎小说错误("scope", "account_changed")
+                profile = client.get_self_profile()
+                verified = _核验资料(client, profile)
+                return verified, time.monotonic()
+            try:
+                info, checked_at = await _调用(fetch)
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                diagnostic = _会员失败诊断(error)
+                retry = (attempt == 0 and isinstance(error, LoginError)
+                         and error.stage == "self_get"
+                         and error.reason in {"self_profile_timeout", "self_profile_disconnected"})
+            if not retry:
+                break
+            # 仅同账号明确瞬时self GET补试一次，不刷新票据、不重放正文。
+            await _读取会员核验原值(config, bound, item)
+
+        await _读取会员核验原值(config, bound, item)
+        async with _锁(bound):
+            if not _会员身份仍有效(config, bound, item):
+                return _会员失败结果("account_changed", stage="scope")
+            if info is None:
                 _会员缓存.pop(bound["key"], None)
-                return None
-            if not _会员仍有效(bound, raw, client):
-                try:
-                    profile = await _调用(client.get_self_profile)
-                    info = _核验资料(client, profile)
-                except Exception:
-                    _会员缓存.pop(bound["key"], None)
-                    return None
-                if not _同作用域(配置, bound) or await _调用(_读原值, bound) != raw:
-                    _会员缓存.pop(bound["key"], None)
-                    return None
-                if (not _服务运行 or _服务代次 is not epoch or not _同作用域(配置, bound)
-                        or _使用代次.get(bound["key"]) is not usage_epoch):
-                    return None
-                _缓存会员(bound, raw, state, client, info)
-            lease = _会员缓存[bound["key"]]
-            if lease["is_vip"] is not True:
-                return None
-            identity = (bound["database_key"], bound["appid"], lease["uid"], lease["user_id"], state["generation"])
-            fingerprint = lease["account_fingerprint"]
-            def is_current():
-                current = _会员缓存.get(bound["key"])
-                return bool(_服务运行 and _服务代次 is epoch and _同作用域(配置, bound) and _已知原值.get(bound["key"]) == raw
-                            and _使用代次.get(bound["key"]) is usage_epoch
-                            and current and current["is_vip"] is True and current["generation"] == state["generation"]
-                            and current["account_fingerprint"] == fingerprint
-                            and _会员仍有效(bound, raw, client))
-            return {"client": client, "identity": identity, "is_vip": True, "is_current": is_current,
-                    "appid": bound["appid"], "database_key": bound["database_key"], "uid": lease["uid"],
-                    "user_id": lease["user_id"], "account_generation": state["generation"], "account_fingerprint": lease["account_fingerprint"]}
+                _保存会员失败(bound, item, diagnostic)
+                return {"snapshot": None, "diagnostic": diagnostic}
+            if info.get("is_vip") is None:
+                diagnostic = _会员失败结果("vip_status_unknown")["diagnostic"]
+                _会员缓存.pop(bound["key"], None)
+                _保存会员失败(bound, item, diagnostic)
+                return {"snapshot": None, "diagnostic": diagnostic}
+            if not 0 <= time.monotonic() - checked_at < 60:
+                return _会员失败结果("authorization_expired")
+            lease = _缓存会员(bound, raw, state, client, info, checked_at=checked_at)
+            if lease["is_vip"] is False:
+                return {"snapshot": None, "unavailable": True}
+            return {"snapshot": _生成会员快照(config, bound, item, state, lease)}
     except asyncio.CancelledError:
         raise
-    except Exception:
+    except Exception as error:
+        diagnostic = _会员失败诊断(error)
+        async with _锁(bound):
+            if _会员身份仍有效(config, bound, item) and diagnostic["stage"] != "scope":
+                _会员缓存.pop(bound["key"], None)
+                _保存会员失败(bound, item, diagnostic)
+        return {"snapshot": None, "diagnostic": diagnostic}
+    finally:
+        # 同事件循环内无await地清除本条；失效Task须完成在途收尾才释放槽。
+        if _会员核验中.get(bound["key"]) is item:
+            _会员核验中.pop(bound["key"], None)
+
+
+@_账号读取
+async def 获取知乎VIP登录态(配置: Any, *, _严格: bool = False, _预期快照: dict | None = None) -> dict | None:
+    try:
+        bound = _作用域(配置)
+        epoch = _服务代次
+        usage_epoch = _使用代次.setdefault(bound["key"], object())
+        expected_guard = _预期快照.get("is_identity_current") if isinstance(_预期快照, dict) else None
+        if callable(expected_guard) and expected_guard() is not True:
+            raise 知乎小说错误("scope", "account_changed")
+        while True:
+            async with _锁(bound):
+                if (not _服务运行 or _服务代次 is not epoch or not _同作用域(配置, bound)
+                        or _使用代次.get(bound["key"]) is not usage_epoch):
+                    raise 知乎小说错误("scope", "account_changed")
+                item = _会员核验中.get(bound["key"])
+                drain = bool(item and (item.get("invalidated") or item["epoch"] is not epoch
+                                      or item["usage_epoch"] is not usage_epoch))
+                if item is None:
+                    item = {"epoch": epoch, "usage_epoch": usage_epoch,
+                            "known": _已知原值.get(bound["key"], _不存在)}
+                    task = asyncio.create_task(_执行会员核验(配置, bound, item))
+                    item["task"] = task
+                    _会员核验中[bound["key"]] = item
+                    # 创建后立即注册，停止服务不能漏掉尚未首次调度的Task。
+                    _在途操作.add(task)
+                    task.add_done_callback(lambda finished, entry=item: _会员核验完成(finished, bound, entry))
+                task = item["task"]
+            try:
+                result = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                if not drain:
+                    raise 知乎小说错误("scope", "account_changed") from None
+                continue
+            if drain:
+                continue
+            break
+        if (not _服务运行 or _服务代次 is not epoch or not _同作用域(配置, bound)
+                or _使用代次.get(bound["key"]) is not usage_epoch
+                or (callable(expected_guard) and expected_guard() is not True)):
+            raise 知乎小说错误("scope", "account_changed")
+        diagnostic = result.get("diagnostic")
+        if diagnostic is not None:
+            if _严格:
+                raise 知乎小说错误(**diagnostic) from None
+            return None
+        snapshot = result.get("snapshot")
+        if isinstance(_预期快照, dict):
+            if snapshot is None:
+                raise 知乎小说错误("vip_check", "vip_required")
+            if (snapshot["identity"] != _预期快照.get("identity")
+                    or snapshot["client"] is not _预期快照.get("client")
+                    or snapshot["account_fingerprint"] != _预期快照.get("account_fingerprint")):
+                raise 知乎小说错误("scope", "account_changed")
+        return snapshot
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        if _严格:
+            raise _固定错误("vip_check", error) from None
         return None
 
 
 async def 校验知乎VIP登录态(snapshot: dict, 配置: Any) -> bool:
     if not isinstance(snapshot, dict) or snapshot.get("is_vip") is not True:
         return False
-    current = await 获取知乎VIP登录态(配置)
+    current = await 获取知乎VIP登录态(配置, _严格=True, _预期快照=snapshot)
     return bool(current and current["identity"] == snapshot.get("identity") and current["client"] is snapshot.get("client")
                 and current["account_fingerprint"] == snapshot.get("account_fingerprint")
                 and callable(snapshot.get("is_current")) and snapshot["is_current"]())
@@ -8240,6 +8485,7 @@ async def 停止知乎账号服务() -> None:
     _操作代次.clear()
     _短会话.clear()
     _会员缓存.clear()
+    _会员失败缓存.clear()
     tasks = [task for task in list(_在途操作) if task is not current and not task.done()]
     for task in tasks:
         task.cancel()
@@ -8251,6 +8497,7 @@ async def 停止知乎账号服务() -> None:
             except asyncio.CancelledError:
                 continue
     _客户端表.clear()
+    _会员核验中.clear()
     _已知原值.clear()
     _锁表.clear()
     _停止句柄 = None
@@ -8579,6 +8826,7 @@ class _知乎公开请求上下文:
         self._校验访客请求头(headers)
 
     def _传输(self, url: str, data: bytes | None, headers: Any, timeout: float):
+        _知乎公开取消检查()
         self._校验个人隔离()
         if url != "https://api.zhihu.com/kmap/share_restore":
             # 访客初始化、SDK和所有元数据始终用本客户端原始直连会话。
@@ -8821,7 +9069,19 @@ from ..功能.平台隔离执行 import 创建平台同步调用
 _书号规则 = re.compile(r"[0-9]{1,32}")
 _最大目录页数 = 1000
 _正文字符上限 = 32 * 1024 * 1024
-_知乎请求阶段 = frozenset({"scope", "link", "details", "catalog", "chapter", "search"})
+_知乎公开同步调用 = 创建平台同步调用("ZHIHU_PUBLIC", max_workers=1)
+_知乎正文同步调用 = 创建平台同步调用("ZHIHU_CONTENT", max_workers=1)
+_知乎公开线程上下文 = globals().get("_知乎公开线程上下文") or threading.local()
+_知乎未固定快照 = globals().get("_知乎未固定快照") or object()
+
+
+def _知乎公开取消检查() -> None:
+    event = getattr(_知乎公开线程上下文, "cancelled", None)
+    if event is not None and event.is_set():
+        raise asyncio.CancelledError()
+
+
+_知乎请求阶段 = frozenset({"scope", "vip_check", "link", "details", "catalog", "chapter", "search"})
 _知乎请求分类 = frozenset({
     "account_changed", "authorization_expired", "invalid_input", "invalid_response",
     "unsupported_resource", "link_failed", "request_failed", "catalog_incomplete",
@@ -8832,17 +9092,25 @@ _知乎请求分类 = frozenset({
     "content_session_failed", "catalog_session_failed", "access_token_expired",
     "account_session_required", "service_rejected", "self_profile_http_error",
     "self_profile_api_error", "self_profile_network_error", "invalid_self_profile_response",
+    "self_profile_timeout", "self_profile_disconnected", "self_profile_response_too_large",
+    "identity_mismatch", "vip_required", "vip_status_unknown",
+    "connect_timeout", "read_timeout", "total_timeout", "connection_error", "tls_error",
 })
 _知乎底层阶段 = frozenset({
     "new_flow_check", "udid", "udid_guest", "guest_token", "session_fields",
     "fingerprint_config", "fingerprint_register", "fingerprint_update",
-    "search_get", "unknown",
+    "search_get", "self_profile_get", "self_get", "self_prepare", "identity_check", "unknown",
 })
 _知乎错误类型 = frozenset({
     "知乎小说错误", "知乎账号错误", "LoginError", "StoryContentError", "StoryCatalogError",
     "BookIdResolutionError", "SessionBootstrapError", "FingerprintBootstrapError",
     "平台执行错误", "TimeoutError", "ConnectionError", "OSError",
     "ValueError", "TypeError", "RuntimeError", "Exception",
+})
+_知乎身份原因 = frozenset({
+    "account_session_missing", "account_expired", "profile_invalid", "token_identity_invalid",
+    "profile_identity_invalid", "string_identity_conflict", "numeric_identity_invalid",
+    "numeric_identity_conflict",
 })
 
 
@@ -8851,7 +9119,8 @@ class 知乎小说错误(RuntimeError):
 
     def __init__(self, stage: str, category: str, http_status: Any = None, code: Any = None,
                  *, request_stage: Any = None, source_error_type: Any = None,
-                 business_status: Any = None, retry_after: Any = None):
+                 business_status: Any = None, retry_after: Any = None,
+                 identity_reason: Any = None):
         self.stage = stage if stage in _知乎请求阶段 else "scope"
         self.category = category if category in _知乎请求分类 else "request_failed"
         self.http_status = http_status if type(http_status) is int and 100 <= http_status <= 599 else None
@@ -8860,6 +9129,7 @@ class 知乎小说错误(RuntimeError):
         self.source_error_type = source_error_type if type(source_error_type) is str and source_error_type in _知乎错误类型 else "Exception"
         self.business_status = business_status if type(business_status) is int and abs(business_status) < 10**12 else None
         self.retry_after = retry_after if type(retry_after) is int and 0 <= retry_after <= 60 else None
+        self.identity_reason = identity_reason if type(identity_reason) is str and identity_reason in _知乎身份原因 else ""
         super().__init__("知乎小说请求失败")
 
 
@@ -8879,7 +9149,8 @@ def _固定错误(stage: str, error: Exception) -> 知乎小说错误:
                          getattr(error, "http_status", None),
                          getattr(error, "error_code", None),
                          request_stage=request_stage, source_error_type=source_type,
-                         business_status=getattr(error, "business_status", None))
+                          business_status=getattr(error, "business_status", None),
+                          identity_reason=getattr(error, "identity_reason", None) or getattr(error, "protocol_reason", None))
 
 
 def 获取知乎请求错误诊断(error: BaseException, fallback_stage: str = "unknown") -> dict[str, Any]:
@@ -8900,6 +9171,7 @@ def 获取知乎请求错误诊断(error: BaseException, fallback_stage: str = "
     source_type = getattr(error, "source_error_type", None)
     business_status = getattr(error, "business_status", None)
     retry_after = getattr(error, "retry_after", None)
+    identity_reason = getattr(error, "identity_reason", None)
     return {
         "stage": stage if type(stage) is str and stage in stages else fallback_stage if type(fallback_stage) is str and fallback_stage in stages else "unknown",
         "category": category if type(category) is str and category in _知乎请求分类 else "unknown",
@@ -8910,6 +9182,7 @@ def 获取知乎请求错误诊断(error: BaseException, fallback_stage: str = "
         "source_error_type": source_type if type(source_type) is str and source_type in _知乎错误类型 else error_type if error_type in _知乎错误类型 else "Exception",
         "business_status": business_status if type(business_status) is int and abs(business_status) < 10**12 else None,
         "retry_after": retry_after if type(retry_after) is int and 0 <= retry_after <= 60 else None,
+        "identity_reason": identity_reason if type(identity_reason) is str and identity_reason in _知乎身份原因 else "",
     }
 
 
@@ -9085,74 +9358,33 @@ async def _校验快照(snapshot: dict[str, Any], config: Any) -> None:
                  and await 校验知乎VIP登录态(snapshot, config))
     except asyncio.CancelledError:
         raise
-    except Exception:
-        raise 知乎小说错误("scope", "account_changed") from None
+    except Exception as error:
+        raise _固定错误("vip_check", error) from None
     if valid is not True:
+        identity_guard = snapshot.get("is_identity_current") if isinstance(snapshot, dict) else None
+        if callable(identity_guard) and identity_guard() is True:
+            raise 知乎小说错误("vip_check", "authorization_expired", request_stage="identity_check")
+        raise 知乎小说错误("scope", "account_changed")
+
+
+def _校验知乎计算身份(snapshot: dict[str, Any]) -> None:
+    """本地计算只检查固定身份；会员新鲜度仍在真实正文请求边界核验。"""
+    guard = snapshot.get("is_identity_current") if isinstance(snapshot, dict) else None
+    client = snapshot.get("client") if isinstance(snapshot, dict) else None
+    account = getattr(client, "account_session", None)
+    if account is not None and account.is_expired() is True:
+        raise 知乎小说错误("vip_check", "access_token_expired", request_stage="identity_check")
+    if (not callable(guard) or guard() is not True
+            or getattr(client, "_anonymous", None) is not False
+            or account is None):
         raise 知乎小说错误("scope", "account_changed")
 
 
 async def _请求(snapshot: dict[str, Any], config: Any, stage: str,
-              action: Callable[[Any], Any]) -> Any:
-    await _校验快照(snapshot, config)
+              action: Callable[[Any], Any], *, _交付前校验: bool = False) -> Any:
+    """仅执行固定个人客户端的正文准备/解密，不在此线程发 HTTP 或读库。"""
+    _校验知乎计算身份(snapshot)
     client = snapshot.get("client")
-    guard = snapshot.get("is_current")
-    unstarted = object()
-    # 仅在业务请求尚未发送时，允许一次同账号重新核验，处理排队期间60秒缓存到期。
-    for admission in range(2):
-        if admission:
-            await _校验快照(snapshot, config)
-        gate = threading.Lock()
-        state = {"started": False, "cancelled": False}
-
-        def execute() -> Any:
-            with gate:
-                if state["cancelled"]:
-                    return unstarted
-                state["started"] = True
-            if not callable(guard) or guard() is not True:
-                return unstarted
-            return action(client)
-
-        async def collect() -> tuple[bool, Any]:
-            try:
-                return True, await _平台同步调用(execute)
-            except Exception as error:
-                return False, error
-
-        task = asyncio.create_task(collect())
-        try:
-            ok, result = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            with gate:
-                state["cancelled"] = True
-                started = state["started"]
-            if not started:
-                task.cancel()
-            # 已准入的同步HTTP必须收尾；未准入的排队工作取消，不再发请求。
-            while not task.done():
-                try:
-                    await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    continue
-                except Exception:
-                    break
-            if not task.cancelled():
-                task.result()
-            raise
-        if not ok:
-            raise _固定错误(stage, result) from None
-        if result is unstarted:
-            if admission == 0:
-                continue
-            await _校验快照(snapshot, config)
-            raise 知乎小说错误("scope", "authorization_expired")
-        await _校验快照(snapshot, config)
-        return result
-
-
-async def _公开调用(stage: str, action: Callable[[], Any], *,
-              _取消事件: Any = None) -> Any:
-    """独立公开只读操作；取消排队工作，已发送操作收尾且不重放。"""
     gate = threading.Lock()
     state = {"started": False, "cancelled": False}
 
@@ -9161,11 +9393,14 @@ async def _公开调用(stage: str, action: Callable[[], Any], *,
             if state["cancelled"]:
                 return None
             state["started"] = True
-        return action()
+        _校验知乎计算身份(snapshot)
+        value = action(client)
+        _校验知乎计算身份(snapshot)
+        return value
 
     async def collect() -> tuple[bool, Any]:
         try:
-            return True, await _平台同步调用(execute)
+            return True, await _知乎正文同步调用(execute)
         except Exception as error:
             return False, error
 
@@ -9173,8 +9408,63 @@ async def _公开调用(stage: str, action: Callable[[], Any], *,
     try:
         ok, result = await asyncio.shield(task)
     except asyncio.CancelledError:
-        if _取消事件 is not None:
-            _取消事件.set()
+        with gate:
+            state["cancelled"] = True
+            started = state["started"]
+        if not started:
+            task.cancel()
+        # 已开始的本地计算收尾后丢弃结果；排队项不得在取消后触碰旧客户端。
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled():
+            task.result()
+        raise
+    if not ok:
+        raise _固定错误(stage, result) from None
+    _校验知乎计算身份(snapshot)
+    if _交付前校验:
+        await _校验快照(snapshot, config)
+    return result
+
+
+async def _公开调用(stage: str, action: Callable[[], Any], *,
+              _取消事件: Any = None) -> Any:
+    """独立公开只读操作；取消排队工作，已发送操作收尾且不重放。"""
+    gate = threading.Lock()
+    state = {"started": False, "cancelled": False}
+    cancelled = _取消事件 if _取消事件 is not None else threading.Event()
+
+    def execute() -> Any:
+        with gate:
+            if state["cancelled"]:
+                return None
+            state["started"] = True
+        previous = getattr(_知乎公开线程上下文, "cancelled", None)
+        _知乎公开线程上下文.cancelled = cancelled
+        try:
+            _知乎公开取消检查()
+            value = action()
+            _知乎公开取消检查()
+            return value
+        finally:
+            _知乎公开线程上下文.cancelled = previous
+
+    async def collect() -> tuple[bool, Any]:
+        try:
+            return True, await _知乎公开同步调用(execute)
+        except Exception as error:
+            return False, error
+
+    task = asyncio.create_task(collect())
+    try:
+        ok, result = await asyncio.shield(task)
+    except asyncio.CancelledError:
+        cancelled.set()
         with gate:
             state["cancelled"] = True
             started = state["started"]
@@ -9329,7 +9619,13 @@ async def _读取知乎异步正文(snapshot, config, session, book_id, section_
             or prepared_book != book_id or prepared_section != section_id
             or parsed.path != f'/remix-pre-web/manuscript/{book_id}/{section_id}/content'):
         raise 知乎小说错误('chapter', 'invalid_response')
-    await _校验快照(snapshot, config)
+    try:
+        await _校验快照(snapshot, config)
+    except 知乎小说错误 as error:
+        if error.stage != "vip_check" or error.category != "authorization_expired":
+            raise
+        # 仅正文尚未发送时，处理续验完成到唤醒之间的会员时限边界。
+        await _校验快照(snapshot, config)
     guard = snapshot.get('is_current')
     if not callable(guard) or guard() is not True:
         await _校验快照(snapshot, config)
@@ -9356,28 +9652,46 @@ async def _读取知乎异步正文(snapshot, config, session, book_id, section_
                 response_fields = tuple((name.decode('latin-1'), value.decode('latin-1')) for name, value in response.raw_headers)
     except asyncio.CancelledError:
         raise
-    except (aiohttp.ClientError, TimeoutError, OSError):
-        raise 知乎小说错误('chapter', 'network_error') from None
+    except (aiohttp.ClientError, TimeoutError, OSError) as error:
+        category = "network_error"
+        if isinstance(error, (_知乎分享_ssl.SSLError, aiohttp.ClientSSLError)):
+            category = "tls_error"
+        elif type(error).__name__ in {"ConnectionTimeoutError", "ClientConnectorDNSError"}:
+            category = "connect_timeout" if isinstance(error, TimeoutError) else "connection_error"
+        elif type(error).__name__ in {"SocketTimeoutError", "ServerTimeoutError"}:
+            category = "read_timeout"
+        elif isinstance(error, TimeoutError):
+            category = "total_timeout"
+        elif isinstance(error, (ConnectionError, aiohttp.ClientConnectionError)):
+            category = "connection_error"
+        raise 知乎小说错误('chapter', category) from None
     except Exception as error:
         raise _固定错误('chapter', error) from None
     await _校验快照(snapshot, config)
-    client = snapshot['client']
-    http = getattr(client, '_http_session', None)
-    if http is not None:
-        http.accept_async_response(target, fields, status, response_fields)
     def decode(_client):
+        # CookieJar 使用客户端原锁；在计算线程等待它，不阻塞事件循环。
+        http = getattr(_client, '_http_session', None)
+        if http is not None:
+            http.accept_async_response(target, fields, status, response_fields)
         response = _知乎_content_parse_content_response(status, bytes(raw), _知乎_client_MAX_RESPONSE_BYTES)
         return _知乎_content_decode_content_response(response, book_id, section_id, trans_key)
-    return await _请求(snapshot, config, 'chapter', decode)
+    return await _请求(snapshot, config, 'chapter', decode, _交付前校验=True)
 
 
 async def 获取知乎VIP书籍(来源: str, 配置: Any = None, *,
-                     已解析结果: Any = None) -> dict[str, Any] | None:
+                     已解析结果: Any = None,
+                     _固定快照: Any = _知乎未固定快照) -> dict[str, Any] | None:
     matches = _付费链接(来源)
     if not matches:
         return None
     if len(matches) != 1:
         raise 知乎小说错误("link", "invalid_input")
+    # 在任何慢速公开换票之前固定原账号；后续只能核验它，不能换成当前新账号。
+    snapshot = (await 获取知乎VIP登录态(配置, _严格=True)
+                if _固定快照 is _知乎未固定快照 else _固定快照)
+    if snapshot is None:
+        return None
+    _校验知乎计算身份(snapshot)
     result = 已解析结果 if 已解析结果 is not None else await 转换知乎小说链接(来源)
     if getattr(result, "resource_type", None) == "answer":
         return None
@@ -9389,9 +9703,7 @@ async def 获取知乎VIP书籍(来源: str, 配置: Any = None, *,
     chapter_id = getattr(result, "section_id", None)
     if chapter_id is not None and (not isinstance(chapter_id, str) or not _书号规则.fullmatch(chapter_id)):
         raise 知乎小说错误("link", "invalid_response")
-    snapshot = await 获取知乎VIP登录态(配置)
-    if snapshot is None:
-        return None
+    _校验知乎计算身份(snapshot)
     context = _取知乎公开上下文(getattr(result, "_public_context", None))
     single_chapter = bool(chapter_id)
     if chapter_id:
@@ -10170,20 +10482,29 @@ async def _知乎下载__解析盐言下载来源(来源: str) -> tuple[str, _�
                 来源 = 实际来源
     return (来源, 已解析结果)
 
-async def _知乎下载__准备盐言下载来源(来源: str, 配置: _知乎下载_Any=None) -> tuple[str, _知乎下载_Any, bool]:
+async def _知乎下载__准备盐言下载来源(
+    来源: str, 配置: _知乎下载_Any=None, *, _账号绑定: dict | None = None,
+) -> tuple[str, _知乎下载_Any, bool]:
     """无可用VIP的原始分享直接进入旧流程，其他来源保留原校验。"""
     知乎小说 = __import__('sys').modules[__name__]
     原分享 = _知乎下载__知乎App链接来源(来源)
     原分享 = 知乎小说.解包知乎公开链接(原分享) or 原分享
-    if _知乎下载__是知乎原始分享链接(原分享) and await 知乎小说.获取知乎VIP登录态(配置) is None:
-        return (原分享, None, True)
+    if 知乎小说.提取知乎小说来源(原分享):
+        snapshot = await 知乎小说.获取知乎VIP登录态(配置, _严格=True)
+        if _账号绑定 is not None:
+            _账号绑定.update(snapshot=snapshot, checked=True)
+        if _知乎下载__是知乎原始分享链接(原分享) and snapshot is None:
+            return (原分享, None, True)
     实际来源, 已解析结果 = await _知乎下载__解析盐言下载来源(来源)
     return (实际来源, 已解析结果, False)
 
 async def 获取知乎正文(来源: str, 配置: _知乎下载_Any=None) -> dict[str, _知乎下载_Any]:
     知乎小说 = __import__('sys').modules[__name__]
-    来源, 已解析结果, 跳过App = await _知乎下载__准备盐言下载来源(来源, 配置)
-    App书籍 = None if 跳过App else await 知乎小说.获取知乎VIP书籍(来源, 配置, 已解析结果=已解析结果)
+    账号绑定 = {}
+    来源, 已解析结果, 跳过App = await _知乎下载__准备盐言下载来源(来源, 配置, _账号绑定=账号绑定)
+    App书籍 = None if 跳过App else await 知乎小说.获取知乎VIP书籍(
+        来源, 配置, 已解析结果=已解析结果,
+        _固定快照=账号绑定.get("snapshot", _知乎未固定快照))
     if App书籍 is not None:
         return App书籍
     async with _知乎下载__创建盐言会话() as session:
@@ -10224,15 +10545,19 @@ async def _知乎下载__交付盐言书籍(event: _知乎下载_Any, 书籍: di
     yield '文件发送失败，请稍后再试'
 
 async def 生成下载回复流(event: _知乎下载_Any, 来源: str, 配置: _知乎下载_Any=None) -> _知乎下载_AsyncIterator[str]:
+    开始 = _知乎下载_time.monotonic()
     专栏编号 = _知乎下载__解析知乎盐言专栏编号(来源)
     阶段 = 'app_request'
     try:
         知乎小说 = __import__('sys').modules[__name__]
         阶段 = 'link'
-        来源, 已解析结果, 跳过App = await _知乎下载__准备盐言下载来源(来源, 配置)
+        账号绑定 = {}
+        来源, 已解析结果, 跳过App = await _知乎下载__准备盐言下载来源(来源, 配置, _账号绑定=账号绑定)
         专栏编号 = _知乎下载__解析知乎盐言专栏编号(来源)
         阶段 = 'app_request'
-        App书籍 = None if 跳过App else await 知乎小说.获取知乎VIP书籍(来源, 配置, 已解析结果=已解析结果)
+        App书籍 = None if 跳过App else await 知乎小说.获取知乎VIP书籍(
+            来源, 配置, 已解析结果=已解析结果,
+            _固定快照=账号绑定.get("snapshot", _知乎未固定快照))
         if App书籍 is not None:
             阶段 = 'app_delivery'
             async for 回复 in _知乎下载__交付盐言书籍(event, App书籍, 配置):
@@ -10275,8 +10600,19 @@ async def 生成下载回复流(event: _知乎下载_Any, 来源: str, 配置: _
         诊断 = 获取诊断(exc, fallback_stage=阶段) if callable(获取诊断) else {}
         日志阶段 = 诊断.get('stage')
         日志分类 = 诊断.get('category')
-        _知乎下载_logger.warning('知乎小说下载失败：阶段=%s, 错误类型=%s, 错误分类=%s, HTTP状态=%s, 业务码=%s', 日志阶段 if 日志阶段 and 日志阶段 != 'unknown' else 阶段, 诊断.get('error_type', type(exc).__name__), 日志分类 if 日志分类 and 日志分类 != 'unknown' else _知乎下载__盐言错误分类(exc), 诊断.get('http_status') if 诊断.get('http_status') is not None else 'none', 诊断.get('code') if 诊断.get('code') is not None else 'none')
-        yield '下载失败 请重试'
+        _知乎下载_logger.warning(
+            '知乎小说下载失败：阶段=%s, 请求阶段=%s, 错误类型=%s, 底层错误类型=%s, 错误分类=%s, 身份原因=%s, HTTP状态=%s, 业务码=%s, 业务状态=%s, 耗时毫秒=%d',
+            日志阶段 if 日志阶段 and 日志阶段 != 'unknown' else 阶段,
+            诊断.get('request_stage', 'unknown'), 诊断.get('error_type', 'Exception'),
+            诊断.get('source_error_type', 'Exception'),
+            日志分类 if 日志分类 and 日志分类 != 'unknown' else _知乎下载__盐言错误分类(exc),
+            诊断.get('identity_reason') or 'none',
+            诊断.get('http_status') if 诊断.get('http_status') is not None else 'none',
+            诊断.get('code') if 诊断.get('code') is not None else 'none',
+            诊断.get('business_status') if 诊断.get('business_status') is not None else 'none',
+            max(0, int((_知乎下载_time.monotonic() - 开始) * 1000)))
+        yield ('知乎账号会员状态暂时无法核验，请稍后重试'
+               if 日志阶段 == 'vip_check' else '下载失败 请重试')
 
 def _知乎下载_生成小说文件内容(书籍: dict[str, _知乎下载_Any]) -> tuple[str, bytes]:
     书名 = str(书籍.get('title') or '知乎文章').strip()
