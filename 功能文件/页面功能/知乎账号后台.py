@@ -27,7 +27,7 @@ def _头像地址(value: Any) -> str:
     if not isinstance(value, str) or len(value) > 1024 or not value.isascii():
         return ""
     pattern = (r"https://pic(?:[1-5]|x)\.zhimg\.com(?::443)?/"
-               r"(?:[0-9]{1,4}/)?(?:v2-)?[0-9a-f]{16,64}(?:_[A-Za-z0-9]{1,24})?"
+               r"(?:[0-9]{1,4}/)?(?:da8e974dc|(?:v2-)?[0-9a-f]{16,64})(?:_[A-Za-z0-9]{1,24})?"
                r"\.(?:jpe?g|png|webp|gif)(?:\?source=[0-9a-f]{8})?")
     return value if re.fullmatch(pattern, value, flags=re.I) else ""
 

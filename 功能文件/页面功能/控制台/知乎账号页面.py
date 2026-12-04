@@ -125,7 +125,7 @@
       const zhihuChannelLabel = (auth) => zhihuEnabled(auth) && auth.is_vip === true && auth.auth_status === 'valid' ? '知乎 App（使用前复核）' : '原有盐言 / 知乎';
       const zhihuAvatarUrl = (value) => {
         if (typeof value !== 'string' || !value || value.length > 1024 || !/^[\x21-\x7e]+$/.test(value)) return '';
-        return /^https:\/\/pic(?:[1-5]|x)\.zhimg\.com(?::443)?\/(?:[0-9]{1,4}\/)?(?:v2-)?[0-9a-f]{16,64}(?:_[A-Za-z0-9]{1,24})?\.(?:jpe?g|png|webp|gif)(?:\?source=[0-9a-f]{8})?$/i.test(value) ? value : '';
+        return /^https:\/\/pic(?:[1-5]|x)\.zhimg\.com(?::443)?\/(?:[0-9]{1,4}\/)?(?:da8e974dc|(?:v2-)?[0-9a-f]{16,64})(?:_[A-Za-z0-9]{1,24})?\.(?:jpe?g|png|webp|gif)(?:\?source=[0-9a-f]{8})?$/i.test(value) ? value : '';
       };
       const zhihuAvatarHtml = (auth) => {
         const name = String(auth.username || '知乎账号').trim(), avatar = zhihuAvatarUrl(auth.avatar_url);
