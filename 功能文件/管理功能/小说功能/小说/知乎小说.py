@@ -7171,6 +7171,7 @@ def 启动知乎账号服务() -> None:
     if not _服务运行:
         _服务代次 = object()
     _服务运行 = True
+    _启动知乎分享预取()
 
 
 def _账号操作(function):
@@ -8482,6 +8483,7 @@ async def 停止知乎账号服务() -> None:
     _等待启动 = False
     _服务运行 = False
     _服务代次 = object()
+    await _停止知乎分享预取()
     _操作代次.clear()
     _短会话.clear()
     _会员缓存.clear()
@@ -8505,12 +8507,13 @@ async def 停止知乎账号服务() -> None:
         _等待启动 = False
         _服务代次 = object()
         _服务运行 = True
+        _启动知乎分享预取()
 
 
 # ===== 公开分享链接匿名转换 =====
 
 import ssl as _知乎分享_ssl
-from concurrent.futures import ThreadPoolExecutor as _知乎分享_线程池, as_completed as _知乎分享_已完成
+from concurrent.futures import ThreadPoolExecutor as _知乎分享_线程池, wait as _知乎分享_等待, FIRST_COMPLETED as _知乎分享_首次完成
 from datetime import datetime as _知乎分享_datetime
 
 _知乎分享代理源 = (
@@ -8523,9 +8526,21 @@ _知乎分享代理状态 = globals().get("_知乎分享代理状态", {
     "lock": threading.RLock(), "candidates": [], "checked_at": 0.0, "bad": {}, "good": {}, "used": {},
 })
 _知乎分享代理状态.setdefault("used", {})
-if _知乎分享代理状态.get("source_revision") != _知乎分享代理源:
-    _知乎分享代理状态.update(
-        source_revision=_知乎分享代理源, candidates=[], good={}, checked_at=0.0)
+with _知乎分享代理状态["lock"]:
+    for _代理字段, _代理初值 in (
+        ("condition", threading.Condition(_知乎分享代理状态["lock"])),
+        ("current", None), ("current_until", 0.0), ("busy", False), ("lease", None),
+        ("active", False), ("epoch", object()), ("worker", None), ("stop_event", None),
+        ("probing", set()), ("probed", {}), ("next_fetch_at", 0.0),
+    ):
+        _知乎分享代理状态.setdefault(_代理字段, _代理初值)
+del _代理字段, _代理初值
+with _知乎分享代理状态["condition"]:
+    if _知乎分享代理状态.get("source_revision") != _知乎分享代理源:
+        _知乎分享代理状态.update(
+            source_revision=_知乎分享代理源, candidates=[], good={}, checked_at=0.0,
+            next_fetch_at=0.0)
+        _知乎分享代理状态["condition"].notify_all()
 
 
 def _知乎分享代理地址(value: str) -> tuple[str, int] | None:
@@ -8547,12 +8562,17 @@ def _知乎分享代理地址(value: str) -> tuple[str, int] | None:
 
 
 def _知乎分享代理停用(node: tuple[str, int]) -> None:
-    with _知乎分享代理状态["lock"]:
-        _知乎分享代理状态["good"].pop(node, None)
-        bad = _知乎分享代理状态["bad"]
+    state = _知乎分享代理状态
+    with state["condition"]:
+        state["good"].pop(node, None)
+        if state["current"] == node and not state["busy"]:
+            state["current"], state["current_until"] = None, 0.0
+        bad = state["bad"]
         bad[node] = time.monotonic() + 600
         while len(bad) > 512:
             bad.pop(next(iter(bad)))
+        _知乎分享整理预取(state, time.monotonic())
+        state["condition"].notify_all()
 
 
 def _知乎分享有限读取(response: Any, deadline: float, limit: int, sock: Any = None) -> bytes:
@@ -8577,7 +8597,8 @@ def _知乎分享有限读取(response: Any, deadline: float, limit: int, sock: 
 
 
 def _知乎分享代理请求(node: tuple[str, int], path: str, data: bytes | None,
-                    headers: Any, timeout: float, *, 公开上下文: Any = None) -> tuple[int, bytes]:
+                    headers: Any, timeout: float, *, 公开上下文: Any = None,
+                    _预取校验=None) -> tuple[int, bytes]:
     """HTTP CONNECT 后核验官方 TLS；代理只看到连接目标，不能改为任意请求地址。"""
     if path not in {"/", "/kmap/share_restore"}:
         raise ValueError("invalid_share_path")
@@ -8593,7 +8614,11 @@ def _知乎分享代理请求(node: tuple[str, int], path: str, data: bytes | No
     connection.set_tunnel("api.zhihu.com", 443)
     deadline = time.monotonic() + timeout
     try:
+        if _预取校验 is not None and _预取校验() is not True:
+            raise RuntimeError("share_prefetch_stopped")
         connection.connect()
+        if _预取校验 is not None and _预取校验() is not True:
+            raise RuntimeError("share_prefetch_stopped")
         connection.sock.settimeout(max(0.001, deadline - time.monotonic()))
         connection.putrequest("POST" if data is not None else "GET", path, skip_accept_encoding=True)
         framing = {"host", "content-length", "transfer-encoding", "connection", "proxy-connection"}
@@ -8616,9 +8641,10 @@ def _知乎分享代理请求(node: tuple[str, int], path: str, data: bytes | No
         connection.close()
 
 
-def _知乎分享代理预检(node: tuple[str, int], timeout: float) -> bool:
+def _知乎分享代理预检(node: tuple[str, int], timeout: float, *, _预取校验=None) -> bool:
     try:
-        status, _ = _知乎分享代理请求(node, "/", None, {"Accept": "application/json"}, timeout)
+        status, _ = _知乎分享代理请求(
+            node, "/", None, {"Accept": "application/json"}, timeout, _预取校验=_预取校验)
         # 根路径404仅证明已连接官方服务；最终换票仍以它自己的响应为准。
         return 200 <= status < 500 and status not in {401, 403, 407, 429}
     except Exception:
@@ -8688,7 +8714,7 @@ def _知乎分享解析代理源(source: str, raw: bytes) -> list[tuple[str, int
     return candidates
 
 
-def _知乎分享读取代理源(source: str, deadline: float) -> list[tuple[str, int]]:
+def _知乎分享读取代理源(source: str, deadline: float, *, _预取校验=None) -> list[tuple[str, int]]:
     candidates = []
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -8700,6 +8726,8 @@ def _知乎分享读取代理源(source: str, deadline: float) -> list[tuple[str
                   else "application/json")
         request = _知乎_client_urllib.request.Request(source, headers={
             "Accept": accept, "User-Agent": "MantouBot-public-proxy-list"})
+        if _预取校验 is not None and _预取校验() is not True:
+            return []
         with opener.open(request, timeout=min(8, remaining)) as response:
             if response.status != 200:
                 return candidates
@@ -8710,67 +8738,280 @@ def _知乎分享读取代理源(source: str, deadline: float) -> list[tuple[str
     return candidates
 
 
+def _知乎分享整理预取(state: dict, now: float) -> None:
+    """只在 condition 内整理已完成的预检，不在锁内执行任何网络操作。"""
+    state["bad"] = {node: until for node, until in state["bad"].items() if until > now}
+    state["probed"] = {node: until for node, until in state["probed"].items() if until > now}
+    state["good"] = {
+        node: until for node, until in state["good"].items()
+        if until > now and node not in state["bad"] and node not in state["used"]
+        and node != state["current"]
+    }
+    if not state["busy"] and (
+            state["current_until"] <= now or state["current"] in state["bad"]
+            or state["current"] in state["used"]):
+        state["current"], state["current_until"] = None, 0.0
+    if state["current"] is None and not state["busy"] and state["good"]:
+        node = next(iter(state["good"]))
+        state["current"], state["current_until"] = node, state["good"].pop(node)
+    while len(state["good"]) > 5:
+        state["good"].pop(next(reversed(state["good"])))
+    while len(state["probed"]) > 1024:
+        state["probed"].pop(next(iter(state["probed"])))
+
+
+def _知乎分享预取有效(state: dict, epoch: object, stopped: threading.Event) -> bool:
+    return bool(state["active"] and state["epoch"] is epoch and not stopped.is_set())
+
+
+def _知乎分享执行预取任务(state: dict, epoch: object, stopped: threading.Event,
+                        kind: str, item: Any):
+    """在线程真正执行及联网前核对代次，停止后的排队工作不得再发请求。"""
+    def is_current():
+        with state["condition"]:
+            return _知乎分享预取有效(state, epoch, stopped)
+    if not is_current():
+        return [] if kind == "source" else (False, time.monotonic())
+    if kind == "source":
+        return _知乎分享读取代理源(
+            item, time.monotonic() + 12, _预取校验=is_current)
+    checked = _知乎分享代理预检(item, 5, _预取校验=is_current)
+    return checked, time.monotonic()
+
+
 def _知乎分享代理候选(deadline: float) -> list[tuple[str, int]]:
-    now = time.monotonic()
-    with _知乎分享代理状态["lock"]:
-        state = _知乎分享代理状态
-        state["bad"] = {node: until for node, until in state["bad"].items() if until > now}
-        state["good"] = {node: until for node, until in state["good"].items() if until > now}
-        if now - state["checked_at"] >= 600 or state["checked_at"] == 0:
-            source_deadline = min(deadline, time.monotonic() + 12)
-            with _知乎分享_线程池(max_workers=4, thread_name_prefix="zhihu-proxy-source") as pool:
-                futures = [pool.submit(_知乎分享读取代理源, source, source_deadline)
-                           for source in _知乎分享代理源]
-                batches = [future.result() for future in futures]
-            # 本次同条件实测优先源通过率更高；GitHub列表只在优先候选之后补足。
-            state["candidates"] = list(dict.fromkeys(
-                batch[index] for group in (batches[:2], batches[2:])
-                for index in range(max(map(len, group), default=0))
-                for batch in group if index < len(batch)))[:128]
-            state["checked_at"] = time.monotonic()
-        return list(dict.fromkeys([*state["good"], *state["candidates"]]))
+    """兼容内部查询；这里只返回缓存，发现和预检全部由后台补池。"""
+    state = _知乎分享代理状态
+    with state["condition"]:
+        _知乎分享整理预取(state, time.monotonic())
+        return list(dict.fromkeys(
+            ([state["current"]] if state["current"] is not None and not state["busy"] else [])
+            + list(state["good"])))
 
 
-def _知乎分享选择代理(excluded: set, deadline: float) -> tuple[str, int] | None:
-    candidates = _知乎分享代理候选(deadline)
-    with _知乎分享代理状态["lock"]:
-        candidates = [node for node in candidates
-                      if node not in excluded and node not in _知乎分享代理状态["bad"]
-                      and node not in _知乎分享代理状态["used"]][:16]
-    for start in range(0, len(candidates), 4):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return None
-        selected = None
-        with _知乎分享_线程池(max_workers=4, thread_name_prefix="zhihu-share-probe") as pool:
-            pending = {pool.submit(_知乎分享代理预检, node, min(5, remaining)): node
-                       for node in candidates[start:start + 4]}
-            for future in _知乎分享_已完成(pending):
-                node = pending[future]
-                if future.result() is True:
-                    with _知乎分享代理状态["lock"]:
-                        if node not in _知乎分享代理状态["used"] and node not in _知乎分享代理状态["bad"]:
-                            _知乎分享代理状态["good"][node] = time.monotonic() + 180
-                    if selected is None:
-                        selected = node
-                else:
-                    _知乎分享代理停用(node)
-        if selected is not None:
-            with _知乎分享代理状态["lock"]:
-                # 热重载继续记住已用出口，下一次转换从尚未使用的节点中选择。
-                used = _知乎分享代理状态["used"]
-                if selected in used or selected in _知乎分享代理状态["bad"]:
-                    selected = next((node for node in candidates[start:start + 4]
-                                     if node in _知乎分享代理状态["good"]
-                                     and node not in used and node not in _知乎分享代理状态["bad"]), None)
-                    if selected is None:
+def _知乎分享预取循环(state: dict, epoch: object, stopped: threading.Event) -> None:
+    pool = _知乎分享_线程池(max_workers=4, thread_name_prefix="zhihu-share-prefetch")
+    pending = {}
+    sources = []
+    round_added = 0
+    backoff = 5.0
+    try:
+        while True:
+            jobs = []
+            with state["condition"]:
+                if not _知乎分享预取有效(state, epoch, stopped):
+                    break
+                now = time.monotonic()
+                _知乎分享整理预取(state, now)
+                cached = int(state["current"] is not None) + len(state["good"])
+                probing = sum(kind == "probe" for kind, item in pending.values())
+                deficit = max(0, 6 - cached - probing)
+                while deficit and len(pending) + len(jobs) < 4 and state["candidates"]:
+                    node = state["candidates"].pop(0)
+                    if (node in state["used"] or node in state["bad"] or node in state["good"]
+                            or node == state["current"] or node in state["probing"]
+                            or node in state["probed"]):
                         continue
-                used[selected] = time.monotonic()
-                _知乎分享代理状态["good"].pop(selected, None)
-                while len(used) > 2048:
-                    used.pop(next(iter(used)))
-            return selected
+                    state["probing"].add(node)
+                    state["probed"][node] = now + 600
+                    jobs.append(("probe", node))
+                    deficit -= 1
+                reserved = cached + probing + sum(kind == "probe" for kind, item in jobs)
+                source_pending = any(kind == "source" for kind, item in pending.values())
+                if (reserved < 6 and not sources and not source_pending
+                        and not state["candidates"] and now >= state["next_fetch_at"]):
+                    sources = list(_知乎分享代理源)
+                    round_added = 0
+                    state["checked_at"] = now
+                    state["next_fetch_at"] = now + 15
+                while sources and reserved < 6 and len(pending) + len(jobs) < 4:
+                    jobs.append(("source", sources.pop(0)))
+                # 满额时不继续取源；当前已发出的读源请求正常收尾。
+                if reserved >= 6:
+                    sources.clear()
+            # 网络任务提交和关闭执行器均在 state 锁外。
+            for kind, item in jobs:
+                if stopped.is_set():
+                    break
+                future = pool.submit(
+                    _知乎分享执行预取任务, state, epoch, stopped, kind, item)
+                pending[future] = (kind, item)
+            if pending:
+                done, _ = _知乎分享_等待(
+                    tuple(pending), timeout=0.25, return_when=_知乎分享_首次完成)
+                for future in done:
+                    kind, item = pending.pop(future)
+                    try:
+                        value = future.result()
+                    except Exception:
+                        value = [] if kind == "source" else (False, time.monotonic())
+                    if kind == "probe":
+                        value, checked_at = value
+                    with state["condition"]:
+                        if not _知乎分享预取有效(state, epoch, stopped):
+                            continue
+                        now = time.monotonic()
+                        _知乎分享整理预取(state, now)
+                        if kind == "source":
+                            existing = set(state["candidates"])
+                            for node in value:
+                                if (node not in existing and node not in state["used"]
+                                        and node not in state["bad"] and node not in state["probed"]
+                                        and node not in state["probing"] and node not in state["good"]
+                                        and node != state["current"] and len(state["candidates"]) < 128):
+                                    state["candidates"].append(node)
+                                    existing.add(node)
+                                    round_added += 1
+                        else:
+                            state["probing"].discard(item)
+                            if (value is True and checked_at + 180 > now
+                                    and item not in state["used"] and item not in state["bad"]
+                                    and item != state["current"]):
+                                # TTL 从本次完整连通性预检完成时计算，绝不借切换重新延长。
+                                if state["current"] is None and not state["busy"]:
+                                    state["current"], state["current_until"] = item, checked_at + 180
+                                elif len(state["good"]) < 5:
+                                    state["good"][item] = checked_at + 180
+                            elif value is not True:
+                                state["bad"][item] = now + 600
+                                while len(state["bad"]) > 512:
+                                    state["bad"].pop(next(iter(state["bad"])))
+                        # 每条预检完成即通知，不能等待同批的慢节点。
+                        state["condition"].notify_all()
+                if (not sources and not any(kind == "source" for kind, item in pending.values())
+                        and round_added == 0):
+                    with state["condition"]:
+                        if _知乎分享预取有效(state, epoch, stopped):
+                            state["next_fetch_at"] = max(state["next_fetch_at"], time.monotonic() + backoff)
+                    backoff = min(60.0, backoff * 2)
+                elif round_added:
+                    backoff = 5.0
+                continue
+            with state["condition"]:
+                if not _知乎分享预取有效(state, epoch, stopped):
+                    break
+                now = time.monotonic()
+                _知乎分享整理预取(state, now)
+                cached = int(state["current"] is not None) + len(state["good"])
+                if cached < 6 and state["candidates"]:
+                    continue
+                wake_at = (
+                    min([state["current_until"]] if state["current"] is not None and not state["busy"] else [now + 180])
+                    if cached >= 6 else max(now + 0.25, state["next_fetch_at"]))
+                if state["good"]:
+                    wake_at = min(wake_at, min(state["good"].values()))
+                state["condition"].wait(max(0.01, wake_at - now))
+    finally:
+        stopped.set()
+        for future in pending:
+            future.cancel()
+        pool.shutdown(wait=True, cancel_futures=True)
+        with state["condition"]:
+            if state["worker"] is threading.current_thread():
+                state["worker"] = None
+            if state["epoch"] is epoch:
+                state["active"] = False
+                state["probing"].clear()
+            state["condition"].notify_all()
+
+
+def _启动知乎分享预取() -> None:
+    state = _知乎分享代理状态
+    with state["condition"]:
+        worker = state["worker"]
+        if worker is not None and worker.is_alive():
+            return
+        if not _服务运行:
+            return
+        state["active"] = True
+        state["epoch"] = object()
+        state["stop_event"] = threading.Event()
+        state["probing"].clear()
+        _知乎分享整理预取(state, time.monotonic())
+        worker = threading.Thread(
+            target=_知乎分享预取循环,
+            args=(state, state["epoch"], state["stop_event"]),
+            name="zhihu-share-prefetch-coordinator", daemon=True)
+        state["worker"] = worker
+        worker.start()
+        state["condition"].notify_all()
+
+
+async def _停止知乎分享预取() -> None:
+    state = _知乎分享代理状态
+    with state["condition"]:
+        state["active"] = False
+        state["epoch"] = object()
+        if state["stop_event"] is not None:
+            state["stop_event"].set()
+        worker = state["worker"]
+        state["current"], state["current_until"] = None, 0.0
+        state["busy"], state["lease"] = False, None
+        state["good"].clear()
+        state["probing"].clear()
+        state["condition"].notify_all()
+    if worker is not None and worker is not threading.current_thread():
+        task = asyncio.create_task(asyncio.to_thread(worker.join))
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+        task.result()
+
+
+def _知乎分享选择代理(excluded: set, deadline: float) -> dict | None:
+    """仅借用一个预检完成且未过期的当前槽；选择路径绝不联网或重新预检。"""
+    state = _知乎分享代理状态
+    with state["condition"]:
+        epoch = state["epoch"]
+        while state["active"] and state["epoch"] is epoch:
+            _知乎公开取消检查()
+            now = time.monotonic()
+            if now >= deadline:
+                return None
+            _知乎分享整理预取(state, now)
+            if not state["busy"] and state["current"] is not None:
+                node = state["current"]
+                if node in excluded:
+                    state["current"], state["current_until"] = None, 0.0
+                    state["condition"].notify_all()
+                    continue
+                lease = {"node": node, "token": object(), "epoch": epoch}
+                state["busy"], state["lease"] = True, lease
+                state["used"][node] = now
+                while len(state["used"]) > 2048:
+                    state["used"].pop(next(iter(state["used"])))
+                state["condition"].notify_all()
+                return lease
+            state["condition"].notify_all()
+            state["condition"].wait(min(0.25, deadline - now))
     return None
+
+
+def _知乎分享释放代理(lease: dict) -> None:
+    state = _知乎分享代理状态
+    with state["condition"]:
+        current = state["lease"]
+        if (not isinstance(lease, dict) or not isinstance(current, dict)
+                or current["token"] is not lease.get("token")
+                or current["epoch"] is not lease.get("epoch")
+                or current["node"] != lease.get("node")):
+            return
+        state["current"], state["current_until"] = None, 0.0
+        state["busy"], state["lease"] = False, None
+        _知乎分享整理预取(state, time.monotonic())
+        state["condition"].notify_all()
+
+
+def _知乎分享租约有效(lease: dict) -> bool:
+    state = _知乎分享代理状态
+    with state["condition"]:
+        current = state["lease"]
+        return bool(state["active"] and state["epoch"] is lease.get("epoch")
+                    and state["busy"] and isinstance(current, dict)
+                    and current["token"] is lease.get("token")
+                    and current["node"] == lease.get("node"))
 
 
 class _知乎公开请求上下文:
@@ -8869,22 +9110,29 @@ def _知乎公开换票传输(url: str, data: bytes | None, headers: Any, timeou
     excluded = set()
     for _ in range(3):
         公开上下文._校验已准备换票(data, headers)
-        node = _知乎分享选择代理(excluded, deadline)
-        if node is None or time.monotonic() >= deadline:
+        lease = _知乎分享选择代理(excluded, deadline)
+        if lease is None:
             break
-        excluded.add(node)
+        node = lease["node"]
         try:
-            response = _知乎分享代理请求(node, "/kmap/share_restore", data, headers,
-                                   min(5, deadline - time.monotonic()), 公开上下文=公开上下文)
-        except Exception:
-            _知乎分享代理停用(node)
-            # 发送结果未知不换下一个节点重放。
-            break
-        if response[0] == 403:
-            result = response
-            _知乎分享代理停用(node)
-            continue
-        return response
+            _知乎公开取消检查()
+            if time.monotonic() >= deadline or not _知乎分享租约有效(lease):
+                break
+            excluded.add(node)
+            try:
+                response = _知乎分享代理请求(node, "/kmap/share_restore", data, headers,
+                                       min(5, deadline - time.monotonic()), 公开上下文=公开上下文)
+            except Exception:
+                _知乎分享代理停用(node)
+                # 发送结果未知不换下一个节点重放。
+                break
+            if response[0] == 403:
+                result = response
+                _知乎分享代理停用(node)
+                continue
+            return response
+        finally:
+            _知乎分享释放代理(lease)
     return result
 
 
