@@ -2736,8 +2736,24 @@ def _optional_account_uid(value) -> str | None:
 _知乎_app_login__optional_account_uid = _optional_account_uid
 del _optional_account_uid
 
+def _same_account_uid(left, right) -> bool:
+    """原身份直接比较；仅 ASCII 忽略大小写，拒绝 Unicode 扩展折叠碰撞。"""
+    if (_知乎_app_login__optional_account_uid(left) is None
+            or _知乎_app_login__optional_account_uid(right) is None):
+        return False
+    return left == right or (left.isascii() and right.isascii() and left.lower() == right.lower())
+_知乎_app_login__same_account_uid = _same_account_uid
+del _same_account_uid
+
 def _optional_account_user_id(value) -> int | None:
-    """Token.user_id 是正 long；不接受布尔、字符串、浮点或其他映射。"""
+    """兼容官方 Long 的十进制字符串；统一为正 long，不接受布尔或浮点。"""
+    if type(value) is str:
+        if len(value) > 64:
+            return None
+        digits = value.strip(" \t\r\n\f\v")
+        if not digits or not digits.isascii() or not digits.isdecimal():
+            return None
+        value = int(digits)
     return value if type(value) is int and 0 < value < 1 << 63 else None
 _知乎_app_login__optional_account_user_id = _optional_account_user_id
 del _optional_account_user_id
@@ -2770,8 +2786,11 @@ class AccountSession:
         object.__setattr__(self, 'cookies', _知乎_app_login_MappingProxyType(copied))
         if self.uid != '' and _知乎_app_login__optional_account_uid(self.uid) is None:
             raise _知乎_app_login_LoginError('invalid_session_response')
-        if self.user_id is not None and _知乎_app_login__optional_account_user_id(self.user_id) is None:
-            raise _知乎_app_login_LoginError('invalid_session_response')
+        if self.user_id is not None:
+            normalized = _知乎_app_login__optional_account_user_id(self.user_id)
+            if normalized is None:
+                raise _知乎_app_login_LoginError('invalid_session_response')
+            object.__setattr__(self, 'user_id', normalized)
 
     @classmethod
     def from_response(cls, payload: _知乎_app_login_Mapping, *, now: int | float | None=None) -> '_知乎_app_login_AccountSession':
@@ -2807,8 +2826,10 @@ class AccountSession:
         user_id = payload.get('user_id')
         if 'uid' in payload and _知乎_app_login__optional_account_uid(uid) is None:
             raise _知乎_app_login_LoginError('invalid_session_response')
-        if 'user_id' in payload and _知乎_app_login__optional_account_user_id(user_id) is None:
-            raise _知乎_app_login_LoginError('invalid_session_response')
+        if 'user_id' in payload:
+            user_id = _知乎_app_login__optional_account_user_id(user_id)
+            if user_id is None:
+                raise _知乎_app_login_LoginError('invalid_session_response')
         return cls(access_token, refresh_token, cookies, lifetime, _知乎_app_login__now(now), verification is not None, uid, user_id)
 
     def headers(self) -> dict[str, str]:
@@ -4938,8 +4959,8 @@ def _read_json(transport, url: str, data: bytes, timeout: float, limit: int) -> 
     if raw_size > limit:
         raise _知乎_content_StoryContentError('response_too_large', '正文响应超出大小限制', status)
     try:
-        result = _知乎_content_json.loads(raw)
-    except (ValueError, RecursionError):
+        result = _知乎_content_json.loads(raw.decode('utf-8', 'strict') if isinstance(raw, bytes) else raw)
+    except (ValueError, UnicodeError, RecursionError):
         result = None
     if not isinstance(result, dict):
         raise _知乎_content_StoryContentError('invalid_response', '知乎正文接口返回了无效 JSON', status)
@@ -5172,7 +5193,7 @@ def read_catalog(transport: _知乎_catalog_Transport, bookid: str, timeout: flo
             if size > limit:
                 raise _知乎_catalog__issue('catalog_response_too_large', status)
             try:
-                payload = _知乎_catalog_json.loads(raw)
+                payload = _知乎_catalog_json.loads(raw.decode('utf-8', 'strict') if isinstance(raw, bytes) else raw)
             except (ValueError, UnicodeError, RecursionError):
                 raise _知乎_catalog__issue('catalog_invalid_response', status) from None
             if not isinstance(payload, dict):
@@ -6293,7 +6314,7 @@ class ZhihuClient:
             raise _知乎_client_StoryContentError('invalid_keyword', '搜索关键词格式不正确')
         if type(limit) is not int or not 1 <= limit <= 100:
             raise _知乎_client_StoryContentError('invalid_limit', '搜索数量格式不正确')
-        query = _知乎_client_urlencode((('correction', '1'), ('t', 'general'), ('q', keyword), ('offset', '0'), ('limit', str(limit))))
+        query = _知乎_client_urlencode((('correction', '1'), ('t', 'general'), ('q', keyword)))
         payload = self._read_signed_object('https://api.zhihu.com/search_v3?' + query, api_version='3.0.65')
         if not isinstance(payload.get('data'), list):
             raise _知乎_client_StoryContentError('invalid_response', '知乎返回了无效搜索结果', 200)
@@ -6336,7 +6357,18 @@ class ZhihuClient:
                     raise LoginError('refresh_token_unavailable')
                 refresh_token = current.refresh_token
             payload = self._send_account_request(build_refresh_login(refresh_token, direct=direct))
+            if not isinstance(payload, _知乎_client_Mapping):
+                raise LoginError('invalid_session_response')
+            # 官方刷新只替换票据；缺省身份保留原账号，显式冲突不能换号。
+            payload = dict(payload)
+            if 'uid' not in payload:
+                payload['uid'] = current.uid
+            if 'user_id' not in payload and current.user_id is not None:
+                payload['user_id'] = current.user_id
             account = AccountSession.from_response(payload)
+            if (not _知乎_app_login__same_account_uid(account.uid, current.uid)
+                    or (current.user_id is not None and account.user_id != current.user_id)):
+                raise LoginError('identity_mismatch', cause_reason='refresh_identity_conflict')
             self._install_account_session(account)
             return account.metadata()
 
@@ -6785,7 +6817,8 @@ def _账号读取(function):
 
 
 class 知乎账号错误(ValueError):
-    def __init__(self, category: str, *, protocol_error: BaseException | None = None):
+    def __init__(self, category: str, *, protocol_error: BaseException | None = None,
+                 identity_reason: str = ""):
         self.category = category
         # 不复制原异常文字、响应、请求或会话；后台另以固定白名单投影这些字段。
         protocol = isinstance(protocol_error, _知乎_app_login_LoginError)
@@ -6796,6 +6829,13 @@ class 知乎账号错误(ValueError):
         self.error_code = protocol_error.error_code if protocol else None
         self.business_status = protocol_error.business_status if protocol else None
         self.source_error_type = type(protocol_error).__name__ if protocol_error is not None else ""
+        if category == "identity_mismatch" and identity_reason in {
+            "account_session_missing", "account_expired", "profile_invalid",
+            "token_identity_invalid", "profile_identity_invalid", "string_identity_conflict",
+            "numeric_identity_invalid", "numeric_identity_conflict",
+        }:
+            self.protocol_stage = "identity_check"
+            self.protocol_reason = identity_reason
         super().__init__({
             "invalid_scope": "请先选择机器人", "database_required": "请先配置数据库",
             "invalid_input": "账号参数无效", "stale_operation": "账号操作已结束，请重新操作",
@@ -6934,11 +6974,14 @@ def _账号字段(account: AccountSession) -> dict:
     values = {name: getattr(account, name) for name in (
         "access_token", "refresh_token", "expires_in", "received_at", "verification_present", "uid", "user_id")}
     values["cookies"] = dict(account.cookies)
-    if not isinstance(values["uid"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", values["uid"]):
-        raise 知乎账号错误("identity_mismatch")
+    if _知乎_app_login__optional_account_uid(values["uid"]) is None:
+        raise 知乎账号错误("identity_mismatch", identity_reason="token_identity_invalid")
     numeric = values["user_id"]
-    if numeric is not None and (type(numeric) is not int or numeric <= 0):
-        raise 知乎账号错误("identity_mismatch")
+    if numeric is not None:
+        normalized = _知乎_app_login__optional_account_user_id(numeric)
+        if normalized is None:
+            raise 知乎账号错误("identity_mismatch", identity_reason="numeric_identity_invalid")
+        values["user_id"] = normalized
     return values
 
 
@@ -6963,16 +7006,25 @@ def _取得客户端(绑定: dict, raw: str | None, state: dict) -> ZhihuClient 
 
 def _核验资料(client: ZhihuClient, profile: dict) -> dict:
     account = client.account_session
-    if account is None or account.is_expired() is True or not isinstance(profile, dict):
-        raise 知乎账号错误("identity_mismatch")
+    if account is None:
+        raise 知乎账号错误("identity_mismatch", identity_reason="account_session_missing")
+    if account.is_expired() is True:
+        raise 知乎账号错误("identity_mismatch", identity_reason="account_expired")
+    if not isinstance(profile, dict):
+        raise 知乎账号错误("identity_mismatch", identity_reason="profile_invalid")
     fields = _账号字段(account)
-    identity = profile.get("id")
-    if not isinstance(identity, str) or fields["uid"].casefold() != identity.casefold():
-        raise 知乎账号错误("identity_mismatch")
+    identity = _知乎_app_login__optional_account_uid(profile.get("id"))
+    if identity is None:
+        raise 知乎账号错误("identity_mismatch", identity_reason="profile_identity_invalid")
+    if not _知乎_app_login__same_account_uid(fields["uid"], identity):
+        raise 知乎账号错误("identity_mismatch", identity_reason="string_identity_conflict")
     numeric = profile.get("uid")
     if fields["user_id"] is not None and numeric is not None:
-        if type(numeric) is not int or numeric != fields["user_id"]:
-            raise 知乎账号错误("identity_mismatch")
+        normalized = _知乎_app_login__optional_account_user_id(numeric)
+        if normalized is None:
+            raise 知乎账号错误("identity_mismatch", identity_reason="numeric_identity_invalid")
+        if normalized != fields["user_id"]:
+            raise 知乎账号错误("identity_mismatch", identity_reason="numeric_identity_conflict")
     vip = profile.get("vip_info")
     confirmed = vip.get("is_vip") if isinstance(vip, dict) else None
     # 缺失/数字/字符串不能冒充已确认会员，也不借用 kvip_info。

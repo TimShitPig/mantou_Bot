@@ -74,7 +74,7 @@ def _清理操作() -> None:
 _协议阶段 = frozenset({
     "account", "new_flow_check", "udid", "udid_guest", "guest_token", "session_fields",
     "fingerprint_config", "fingerprint_register", "auth_digits", "sms_digits", "sign_in",
-    "captcha_check", "captcha_get", "captcha_verify",
+    "captcha_check", "captcha_get", "captcha_verify", "identity_check",
 })
 _协议原因 = frozenset({
     "network_error", "invalid_transport_response", "response_too_large", "redirect_not_allowed",
@@ -89,7 +89,10 @@ _协议原因 = frozenset({
     "invalid_self_profile_response", "self_profile_response_too_large", "unexpected_error",
     "ticket_invalid", "ticket_lack", "ticket_needed", "captcha_invalid", "captcha_required",
     "captcha_unavailable", "captcha_response_invalid", "captcha_not_verified",
-    "captcha_not_required", "verification_required",
+    "captcha_not_required", "verification_required", "identity_mismatch",
+    "account_session_missing", "account_expired", "profile_invalid", "token_identity_invalid",
+    "profile_identity_invalid", "string_identity_conflict", "numeric_identity_invalid",
+    "numeric_identity_conflict", "refresh_identity_conflict",
 })
 _错误类型 = frozenset({
     "知乎账号错误", "LoginError", "SessionBootstrapError", "FingerprintBootstrapError", "PermissionError",
