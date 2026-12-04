@@ -725,6 +725,18 @@ def 提取QQ官方错误字段(value: Any) -> dict[str, str | None]:
 
 def 获取QQ官方异常说明(value: Any, stage: str = "") -> str:
     fields = 提取QQ官方错误字段(value)
+    normalized_stage = _阶段别名.get(stage, stage) if isinstance(stage, str) else ""
+    # 未公开的子码不能遮住另一个字段中已有的官方固定说明。
+    for name in ("err_code", "code"):
+        number = fields[name]
+        if number not in (None, "0"):
+            message = (_分阶段错误说明.get(normalized_stage, {}).get(number)
+                       or _公共错误说明.get(number))
+            if message:
+                return message
+    if all(fields[name] not in (None, "0") for name in ("code", "err_code")):
+        return ("QQ官方接口返回未知错误（code=" + fields["code"]
+                + "，err_code=" + fields["err_code"] + "）")
     for name in ("err_code", "code"):
         if fields[name] not in (None, "0"):
             return 获取QQ官方错误说明(fields[name], stage)

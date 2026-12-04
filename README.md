@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，提供独立网页控制台和 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.587-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.588-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.587 |
+| 版本 | v6.1.588 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -39,6 +39,8 @@
 Token、素材准备/完成、`gateway/bot` 及频道私信基础QPS没有查到公开固定数值，不能套用群资料30次每分钟。子频道主动每日配置、频道私信业务配额、被动消息回复次数及权限仍由官方校验，不猜频道管理员设置或把私信会话ID当用户ID。所有已覆盖官方主机的请求在收到429后共享该接口冷却，支持标准 `Retry-After` 秒数/HTTP日期；官方未承诺返回该头，缺失时采用本地60秒保护。
 
 只读等待包含在原请求超时内；写操作额度不足立即提示稍后重试，不延迟使用旧身份或过期消息，也不自动重发。取消、停止会终止等待，热重载保留已用额度；首次从旧版热升级保留60秒旧请求窗口。额度为同一进程内共享，其他进程或同账号外部调用仍可能触发官方限制。
+
+好友分享链接生成被明确 HTTP 400 拒绝后，同一机器人的该端点会暂停生成；优先遵守有效 `Retry-After`，缺失时本地保护60秒。冷却期间仍发送欢迎和帮助菜单，暂不显示未生成的“添加机器人”按钮；到期后仅由下一次实际欢迎或帮助重新请求。不会自动重发本次 POST，也不缓存官方未公布有效期的成功链接。这是本地防连发保护，不代表官方公布了 `100017/40023001` 的具体含义或60秒恢复承诺。
 
 依据：[QQ 官方 API 文档](https://bot.q.qq.com/wiki/develop/api-v2/)，包括对应接口页的“接口频率限制”与消息主动频控规则；未把 `/gateway` 的数值套到 SDK 实际使用的 `/gateway/bot`。
 

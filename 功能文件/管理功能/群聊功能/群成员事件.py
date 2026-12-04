@@ -271,9 +271,15 @@ async def _获取好友邀请链接(event: Any) -> str:
             字段["code"] = 获取QQ官方错误码(错误.get("retcode"))
         if HTTP状态 is not None:
             字段["http_status"] = 获取QQ官方错误码(HTTP状态)
+        分类 = "request_failed"
+        if 字段["http_status"] == "400":
+            分类 = "business_rejected"
+        elif (_读取字段(错误, "request_submitted") is False
+              and _读取字段(错误, "reason") == "rate_limited"):
+            分类 = "local_cooldown"
         logger.warning(
-            "QQ官方群欢迎好友链接生成失败：stage=%s, http_status=%s, code=%s, err_code=%s, reason=%s",
-            阶段, 字段["http_status"], 字段["code"], 字段["err_code"],
+            "QQ官方群欢迎好友链接生成失败：stage=%s, category=%s, http_status=%s, code=%s, err_code=%s, reason=%s",
+            阶段, 分类, 字段["http_status"], 字段["code"], 字段["err_code"],
             获取QQ官方异常说明(字段, "share_link"),
         )
 
