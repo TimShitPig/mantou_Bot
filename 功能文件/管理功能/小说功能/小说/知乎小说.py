@@ -1430,6 +1430,39 @@ def intercept_wire_request(url: str, body: bytes | None, headers, *, encrypt: _�
 _知乎_app_protocol_intercept_wire_request = intercept_wire_request
 del intercept_wire_request
 
+
+def encrypt_intercepted_request(
+    url: str, body: bytes | None, headers, *,
+    encrypt: _知乎_app_protocol_Encryptor,
+    version: str = _知乎_app_protocol_DEFAULT_ENCRYPT_VERSION,
+) -> _知乎_app_protocol_InterceptedRequest:
+    """Encrypt once, then use the recovered default SignInterceptor decision."""
+    if body is None:
+        return _知乎_app_protocol_intercept_wire_request(
+            url, body, headers, encrypt=encrypt, version=version)
+    if not isinstance(body, bytes):
+        raise TypeError('body must be bytes or None')
+    if not isinstance(version, str) or not version:
+        raise ValueError('version must be a nonempty string')
+    if isinstance(headers, _知乎_app_protocol_Mapping):
+        fields = _知乎_app_protocol__ordered_header_items(headers)
+        if fields is None:
+            fields = tuple(headers.items()) + tuple(getattr(headers, 'extra_header_fields', ()))
+    else:
+        fields = headers
+    normalized = []
+    for name, value in fields:
+        if not isinstance(name, str) or not isinstance(value, str):
+            raise TypeError('header names and values must be strings')
+        normalized.append((name, _知乎_app_protocol__normalized_header_value(value)))
+    wire_body = _知乎_app_protocol_base64.b64encode(
+        _知乎_app_protocol__encrypt(encrypt, body))
+    normalized.append(('X-Zse-93', _知乎_app_protocol__normalized_header_value(version)))
+    return _知乎_app_protocol_intercept_wire_request(
+        url, wire_body, normalized, encrypt=encrypt, version=version)
+_知乎_app_protocol_encrypt_intercepted_request = encrypt_intercepted_request
+del encrypt_intercepted_request
+
 # ===== 知乎协议：api_headers =====
 
 """Reader API decorators recovered from the saved Android 11.17 default path.
@@ -2197,6 +2230,23 @@ class ApiHeaderMap(dict):
         result.extra_header_fields = tuple(extras)
         result.wire_header_items = fields
         return result
+
+
+    @classmethod
+    def from_header_items(cls, fields):
+        """Keep the first-value view and every application-header occurrence."""
+        fields = tuple(fields)
+        for name, value in fields:
+            if not isinstance(name, str) or not name:
+                raise ValueError('invalid ordered API header name')
+            _知乎_api_headers__valid_value(value)
+        return cls._from_ordered_fields(fields)
+
+    def copy(self):
+        ordered = _知乎_app_protocol__ordered_header_items(self)
+        if ordered is not None:
+            return type(self).from_header_items(ordered)
+        return type(self)(self, self.extra_header_fields)
 _知乎_api_headers_ApiHeaderMap = ApiHeaderMap
 del ApiHeaderMap
 
@@ -3100,6 +3150,52 @@ def prepare_bootstrap_request(endpoint: str, device_info: _知乎_guest_bootstra
     return _知乎_guest_bootstrap_prepare_request(_知乎_guest_bootstrap_ENDPOINTS[endpoint], body, copied, encrypt=encrypt)
 _知乎_guest_bootstrap_prepare_bootstrap_request = prepare_bootstrap_request
 del prepare_bootstrap_request
+
+
+def prepare_bootstrap_intercepted_request(
+    endpoint: str,
+    device_info: _知乎_guest_bootstrap_Mapping[str, str | int | float | None] | None = None,
+    *, app_id: str, secure_key: str, timestamp: int | str,
+    udid: str = '', backup_udid: str = '',
+    headers: _知乎_guest_bootstrap_Mapping[str, str] | None = None,
+    encrypt: _知乎_guest_bootstrap_Callable[[bytes], bytes] = _知乎_guest_bootstrap__default_encrypt,
+) -> _知乎_guest_bootstrap_PreparedRequest:
+    """Prepare one default init request without forcing an extra signature."""
+    if endpoint not in _知乎_guest_bootstrap_ENDPOINTS:
+        raise ValueError('endpoint must be new_flow_check, udid or udid_guest')
+    body = _知乎_guest_bootstrap_build_bootstrap_form(device_info)
+    signature = _知乎_guest_bootstrap_cloudid_signature(
+        body, app_id=app_id, secure_key=secure_key, timestamp=timestamp,
+        udid=udid, backup_udid=backup_udid)
+    fields = _知乎_app_protocol__ordered_header_items(headers) if headers is not None else None
+    if fields is None:
+        fields = tuple((headers or {}).items()) + tuple(getattr(headers, 'extra_header_fields', ()))
+    fields = list(fields)
+    for name, value in fields:
+        if not isinstance(name, str) or not isinstance(value, str):
+            raise TypeError('header names and values must be strings')
+        if any(char in name + value for char in '\r\n\x00'):
+            raise ValueError('headers must not contain newline or NUL characters')
+
+    def set_header(name, value):
+        fields[:] = [(key, item) for key, item in fields if key.lower() != name.lower()]
+        if value is not None:
+            fields.append((name, value))
+
+    set_header('Content-Type', 'application/x-www-form-urlencoded')
+    set_header('Content-Length', None)
+    set_header('x-app-id', app_id)
+    set_header('x-sign-version', _知乎_guest_bootstrap_SIGN_VERSION)
+    set_header('x-req-ts', str(timestamp))
+    set_header('x-req-signature', signature)
+    set_header('x-udid', udid or backup_udid or None)
+    intercepted = _知乎_app_protocol_encrypt_intercepted_request(
+        _知乎_guest_bootstrap_ENDPOINTS[endpoint], body, fields, encrypt=encrypt)
+    return _知乎_guest_bootstrap_PreparedRequest(
+        body=intercepted.body,
+        headers=_知乎_api_headers_ApiHeaderMap.from_header_items(intercepted.header_items))
+_知乎_guest_bootstrap_prepare_bootstrap_intercepted_request = prepare_bootstrap_intercepted_request
+del prepare_bootstrap_intercepted_request
 _知乎_guest_bootstrap___all__ = ['ENDPOINTS', 'SIGN_VERSION', 'minimal_device_info', 'build_bootstrap_form', 'cloudid_signature', 'prepare_bootstrap_request']
 
 # ===== 知乎协议：session =====
@@ -3125,6 +3221,8 @@ _知乎_session__encrypt = _知乎_bangcle_crypto_encrypt
 _知乎_session_ENDPOINTS = _知乎_guest_bootstrap_ENDPOINTS
 _知乎_session_minimal_device_info = _知乎_guest_bootstrap_minimal_device_info
 _知乎_session_prepare_bootstrap_request = _知乎_guest_bootstrap_prepare_bootstrap_request
+
+_知乎_session_prepare_bootstrap_intercepted_request = _知乎_guest_bootstrap_prepare_bootstrap_intercepted_request
 _知乎_session_APP_CLIENT_ID = '8d5227e0aaaa4797a763ac64e0c3b8'
 _知乎_session_CLOUD_APP_ID = '1355'
 _知乎_session_CLOUD_SECURE_KEY = 'dd49a835-56e7-4a0f-95b5-efd51ea5397f'
@@ -3152,7 +3250,19 @@ class SessionBootstrapError(RuntimeError):
 _知乎_session_SessionBootstrapError = SessionBootstrapError
 del SessionBootstrapError
 
+
 def _set_header(headers, name, value):
+    ordered = _知乎_app_protocol__ordered_header_items(headers)
+    if ordered is not None:
+        fields = [(key, item) for key, item in ordered if key.lower() != name.lower()]
+        if value is not None:
+            fields.append((name, value))
+        copied = _知乎_api_headers_ApiHeaderMap.from_header_items(fields)
+        headers.clear()
+        headers.update(copied)
+        headers.extra_header_fields = copied.extra_header_fields
+        headers.wire_header_items = copied.wire_header_items
+        return
     for key in list(headers):
         if key.lower() == name.lower():
             del headers[key]
@@ -3186,17 +3296,25 @@ def _refusal_reason(status, *codes):
 _知乎_session__refusal_reason = _refusal_reason
 del _refusal_reason
 
+
 def _base_headers(explicit):
     result = _知乎_session_reference_headers()
     result['Authorization'] = 'oauth ' + _知乎_session_APP_CLIENT_ID
+    fields = list(result.items())
     if explicit is not None:
         if not isinstance(explicit, _知乎_session_Mapping):
             raise TypeError('headers must be a string mapping')
-        for name, value in explicit.items():
-            if not isinstance(name, str) or not _知乎_session__safe_header(value, allow_empty=True) or any((char in name for char in '\r\n\x00:')):
+        incoming = _知乎_app_protocol__ordered_header_items(explicit)
+        if incoming is None:
+            incoming = tuple(explicit.items()) + tuple(getattr(explicit, 'extra_header_fields', ()))
+        for name, value in incoming:
+            if not isinstance(name, str) or not _知乎_session__safe_header(value, allow_empty=True) or any(char in name for char in '\r\n\x00:'):
                 raise ValueError('headers contain an invalid name or value')
-            _知乎_session__set_header(result, name, value)
-    return _知乎_session_normalize_header_values(result)
+        overridden = {name.lower() for name, value in incoming}
+        fields = [(name, value) for name, value in fields if name.lower() not in overridden]
+        fields.extend(incoming)
+    return _知乎_api_headers_ApiHeaderMap.from_header_items(
+        (name, _知乎_app_protocol__normalized_header_value(value)) for name, value in fields)
 _知乎_session__base_headers = _base_headers
 del _base_headers
 
@@ -3263,7 +3381,9 @@ class AnonymousSession:
 
     def _request(self, stage, url, prepared, transport, timeout):
         try:
-            raw = transport(url, prepared.body, dict(prepared.headers), timeout)
+            outgoing = (prepared.headers.copy() if isinstance(prepared.headers, _知乎_api_headers_ApiHeaderMap)
+                        else dict(prepared.headers))
+            raw = transport(url, prepared.body, outgoing, timeout)
         except Exception as exc:
             self.attempts.append({'stage': stage, 'ok': False, 'reason': 'network_error'})
             self._fail(stage, 'network_error', message=type(exc).__name__)
@@ -3364,10 +3484,10 @@ class AnonymousSession:
         current_time = clock if clock is not None else _知乎_session_time.time
 
         def cloud_request(stage):
-            request_headers = dict(base)
+            request_headers = base.copy()
             for name, value in session.headers().items():
                 _知乎_session__set_header(request_headers, name, value)
-            prepared = _知乎_session_prepare_bootstrap_request(stage, bootstrap_info, app_id=_知乎_session_CLOUD_APP_ID, secure_key=_知乎_session_CLOUD_SECURE_KEY, timestamp=int(current_time()), udid=session._udid, headers=request_headers)
+            prepared = _知乎_session_prepare_bootstrap_intercepted_request(stage, bootstrap_info, app_id=_知乎_session_CLOUD_APP_ID, secure_key=_知乎_session_CLOUD_SECURE_KEY, timestamp=int(current_time()), udid=session._udid, headers=request_headers)
             return session._request(stage, _知乎_session_ENDPOINTS[stage], prepared, transport, float(timeout))
         try:
             checked = _知乎_session__object(cloud_request('new_flow_check'))
@@ -3390,11 +3510,16 @@ class AnonymousSession:
         if not session._access_token:
             if session.guest_require_msid and (not _知乎_session__header(base, 'X-MS-ID')):
                 session._fail('guest_token', 'msid_required')
-            request_headers = dict(base)
+            request_headers = base.copy()
             _知乎_session__set_header(request_headers, 'Content-Type', 'application/x-www-form-urlencoded')
             _知乎_session__set_header(request_headers, 'Content-Length', None)
             _知乎_session__set_header(request_headers, 'x-udid', session._udid)
-            prepared = _知乎_session_prepare_request(_知乎_session_GUEST_TOKEN_URL, b'source=com.zhihu.android', request_headers, encrypt=_知乎_session__encrypt)
+            intercepted = _知乎_app_protocol_encrypt_intercepted_request(
+                _知乎_session_GUEST_TOKEN_URL, b'source=com.zhihu.android',
+                request_headers, encrypt=_知乎_session__encrypt)
+            prepared = _知乎_app_protocol_PreparedRequest(
+                body=intercepted.body,
+                headers=_知乎_api_headers_ApiHeaderMap.from_header_items(intercepted.header_items))
             guest = session._request('guest_token', _知乎_session_GUEST_TOKEN_URL, prepared, transport, float(timeout))
             session._collect_guest(guest, direct=True)
         if not session._access_token:
@@ -6193,6 +6318,25 @@ def _decode_response(result: _知乎_client_BookIdResult, status: int, body: str
 _知乎_client__decode_response = _decode_response
 del _decode_response
 
+def _会话失败错误(error_type, reason, detail, error):
+    """保留初始化的受控数字诊断，不保存异常对象、响应或票据。"""
+    result = error_type(reason, detail, getattr(error, 'http_status', None))
+    for name in ('error_code', 'business_status'):
+        value = getattr(error, name, None)
+        if type(value) is str and _知乎_client_re.fullmatch(r'-?[0-9]{1,11}', value):
+            value = int(value)
+        setattr(result, name, value if type(value) is int and abs(value) < 10**12 else None)
+    stage = getattr(error, 'stage', None)
+    result.request_stage = stage if type(stage) is str and stage in (
+        'new_flow_check', 'udid', 'udid_guest', 'guest_token', 'session_fields',
+        'fingerprint_config', 'fingerprint_register', 'fingerprint_update') else 'unknown'
+    name = type(error).__name__
+    result.source_error_type = name if name in (
+        'SessionBootstrapError', 'FingerprintBootstrapError') else 'Exception'
+    return result
+_知乎_client__会话失败错误 = _会话失败错误
+del _会话失败错误
+
 class ZhihuClient:
     """纯 Python 匿名客户端；无需传入账号、Cookie 或 headers。
 
@@ -6857,7 +7001,7 @@ class ZhihuClient:
         try:
             transport = self._signed_reader_transport()
         except (_知乎_client_SessionBootstrapError, _知乎_client_FingerprintBootstrapError) as error:
-            raise _知乎_client_StoryContentError('content_session_failed', '正文请求的匿名会话初始化失败', getattr(error, 'http_status', None)) from None
+            raise _知乎_client__会话失败错误(_知乎_client_StoryContentError, 'content_session_failed', '正文请求的匿名会话初始化失败', error) from None
         return _知乎_client_read_public_content(transport, result.book_id, result.section_id, self.timeout, _知乎_client_MAX_RESPONSE_BYTES, window_width=resolved_width, extra_query=extra_query, reader_context=reader_context)
 
     def get_catalog(self, bookid: str, *, max_pages: int=100, context: str='client'):
@@ -6878,7 +7022,7 @@ class ZhihuClient:
         try:
             transport = self._signed_reader_transport()
         except (_知乎_client_SessionBootstrapError, _知乎_client_FingerprintBootstrapError) as error:
-            raise StoryCatalogError('catalog_session_failed', '目录请求的匿名会话初始化失败', getattr(error, 'http_status', None)) from None
+            raise _知乎_client__会话失败错误(StoryCatalogError, 'catalog_session_failed', '目录请求的匿名会话初始化失败', error) from None
         return read_catalog(transport, bookid, self.timeout, _知乎_client_MAX_RESPONSE_BYTES, max_pages=max_pages)
 _知乎_client_ZhihuClient = ZhihuClient
 del ZhihuClient
