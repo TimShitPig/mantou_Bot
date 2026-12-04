@@ -1999,6 +1999,19 @@ async def 搜索小米(关键词: str, *, 需要数量: int = 20) -> list[dict[s
     return 结果[:需要数量]
 
 
+def _盐言单章去重身份(
+    项: dict[str, Any], *, 平台: str | None = None
+) -> tuple[str, str] | None:
+    if (平台 if 平台 is not None else 项.get("platform")) != "盐言":
+        return None
+    书号, 章号 = 项.get("book_id"), 项.get("section_id")
+    if (type(书号) is not str or type(章号) is not str
+            or not re.fullmatch(r"[0-9]{8,30}", 书号)
+            or not re.fullmatch(r"[0-9]{8,30}", 章号)):
+        return None
+    return 书号, 章号
+
+
 def _整理新增平台搜索结果(
     平台: str, 原始结果: Any, 需要数量: int
 ) -> list[dict[str, Any]]:
@@ -2017,21 +2030,23 @@ def _整理新增平台搜索结果(
         评分 = _安全浮点(书籍.get("score"))
         字数 = _安全整数热度(书籍.get("word_count"))
         热度 = _安全整数热度(书籍.get("heat"))
-        结果.append(
-            {
-                "status": 规范化找书状态(书籍, platform=平台),
-                "platform": 平台,
-                "book_id": 书籍编号,
-                "title": 书名,
-                "author": 作者,
-                "url": str(书籍.get("url") or ""),
-                "heat": 热度 or 计算热度排序值(评分=评分, 字数=字数),
-                "heat_text": "",
-                "score": 评分,
-                "read_count": 热度,
-                "word_count": 字数,
-            }
-        )
+        书目 = {
+            "status": 规范化找书状态(书籍, platform=平台),
+            "platform": 平台,
+            "book_id": 书籍编号,
+            "title": 书名,
+            "author": 作者,
+            "url": str(书籍.get("url") or ""),
+            "heat": 热度 or 计算热度排序值(评分=评分, 字数=字数),
+            "heat_text": "",
+            "score": 评分,
+            "read_count": 热度,
+            "word_count": 字数,
+        }
+        单章身份 = _盐言单章去重身份(书籍, 平台=平台)
+        if 单章身份 is not None:
+            书目["section_id"] = 单章身份[1]
+        结果.append(书目)
     return 结果[: max(1, int(需要数量 or 20))]
 
 
@@ -2507,9 +2522,9 @@ def _书籍优劣键(项: dict[str, Any]) -> tuple:
 
 
 def 去重合并(结果列表: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
-    """只合并相同显示书名与作者身份的结果，匹配键不参与去重。"""
+    """盐言单章按书号与章号合并，其他结果沿用显示书名与作者身份。"""
     合并: list[dict[str, Any]] = []
-    书名作者位置: dict[tuple[str, str], int] = {}
+    书名作者位置: dict[tuple[str, ...], int] = {}
     for 列表 in 结果列表:
         for 排名, 原项 in enumerate(列表):
             项 = dict(原项)
@@ -2526,7 +2541,8 @@ def 去重合并(结果列表: list[list[dict[str, Any]]]) -> list[dict[str, Any
             位次 = 位次 if type(位次) is int and 位次 >= 0 else 排名
             项["_platform_rank"] = 位次
             项["_source_ranks"] = {平台: 位次} if 平台 else {}
-            书名键 = (标题, 作者)
+            单章身份 = _盐言单章去重身份(项)
+            书名键 = ("盐言单章", *单章身份) if 单章身份 is not None else (标题, 作者)
             if 书名键 in 书名作者位置:
                 旧位 = 书名作者位置[书名键]
                 旧项 = 合并[旧位]

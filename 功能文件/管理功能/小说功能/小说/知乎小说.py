@@ -6414,13 +6414,18 @@ class ZhihuClient:
             return self._read_signed_object('https://api.zhihu.com/bazaar/mine/personal_v2')
 
     def search_novels(self, keyword: str, limit: int=20) -> dict:
-        """官方综合搜索原始结果；小说类别与同书身份由调用方逐条核对。"""
+        """App 内置轻量搜索的盐选专栏页；书章身份由调用方逐条核对。"""
         if type(keyword) is not str or not keyword.strip() or len(keyword) > 256 or any((ord(char) < 32 or 127 <= ord(char) <= 159 for char in keyword)):
             raise _知乎_client_StoryContentError('invalid_keyword', '搜索关键词格式不正确')
         if type(limit) is not int or not 1 <= limit <= 100:
             raise _知乎_client_StoryContentError('invalid_limit', '搜索数量格式不正确')
-        query = _知乎_client_urlencode((('correction', '1'), ('t', 'general'), ('q', keyword)))
-        payload = self._read_signed_object('https://api.zhihu.com/search_v3?' + query, api_version='3.0.65')
+        # 端点及分页来自官方 searchlite.html，album 来自 search_tabs_default_data.json。
+        # 仅取一页真实卡片，不把旧原生综合搜索的登录拒绝当作出口问题。
+        query = _知乎_client_urlencode((
+            ('correction', '1'), ('t', 'album'), ('q', keyword),
+            ('page', 'tiny'), ('offset', '0'), ('limit', '20')))
+        payload = self._read_signed_object(
+            'https://www.zhihu.com/api/v4/search_v3m?' + query, api_version='3.0.65')
         if not isinstance(payload.get('data'), list):
             raise _知乎_client_StoryContentError('invalid_response', '知乎返回了无效搜索结果', 200)
         if 'paging' in payload and (not isinstance(payload['paging'], dict)):
@@ -8963,6 +8968,33 @@ async def 获取知乎VIP书籍(来源: str, 配置: Any = None, *,
 def _搜索书目(item: Any) -> dict[str, Any] | None:
     if not isinstance(item, dict):
         return None
+    if item.get("type") == "knowledge_ad":
+        value = item.get("object")
+        if not isinstance(value, dict) or value.get("commodity_type") != "paid_column_chapter":
+            return None
+        body = value.get("body")
+        if not isinstance(body, dict):
+            return None
+        title = _清理文本(body.get("title"))
+        source = 解包知乎公开链接(value.get("url"))
+        urls = _付费链接(source)
+        if not title or len(title) > 500 or len(urls) != 1:
+            return None
+        book_id = urls[0].ids.get("book_id")
+        section_id = urls[0].ids.get("section_id")
+        if (not isinstance(book_id, str) or not re.fullmatch(r"[0-9]{8,30}", book_id)
+                or not isinstance(section_id, str) or not re.fullmatch(r"[0-9]{8,30}", section_id)
+                or type(value.get("commodity_id")) not in (str, int)
+                or str(value["commodity_id"]) != section_id):
+            return None
+        # body.authors 的「来自某合集」不是本章作者；不借合集或描述猜状态与字数。
+        return {
+            "title": title, "author": "未知", "intro": "", "status": "未知",
+            "platform": "盐言", "display_platform": "知乎",
+            "book_id": book_id, "section_id": section_id,
+            "url": f"https://story.zhihu.com/manuscript/paid_column/{book_id}/{section_id}",
+            "word_count": None,
+        }
     # App SearchResult 的 object 为业务对象，外层 id 是搜索行而非书号。
     value = item.get("object") if item.get("type") == "search_result" else item
     if not isinstance(value, dict):
@@ -9000,12 +9032,15 @@ async def 搜索小说(关键词: str, *, 需要数量: int = 20, 配置: Any = 
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
         raise 知乎小说错误("search", "invalid_response")
     result = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     for row in payload["data"]:
         book = _搜索书目(row)
-        if book is None or book["book_id"] in seen:
+        if book is None:
             continue
-        seen.add(book["book_id"])
+        identity = (book["book_id"], book.get("section_id") or "")
+        if identity in seen:
+            continue
+        seen.add(identity)
         result.append(book)
         if len(result) >= 需要数量:
             break
