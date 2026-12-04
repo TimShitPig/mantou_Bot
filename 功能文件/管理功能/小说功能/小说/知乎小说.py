@@ -3787,7 +3787,7 @@ _知乎_fingerprint___all__ = ['FingerprintSession', 'FingerprintBootstrapError'
 """
 import re as _知乎_parser_re
 from dataclasses import asdict as _知乎_parser_asdict, dataclass as _知乎_parser_dataclass, field as _知乎_parser_field
-from urllib.parse import parse_qs as _知乎_parser_parse_qs, quote as _知乎_parser_quote, unquote as _知乎_parser_unquote, urlsplit as _知乎_parser_urlsplit
+from urllib.parse import parse_qs as _知乎_parser_parse_qs, parse_qsl as _知乎_parser_parse_qsl, quote as _知乎_parser_quote, unquote as _知乎_parser_unquote, urlsplit as _知乎_parser_urlsplit
 _知乎_parser__URL_RE = _知乎_parser_re.compile("(?:https?://|zhihu://|zhvip://)[A-Za-z0-9\\-._~:/?#\\[\\]@!$&'()*+,;=%]*", _知乎_parser_re.IGNORECASE)
 _知乎_parser__ENCODED_URL_RE = _知乎_parser_re.compile("(?:https?|zhihu|zhvip)%3A%2F%2F[A-Za-z0-9\\-._~:/?#\\[\\]@!$&'()*+,;=%]*", _知乎_parser_re.IGNORECASE)
 _知乎_parser__TRAILING_PUNCT = set('。，、；：！？）】》」』”’,.;:!?)]}>"\'…')
@@ -3922,6 +3922,22 @@ def _parse_one(url: str, raw_snippet: str) -> _知乎_parser_LinkMatch:
         return _知乎_parser__unmatched(raw_snippet, f'{scheme}:// 深链路径无法推导资源类型', url=url, link_form='deeplink', source_form='deeplink')
     if host not in _知乎_parser__ZHIHU_HOSTS:
         return _知乎_parser__unmatched(raw_snippet, '非知乎域名', url=url, link_form='unknown', source_form='unknown')
+    if host == 'link.zhihu.com':
+        target = _知乎_parser__unwrap_target(url)
+        if target is None:
+            return _知乎_parser__unmatched(raw_snippet, '知乎包装链接没有唯一受支持的官方目标', url=url, link_form='short_link', source_form='short_link')
+        result = _知乎_parser__parse_one(target, raw_snippet)
+        result.notes.insert(0, '仅本地解开官方 target 包装，目标查询串保持原样')
+        return result
+    if (scheme == 'https' and split.netloc.lower() == 'story.zhihu.com'
+            and not split.fragment):
+        landing = _知乎_parser_re.fullmatch('/mvip/polymeric/content/([0-9]{8,30})/?', split.path)
+        if landing:
+            return _知乎_parser_LinkMatch(
+                status='matched', source_form='web', link_form='paid_landing',
+                resource_type='paid_landing', ids={'content_id': landing.group(1)},
+                raw_url=raw_snippet, url=url, matched_text=raw_snippet,
+                notes=['官方聚合落地页须读取其明确章节目标，入口内容编号不是书号'])
     if _知乎_parser__is_paid_share(host, split.path):
         return _知乎_parser__paid_share_match(url, raw_snippet)
     paid_ids = _知乎_parser__paid_ids_from_path(split.path, allow_xen=scheme == 'https' and split.netloc.lower() == 'www.zhihu.com')
@@ -3936,6 +3952,56 @@ def _parse_one(url: str, raw_snippet: str) -> _知乎_parser_LinkMatch:
     return _知乎_parser__unmatched(raw_snippet, '知乎域名但路径无法解析出资源类型', url=url, link_form='web', source_form='unknown')
 _知乎_parser__parse_one = _parse_one
 del _parse_one
+
+def _unwrap_target(url: str) -> str | None:
+    """最多解四层官方 target；每层只做一次表单解码，不访问网络。"""
+    seen = set()
+    current = url
+    for depth in range(5):
+        if (not isinstance(current, str) or not current or len(current) > 16384
+                or any(ord(char) <= 32 or ord(char) == 127 for char in current)
+                or current in seen):
+            return None
+        seen.add(current)
+        try:
+            parts = _知乎_parser_urlsplit(current)
+            if (parts.scheme.lower() != 'https' or parts.username is not None
+                    or parts.password is not None or parts.port not in (None, 443)
+                    or parts.fragment):
+                return None
+            host = (parts.hostname or '').lower()
+            if host == 'link.zhihu.com':
+                if depth == 4 or parts.path not in ('', '/'):
+                    return None
+                params = _知乎_parser_parse_qsl(parts.query, keep_blank_values=True, max_num_fields=64)
+                targets = [value for name, value in params if name == 'target']
+                if len(targets) != 1:
+                    return None
+                current = targets[0]
+                continue
+        except (TypeError, ValueError):
+            return None
+        if host not in _知乎_parser__ZHIHU_HOSTS:
+            return None
+        match = _知乎_parser__parse_one(current, current)
+        if not match.matched:
+            return None
+        if match.resource_type == 'paid_landing':
+            return current
+        if (match.resource_type == 'paid_content'
+                and host in {'zhihu.com', 'www.zhihu.com', 'm.zhihu.com',
+                             'story.zhihu.com', 'soia.zhihu.com', 'oia.zhihu.com'}):
+            return current
+        if (match.resource_type == 'article' and host == 'zhuanlan.zhihu.com'
+                and _知乎_parser_re.fullmatch('/p/[0-9]{1,30}/?', parts.path)):
+            return current
+        if (match.resource_type == 'answer' and host in {'zhihu.com', 'www.zhihu.com', 'm.zhihu.com'}
+                and _知乎_parser_re.fullmatch('/question/[0-9]{1,30}/answer/[0-9]{1,30}/?', parts.path)):
+            return current
+        return None
+    return None
+_知乎_parser__unwrap_target = _unwrap_target
+del _unwrap_target
 
 def _resource_from_web_path(path: str) -> tuple[str, dict[str, str]] | None:
     """把网页 path 转为 (resource_type, ids)；无法识别返回 None。"""
@@ -8324,16 +8390,167 @@ def _知乎公开换票传输(url: str, data: bytes | None, headers: Any, timeou
     return result
 
 
+def 解包知乎公开链接(来源: str) -> str:
+    """本地提取唯一受支持来源，官方 target 包装不会改写内层票据。"""
+    if type(来源) is not str or not 来源 or len(来源) > 16384:
+        return ""
+    matches = [item for item in _知乎_parser_parse(来源).matches
+               if item.matched and item.resource_type in
+               {"paid_content", "paid_landing", "article", "answer"}]
+    if len(matches) != 1:
+        return ""
+    source = matches[0].url
+    try:
+        parts = _知乎_parser_urlsplit(source)
+        if (parts.username is not None or parts.password is not None
+                or parts.fragment):
+            return ""
+        if parts.scheme.lower() in {"zhihu", "zhvip"}:
+            return source if matches[0].resource_type == "paid_content" else ""
+    except (TypeError, ValueError):
+        return ""
+    return _知乎_parser__unwrap_target(source) or ""
+
+
+class _知乎聚合落地页解析器(_知乎_content_HTMLParser):
+    """只读取官方 textarea#resolved，不执行或采集页面其他内容。"""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.count = 0
+        self.active = False
+        self.invalid = False
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if self.active:
+            self.invalid = True
+        if any(name == "id" and value == "resolved" for name, value in attrs):
+            self.count += 1
+            names = [name for name, _ in attrs]
+            if (tag != "textarea" or len(set(names)) != len(names)
+                    or names.count("hidden") != 1):
+                self.invalid = True
+            self.active = tag == "textarea"
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if self.active:
+            self.invalid = True
+            self.active = False
+
+    def handle_endtag(self, tag):
+        if self.active:
+            if tag == "textarea":
+                self.active = False
+            else:
+                self.invalid = True
+
+    def handle_data(self, data):
+        if self.active:
+            self.parts.append(data)
+
+    def handle_comment(self, data):
+        if self.active:
+            self.invalid = True
+
+    def handle_pi(self, data):
+        if self.active:
+            self.invalid = True
+
+    def 目标(self, body: bytes) -> str:
+        self.feed(body.decode("utf-8", "strict"))
+        self.close()
+        if self.count != 1 or self.active or self.invalid or not self.parts:
+            raise ValueError("invalid_landing_container")
+
+        def unique_pairs(pairs):
+            value = {}
+            for name, item in pairs:
+                if name in value:
+                    raise ValueError("duplicate_landing_field")
+                value[name] = item
+            return value
+
+        value = _知乎_client_json.loads(
+            "".join(self.parts), object_pairs_hook=unique_pairs,
+            parse_constant=_知乎_client__reject_nonfinite_json)
+        if (not isinstance(value, dict) or value.get("name") != "kocApps~polymeric-content"
+                or type(value.get("status")) is not int or value["status"] != 200):
+            raise ValueError("invalid_landing_schema")
+        for key in ("appContext", "contentData", "data"):
+            value = value.get(key)
+            if not isinstance(value, dict):
+                raise ValueError("invalid_landing_schema")
+        target = value.get("url")
+        if not isinstance(target, str) or _知乎_parser__unwrap_target(target) != target:
+            raise ValueError("invalid_landing_target")
+        parts = _知乎_parser_urlsplit(target)
+        if (parts.hostname not in {"story.zhihu.com", "soia.zhihu.com", "oia.zhihu.com"}
+                or not _知乎_parser_re.fullmatch(
+                    "/manuscript/paid_column/[0-9]{8,30}/[0-9]{8,30}/?", parts.path)):
+            raise ValueError("invalid_landing_chapter")
+        return target
+
+
+def _读取知乎聚合章节来源(来源: str) -> tuple[str | None, str | None, int | None]:
+    """匿名直连已验证的官方落地页，15秒/1MiB完整读取且禁止跳转。"""
+    status = None
+    deadline = time.monotonic() + 15
+    try:
+        parts = _知乎_parser_urlsplit(来源)
+        if (parts.scheme.lower() != "https" or parts.netloc.lower() != "story.zhihu.com"
+                or parts.fragment or not _知乎_parser_re.fullmatch(
+                    "/mvip/polymeric/content/[0-9]{8,30}/?", parts.path)):
+            return None, "invalid_input", None
+        opener = _知乎_client_urllib.request.build_opener(
+            _知乎_client_urllib.request.ProxyHandler({}), _知乎_client__NoRedirect())
+        request = _知乎_client_urllib.request.Request(来源, headers={
+            "Accept": "text/html", "User-Agent": "Mozilla/5.0 (compatible; MantouBot)"})
+        with opener.open(request, timeout=15) as response:
+            status = response.status
+            if type(status) is not int or status != 200:
+                return None, "http_error", status if type(status) is int else None
+            if response.geturl() != 来源:
+                return None, "protocol_error", status
+            body = _知乎分享有限读取(response, deadline, 1024 * 1024)
+        return _知乎聚合落地页解析器().目标(body), None, status
+    except _知乎_client_urllib.error.HTTPError as error:
+        status = error.code if type(error.code) is int else None
+        error.close()
+        return None, "http_error", status
+    except _知乎_client__ResponseTooLarge:
+        return None, "response_too_large", status
+    except (ValueError, TypeError, UnicodeError):
+        return None, "invalid_response", status
+    except Exception:
+        return None, "network_error", status
+
+
 def 转换知乎公开分享(来源: str) -> _知乎_client_BookIdResult:
-    """明文编号离线解析；公开票据直连403后使用内置预检代理，绝不携带账号。"""
-    if type(来源) is not str:
+    """明文离线解析，官方落地页直连解析；仅公开换票403可使用代理。"""
+    if type(来源) is not str or not 来源.strip() or len(来源) > 16384:
         return _知乎_client_BookIdResult(
             url="", reason="invalid_input", detail="请提供一条知乎分享链接"
         )
+    source = 解包知乎公开链接(来源) or 来源
     context = _新知乎公开上下文()
-    result = context._client.decode(来源)
+    matches = [item for item in _知乎_parser_parse(source).matches
+               if item.matched and item.resource_type == "paid_landing"]
+    if len(matches) == 1 and matches[0].url == source:
+        target, reason, status = _读取知乎聚合章节来源(source)
+        if target is None:
+            result = _知乎_client_BookIdResult(
+                url=source, reason=reason, http_status=status,
+                detail="官方落地页未返回有效的章节链接")
+        else:
+            source = target
+            result = context._client.decode(source)
+    else:
+        result = context._client.decode(source)
     # 非 dataclass 字段，官方 to_dict/asdict 不会序列化访客票据或客户端。
     result._public_context = context
+    result._resolved_source = source
     return result
 
 
@@ -8463,7 +8680,7 @@ def _付费链接(source: Any) -> list[Any]:
     if not isinstance(source, str):
         return []
     return [item for item in parse(source).matches
-            if item.matched and item.resource_type == "paid_content"]
+            if item.matched and item.resource_type in {"paid_content", "paid_landing"}]
 
 
 def 提取知乎小说来源(文本: Any) -> str:
@@ -8493,8 +8710,8 @@ def 提取知乎小说来源(文本: Any) -> str:
                 return ""
             return f"https://story.zhihu.com/manuscript/paid_column/{book_id}/{section_id}"
         return f"https://www.zhihu.com/xen/market/remix/paid_column/{book_id}"
-    # 只有完整的付费分享路径才保留不透明票据，普通短链不会进入此分支。
-    return match.url if match.link_form == "paid_share" else ""
+    # 落地页须在线读取真实章节目标；入口内容编号不能作为书号。
+    return match.url if match.link_form in {"paid_share", "paid_landing"} else ""
 
 
 async def _校验快照(snapshot: dict[str, Any], config: Any) -> None:

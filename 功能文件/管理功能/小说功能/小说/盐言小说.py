@@ -725,9 +725,33 @@ def _知乎App链接来源(来源: str) -> str:
     return 内链
 
 
+async def _解析盐言下载来源(来源: str) -> tuple[str, Any]:
+    from . import 知乎小说
+    原分享 = _知乎App链接来源(来源)
+    来源 = 知乎小说.解包知乎公开链接(原分享) or 原分享
+    已解析结果 = None
+    if 知乎小说.提取知乎小说来源(来源):
+        已解析结果 = await 知乎小说.转换知乎小说链接(来源)
+        if getattr(已解析结果, "ok", None) is True and getattr(已解析结果, "resource_type", None) == "paid_content":
+            书号 = getattr(已解析结果, "book_id", None)
+            章节号 = getattr(已解析结果, "section_id", None)
+            if (not isinstance(书号, str) or not re.fullmatch(r"[0-9]{1,32}", 书号)
+                    or (章节号 is not None and (not isinstance(章节号, str) or not re.fullmatch(r"[0-9]{1,32}", 章节号)))):
+                raise 知乎小说.知乎小说错误("link", "invalid_response")
+            # 同一次公开换票结果供两条正文通道复用，不重复消耗分享票据。
+            来源 = (f"https://story.zhihu.com/manuscript/paid_column/{书号}/{章节号}" if 章节号
+                  else f"https://www.zhihu.com/xen/market/remix/paid_column/{书号}")
+        else:
+            实际来源 = getattr(已解析结果, "_resolved_source", None)
+            if isinstance(实际来源, str) and 知乎小说.解包知乎公开链接(实际来源) == 实际来源:
+                来源 = 实际来源
+    return 来源, 已解析结果
+
+
 async def 获取盐言正文(来源: str, 配置: Any = None) -> dict[str, Any]:
     from . import 知乎小说
-    App书籍 = await 知乎小说.获取知乎VIP书籍(_知乎App链接来源(来源), 配置)
+    来源, 已解析结果 = await _解析盐言下载来源(来源)
+    App书籍 = await 知乎小说.获取知乎VIP书籍(来源, 配置, 已解析结果=已解析结果)
     if App书籍 is not None:
         return App书籍
     async with _创建盐言会话() as session:
@@ -786,23 +810,11 @@ async def 生成下载回复流(event: Any, 来源: str, 配置: Any = None) -> 
     阶段 = "app_request"
     try:
         from . import 知乎小说
-        App来源 = _知乎App链接来源(来源)
-        已解析结果 = None
-        if 知乎小说.提取知乎小说来源(App来源):
-            阶段 = "link"
-            已解析结果 = await 知乎小说.转换知乎小说链接(App来源)
-            if getattr(已解析结果, "ok", None) is True and getattr(已解析结果, "resource_type", None) == "paid_content":
-                书号 = getattr(已解析结果, "book_id", None)
-                章节号 = getattr(已解析结果, "section_id", None)
-                if (not isinstance(书号, str) or not re.fullmatch(r"[0-9]{1,32}", 书号)
-                        or (章节号 is not None and (not isinstance(章节号, str) or not re.fullmatch(r"[0-9]{1,32}", 章节号)))):
-                    raise 知乎小说.知乎小说错误("link", "invalid_response")
-                # 公开换票结果同时交给新正文通道和旧流程，不能重复消耗同一分享票据。
-                来源 = (f"https://story.zhihu.com/manuscript/paid_column/{书号}/{章节号}" if 章节号
-                      else f"https://www.zhihu.com/xen/market/remix/paid_column/{书号}")
-                专栏编号 = _解析知乎盐言专栏编号(来源)
-                App来源 = 来源
-        App书籍 = await 知乎小说.获取知乎VIP书籍(App来源, 配置, 已解析结果=已解析结果)
+        阶段 = "link"
+        来源, 已解析结果 = await _解析盐言下载来源(来源)
+        专栏编号 = _解析知乎盐言专栏编号(来源)
+        阶段 = "app_request"
+        App书籍 = await 知乎小说.获取知乎VIP书籍(来源, 配置, 已解析结果=已解析结果)
         if App书籍 is not None:
             阶段 = "app_delivery"
             async for 回复 in _交付盐言书籍(event, App书籍, 配置):
@@ -1126,7 +1138,7 @@ def _是知乎原始分享链接(值: str) -> bool:
         地址 = urlsplit(值)
         return (
             地址.scheme.lower() == "https"
-            and 地址.netloc.lower() == "soia.zhihu.com"
+            and 地址.netloc.lower() in {"soia.zhihu.com", "oia.zhihu.com"}
             and 地址.path == "/km_paid_content/share"
             and not 地址.fragment
         )
@@ -1229,15 +1241,35 @@ def 提取盐言链接(值: Any) -> str:
         return 候选专栏页
     文本 = html.unescape(str(值)).replace("\\/", "/")
     原文本 = 文本
+    from . import 知乎小说
     for 次数 in range(3):
         # 按整条 URL 检查，兼容原始分享/包装链接并保留票据的 +/% 字节。
         for 匹配 in 知乎分享链接正则.finditer(文本):
             链接 = 匹配.group(0).rstrip("`)]}>，。；;！!")
+            try:
+                是官方包装 = (urlsplit(链接).hostname or "").lower() == "link.zhihu.com"
+            except ValueError:
+                是官方包装 = False
+            if 是官方包装:
+                内层来源 = 知乎小说.解包知乎公开链接(链接)
+                有效来源 = (知乎小说.提取知乎小说来源(内层来源)
+                        or (内层来源 if 解析知乎文章编号(内层来源) else ""))
+                if 有效来源:
+                    if not _解析知乎盐言专栏编号(有效来源):
+                        return 有效来源
+                    if not 候选专栏页:
+                        候选专栏页 = 有效来源
+                # 被拒绝的包装不能再经全局解码后捞出内层章节绕过校验。
+                文本 = 文本.replace(匹配.group(0), " ", 1)
+                continue
             if _知乎分享提取来源(链接):
                 return 链接
             专栏候选 = 链接.partition("](")[0]
             if not 候选专栏页 and _解析知乎盐言专栏编号(专栏候选):
                 候选专栏页 = 专栏候选
+            if not _是盐言链接(链接) and not 知乎小说.提取知乎小说来源(链接):
+                # 任意外链中夹带知乎地址，也不能被后续整段解码当作来源。
+                文本 = 文本.replace(匹配.group(0), " ", 1)
         if 次数 == 2:
             break
         解码 = unquote(文本)
@@ -1250,8 +1282,11 @@ def 提取盐言链接(值: Any) -> str:
             return 链接
     if 候选专栏页:
         return 候选专栏页
-    from . import 知乎小说
-    return 知乎小说.提取知乎小说来源(原文本)
+    小说来源 = 知乎小说.提取知乎小说来源(原文本)
+    if 小说来源:
+        return 小说来源
+    文章来源 = 知乎小说.解包知乎公开链接(原文本)
+    return 文章来源 if 解析知乎文章编号(文章来源) else ""
 
 
 def 提取直接盐言来源(命令文本: Any) -> str | None:
