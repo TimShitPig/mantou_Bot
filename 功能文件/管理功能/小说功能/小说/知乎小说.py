@@ -7303,7 +7303,7 @@ async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = ""
     if not isinstance(手机号, str) or not re.fullmatch(r"(?:1[3-9][0-9]{9}|\+[1-9][0-9]{6,18})", 手机号):
         raise 知乎账号错误("invalid_input")
     phone = format_login_phone(手机号); token = _新操作(bound, owner)
-    attempt_id = 尝试ID; item = None; admitted = False
+    attempt_id = 尝试ID; item = None; admitted = False; admission_deadline = 0.0
     async with _锁(bound):
         try:
             _要求有效(配置, bound, token, 授权校验)
@@ -7318,8 +7318,8 @@ async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = ""
             else:
                 client = _新客户端()
             await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
-            def send():
-                nonlocal admitted
+            def admit():
+                nonlocal admitted, admission_deadline
                 _要求有效(配置, bound, token, 授权校验)
                 # 官方成功、挑战、拒绝和结果未知都保留原 60 秒冷却，不自动重放。
                 with _发码锁:
@@ -7331,9 +7331,39 @@ async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = ""
                             _发码冷却.pop(key, None)
                     if len(_发码冷却) >= 2048:
                         raise 知乎账号错误("sms_cooldown")
-                    _发码冷却[cooldown_key] = now + 60
+                    admission_deadline = now + 60
+                    _发码冷却[cooldown_key] = admission_deadline
                 _要求有效(配置, bound, token, 授权校验)
                 admitted = True
+            await _调用(admit)
+            if item is None:
+                # 官方首次发码先检查 /captcha；与拒绝后的检查分开，不能据后者重发。
+                def check():
+                    _要求有效(配置, bound, token, 授权校验)
+                    return client.check_login_captcha()
+                check_payload = await _调用(check)
+                await _核对登录操作(配置, bound, owner, token, 授权校验, raw)
+                shown = check_payload.get("show_captcha") if isinstance(check_payload, dict) else None
+                if type(shown) is not bool:
+                    raise _知乎_app_login_LoginError("invalid_response", stage="captcha_check", http_status=200)
+                if shown:
+                    attempt_id, item = _保存登录短会话(bound, owner, raw, client,
+                        method="sms", username=phone, phase="auth_digits")
+                    item.update(sms_sent=False, captcha_required=True, captcha_checked=True,
+                                captcha_verified=False)
+                    return await _返回登录验证图(配置, bound, owner, token, 授权校验,
+                        raw, attempt_id, item)
+            def send():
+                _要求有效(配置, bound, token, 授权校验)
+                with _发码锁:
+                    cooldown_key = (owner, bound["appid"])
+                    deadline = _发码冷却.get(cooldown_key, 0)
+                    if (deadline > admission_deadline
+                            or (cooldown_key not in _发码冷却 and len(_发码冷却) >= 2048)):
+                        raise 知乎账号错误("sms_cooldown")
+                    # 慢预检不消耗真实发码间隔；更晚准入已接管时旧操作不能提交。
+                    _发码冷却[cooldown_key] = max(deadline, time.monotonic() + 60)
+                _要求有效(配置, bound, token, 授权校验)
                 if item is not None:
                     item["captcha_verified"] = False
                 payload = client.request_auth_digits(phone)
