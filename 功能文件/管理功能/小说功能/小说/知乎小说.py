@@ -8689,26 +8689,53 @@ _知乎请求分类 = frozenset({
     "account_session_required", "service_rejected", "self_profile_http_error",
     "self_profile_api_error", "self_profile_network_error", "invalid_self_profile_response",
 })
+_知乎底层阶段 = frozenset({
+    "new_flow_check", "udid", "udid_guest", "guest_token", "session_fields",
+    "fingerprint_config", "fingerprint_register", "fingerprint_update",
+    "search_get", "unknown",
+})
+_知乎错误类型 = frozenset({
+    "知乎小说错误", "知乎账号错误", "LoginError", "StoryContentError", "StoryCatalogError",
+    "BookIdResolutionError", "SessionBootstrapError", "FingerprintBootstrapError",
+    "平台执行错误", "TimeoutError", "ConnectionError", "OSError",
+    "ValueError", "TypeError", "RuntimeError", "Exception",
+})
 
 
 class 知乎小说错误(RuntimeError):
     """只保留受控阶段、分类与数字；异常字符串不包含远端原文。"""
 
-    def __init__(self, stage: str, category: str, http_status: Any = None, code: Any = None):
+    def __init__(self, stage: str, category: str, http_status: Any = None, code: Any = None,
+                 *, request_stage: Any = None, source_error_type: Any = None,
+                 business_status: Any = None, retry_after: Any = None):
         self.stage = stage if stage in _知乎请求阶段 else "scope"
         self.category = category if category in _知乎请求分类 else "request_failed"
         self.http_status = http_status if type(http_status) is int and 100 <= http_status <= 599 else None
         self.code = code if type(code) is int and abs(code) < 10**12 else None
+        self.request_stage = request_stage if type(request_stage) is str and request_stage in _知乎底层阶段 else "unknown"
+        self.source_error_type = source_error_type if type(source_error_type) is str and source_error_type in _知乎错误类型 else "Exception"
+        self.business_status = business_status if type(business_status) is int and abs(business_status) < 10**12 else None
+        self.retry_after = retry_after if type(retry_after) is int and 0 <= retry_after <= 60 else None
         super().__init__("知乎小说请求失败")
 
 
 def _固定错误(stage: str, error: Exception) -> 知乎小说错误:
     if isinstance(error, 知乎小说错误):
         return error
-    reason = getattr(error, "reason", None)
+    reason = getattr(error, "category", None) or getattr(error, "reason", None)
+    request_stage = getattr(error, "request_stage", None)
+    if type(request_stage) is not str or request_stage not in _知乎底层阶段:
+        request_stage = getattr(error, "stage", None)
+    if request_stage is None and stage == "search" and isinstance(error, _知乎_client_StoryContentError):
+        request_stage = "search_get"
+    source_type = getattr(error, "source_error_type", None)
+    if type(source_type) is not str or source_type not in _知乎错误类型:
+        source_type = type(error).__name__
     return 知乎小说错误(stage, reason if type(reason) is str and reason in _知乎请求分类 else "request_failed",
                          getattr(error, "http_status", None),
-                         getattr(error, "error_code", None))
+                         getattr(error, "error_code", None),
+                         request_stage=request_stage, source_error_type=source_type,
+                         business_status=getattr(error, "business_status", None))
 
 
 def 获取知乎请求错误诊断(error: BaseException, fallback_stage: str = "unknown") -> dict[str, Any]:
@@ -8723,17 +8750,22 @@ def 获取知乎请求错误诊断(error: BaseException, fallback_stage: str = "
     status = getattr(error, "http_status", None)
     code = getattr(error, "code", None) if isinstance(error, 知乎小说错误) else getattr(error, "error_code", None)
     error_type = type(error).__name__
+    request_stage = getattr(error, "request_stage", None)
+    if type(request_stage) is not str or request_stage not in _知乎底层阶段:
+        request_stage = stage if type(stage) is str and stage in _知乎底层阶段 else "unknown"
+    source_type = getattr(error, "source_error_type", None)
+    business_status = getattr(error, "business_status", None)
+    retry_after = getattr(error, "retry_after", None)
     return {
         "stage": stage if type(stage) is str and stage in stages else fallback_stage if type(fallback_stage) is str and fallback_stage in stages else "unknown",
         "category": category if type(category) is str and category in _知乎请求分类 else "unknown",
         "http_status": status if type(status) is int and 100 <= status <= 599 else None,
         "code": code if type(code) is int and abs(code) < 10**12 else None,
-        "error_type": error_type if error_type in {
-            "知乎小说错误", "知乎账号错误", "LoginError", "StoryContentError", "StoryCatalogError",
-            "BookIdResolutionError", "SessionBootstrapError", "FingerprintBootstrapError",
-            "平台执行错误", "TimeoutError", "ConnectionError", "OSError",
-            "ValueError", "TypeError", "RuntimeError",
-        } else "Exception",
+        "error_type": error_type if error_type in _知乎错误类型 else "Exception",
+        "request_stage": request_stage,
+        "source_error_type": source_type if type(source_type) is str and source_type in _知乎错误类型 else error_type if error_type in _知乎错误类型 else "Exception",
+        "business_status": business_status if type(business_status) is int and abs(business_status) < 10**12 else None,
+        "retry_after": retry_after if type(retry_after) is int and 0 <= retry_after <= 60 else None,
     }
 
 
@@ -8974,7 +9006,8 @@ async def _请求(snapshot: dict[str, Any], config: Any, stage: str,
         return result
 
 
-async def _公开调用(stage: str, action: Callable[[], Any]) -> Any:
+async def _公开调用(stage: str, action: Callable[[], Any], *,
+              _取消事件: Any = None) -> Any:
     """独立公开只读操作；取消排队工作，已发送操作收尾且不重放。"""
     gate = threading.Lock()
     state = {"started": False, "cancelled": False}
@@ -8996,6 +9029,8 @@ async def _公开调用(stage: str, action: Callable[[], Any]) -> Any:
     try:
         ok, result = await asyncio.shield(task)
     except asyncio.CancelledError:
+        if _取消事件 is not None:
+            _取消事件.set()
         with gate:
             state["cancelled"] = True
             started = state["started"]
@@ -9332,16 +9367,125 @@ def _搜索书目(item: Any) -> dict[str, Any] | None:
     }
 
 
+_知乎搜索状态 = globals().get("_知乎搜索状态")
+if _知乎搜索状态 is None:
+    _知乎搜索状态 = {"lock": threading.RLock(), "entries": {}}
+_知乎搜索代次 = object()
+_知乎搜索作用域上限 = 32
+_知乎搜索拒绝冷却秒数 = 60
+
+
+def _知乎搜索作用域(配置: Any) -> tuple[str, str]:
+    # 只复用公开游客，不要求配置个人账号或数据库，也不读取其运行状态。
+    appid = 配置.get("__mantou_bot_appid__") if isinstance(配置, dict) else getattr(配置, "机器人AppID", None)
+    appid = appid if type(appid) is str and re.fullmatch(r"[0-9]{4,32}", appid) else "public"
+    try:
+        db = 获取数据库配置(配置) if 配置 is not None else {}
+        database_key = hashlib.sha256(json.dumps(
+            db, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest() if isinstance(db, dict) and db else "no_database"
+    except Exception:
+        # 公开搜索不因可选的数据库配置不可用而借用个人身份。
+        database_key = "no_database"
+    return database_key, appid
+
+
+def _执行知乎公开搜索(keyword: str, limit: int, scope: tuple[str, str],
+              cancel_event: Any = None) -> dict:
+    def check_cancelled():
+        if cancel_event is not None and cancel_event.is_set():
+            raise asyncio.CancelledError
+
+    check_cancelled()
+    state = _知乎搜索状态
+    with state["lock"]:
+        entries = state["entries"]
+        entry = entries.get(scope)
+        if entry is None:
+            if len(entries) >= _知乎搜索作用域上限:
+                candidates = [(key, item) for key, item in entries.items()
+                              if not item["active"] and item["cooldown_until"] <= time.monotonic()]
+                if not candidates:
+                    raise 知乎小说错误("search", "request_failed", request_stage="search_get")
+                key, _ = min(candidates, key=lambda pair: pair[1]["last_used"])
+                del entries[key]
+            entry = entries[scope] = {
+                "lock": threading.Lock(), "context": None, "epoch": None,
+                "active": 0, "last_used": time.monotonic(),
+                "cooldown_until": 0.0, "refusal": None,
+            }
+        # 排队者也持有引用，不能被容量清理换成另一把锁或新游客。
+        entry["active"] += 1
+    acquired = False
+    try:
+        while not acquired:
+            check_cancelled()
+            acquired = entry["lock"].acquire(timeout=0.1)
+        check_cancelled()
+        now = time.monotonic()
+        if entry["cooldown_until"] > now and entry["refusal"] is not None:
+            refusal = entry["refusal"]
+            raise 知乎小说错误(
+                "search", refusal["category"], refusal["http_status"], refusal["code"],
+                request_stage=refusal["request_stage"],
+                source_error_type=refusal["source_error_type"],
+                business_status=refusal["business_status"],
+                retry_after=min(60, max(1, math.ceil(entry["cooldown_until"] - now))),
+            )
+        # 冷却先于新代次检查，热重载不能通过创建新游客跳过明确拒绝。
+        if entry["epoch"] is not _知乎搜索代次 or entry["context"] is None:
+            entry["context"] = _新知乎公开上下文()
+            entry["epoch"] = _知乎搜索代次
+        context = entry["context"]
+        context._校验个人隔离()
+        original_direct = context._direct
+
+        def direct(url, data, headers, timeout):
+            check_cancelled()
+            return original_direct(url, data, headers, timeout)
+
+        context._direct = direct
+        try:
+            check_cancelled()
+            payload = context._client.search_novels(keyword, limit=limit)
+        except Exception as error:
+            fixed = _固定错误("search", error)
+            if fixed.http_status in (401, 403, 429, 451):
+                # 仅保存受控标量，不能缓存异常对象、响应或含票据的堆栈。
+                diagnostic = 获取知乎请求错误诊断(fixed, fallback_stage="search")
+                entry["refusal"] = {name: diagnostic[name] for name in (
+                    "category", "http_status", "code", "request_stage",
+                    "source_error_type", "business_status",
+                )}
+                entry["cooldown_until"] = max(
+                    entry["cooldown_until"],
+                    time.monotonic() + _知乎搜索拒绝冷却秒数,
+                )
+            raise fixed from None
+        finally:
+            context._direct = original_direct
+        entry["refusal"] = None
+        entry["cooldown_until"] = 0.0
+        return payload
+    finally:
+        if acquired:
+            entry["lock"].release()
+        with state["lock"]:
+            entry["active"] -= 1
+            entry["last_used"] = time.monotonic()
+
+
 async def 搜索小说(关键词: str, *, 需要数量: int = 20, 配置: Any = None) -> list[dict[str, Any]]:
     keyword = 关键词.strip() if isinstance(关键词, str) else ""
     if not keyword or len(keyword) > 200:
         return []
     if type(需要数量) is not int or not 1 <= 需要数量 <= 100:
         raise 知乎小说错误("search", "invalid_input")
-    context = _新知乎公开上下文()
+    scope = _知乎搜索作用域(配置)
+    cancelled = threading.Event()
     payload = await _公开调用(
-        "search", lambda: context._client.search_novels(
-            keyword, limit=需要数量))
+        "search", lambda: _执行知乎公开搜索(
+            keyword, 需要数量, scope, cancelled), _取消事件=cancelled)
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
         raise 知乎小说错误("search", "invalid_response")
     result = []

@@ -2224,11 +2224,15 @@ async def 搜索知乎(关键词: str, *, 需要数量: int = 20, 配置: Any = 
         获取诊断 = getattr(知乎小说, "获取知乎请求错误诊断", None)
         诊断 = 获取诊断(exc, fallback_stage="search") if callable(获取诊断) else {}
         logger.warning(
-            "知乎找书失败：阶段=%s, 错误类型=%s, 错误分类=%s, HTTP状态=%s, 业务码=%s",
-            诊断.get("stage", "search"), 诊断.get("error_type", type(exc).__name__),
+            "知乎找书失败：阶段=%s, 请求步骤=%s, 错误类型=%s, 底层类型=%s, 错误分类=%s, HTTP状态=%s, 业务码=%s, 业务状态=%s, 本地冷却秒数=%s",
+            诊断.get("stage", "search"), 诊断.get("request_stage", "unknown"),
+            诊断.get("error_type", type(exc).__name__),
+            诊断.get("source_error_type", "Exception"),
             诊断.get("category", "unknown"),
             诊断.get("http_status") if 诊断.get("http_status") is not None else "none",
             诊断.get("code") if 诊断.get("code") is not None else "none",
+            诊断.get("business_status") if 诊断.get("business_status") is not None else "none",
+            诊断.get("retry_after") if 诊断.get("retry_after") is not None else "none",
         )
         raise _找书平台查询错误("search_unavailable") from None
 
