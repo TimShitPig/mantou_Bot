@@ -32,6 +32,28 @@ def _头像地址(value: Any) -> str:
     return value if re.fullmatch(pattern, value, flags=re.I) else ""
 
 
+def _会员展示(data: Any, configured: bool) -> dict:
+    data = data if isinstance(data, dict) else {}
+    available = configured and data.get('available') is True
+    text = data.get('vip_expires_text')
+    if (type(text) is not str or not text.strip() or len(text) > 256
+            or len(text.encode('utf-8', errors='replace')) > 1024
+            or any(ord(char) < 32 or 127 <= ord(char) <= 159 or 0xD800 <= ord(char) <= 0xDFFF for char in text)):
+        text = ''
+    kind, stamp, code = data.get('vip_type'), data.get('checked_at'), data.get('vip_type_code')
+    valid_stamp = type(stamp) is int and 0 < stamp <= 253402300799
+    current = available and data.get('is_current') is True and valid_stamp
+    return {
+        'available': available, 'is_current': current, 'historical': available and not current,
+        'avatar_url': _头像地址(data.get('avatar_url')) if available else '',
+        'is_vip': data.get('is_vip') if available and type(data.get('is_vip')) is bool else None,
+        'vip_type': kind if available and type(kind) is int and -(2 ** 31) <= kind < 2 ** 31 else None,
+        'vip_type_code': code if available and type(code) is str and code in {'guest', 'instabook', 'svip', 'super_svip'} else '',
+        'vip_expires_text': text if available else '',
+        'checked_at': stamp if available and valid_stamp else 0,
+    }
+
+
 def _摘要(data: Any, editable: bool) -> dict:
     data = data if isinstance(data, dict) else {}
     result = {'ok': True, 'editable': editable, 'logged_in': data.get('logged_in') is True}
@@ -41,6 +63,7 @@ def _摘要(data: Any, editable: bool) -> dict:
         value = data.get(key)
         result[key] = str(value)[:512 if key == 'uid' else 256] if type(value) in (str, int) else ''
     result['avatar_url'] = _头像地址(data.get('avatar_url')) if result['configured'] else ''
+    result['profile_display'] = _会员展示(data.get('profile_display'), result['configured'])
     status = data.get('auth_status')
     result['auth_status'] = 'invalid' if status == 'expired' else status if status in {'valid', 'invalid', 'unknown'} else 'unknown'
     result['is_vip'] = data.get('is_vip') if type(data.get('is_vip')) is bool else None

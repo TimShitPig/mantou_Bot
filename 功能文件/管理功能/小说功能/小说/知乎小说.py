@@ -6321,6 +6321,14 @@ class ZhihuClient:
             raise _知乎_client_StoryContentError('invalid_response', '知乎返回的书籍资料不匹配', 200)
         return payload
 
+    def get_membership_display(self) -> dict:
+        """固定的本人会员展示资料；单次有界 GET，不提供下载授权。"""
+        with self._account_operation_lock:
+            with self._account_lock:
+                if self._account_session is None:
+                    raise _知乎_app_login_LoginError('account_session_required')
+            return self._read_signed_object('https://api.zhihu.com/bazaar/mine/personal_v2')
+
     def search_novels(self, keyword: str, limit: int=20) -> dict:
         """官方综合搜索原始结果；小说类别与同书身份由调用方逐条核对。"""
         if type(keyword) is not str or not keyword.strip() or len(keyword) > 256 or any((ord(char) < 32 or 127 <= ord(char) <= 159 for char in keyword)):
@@ -6965,9 +6973,97 @@ def _头像地址(value: Any) -> str:
     return value if re.fullmatch(pattern, value, flags=re.I) else ""
 
 
+def _会员展示文字(value: Any) -> str:
+    # expires_day 与 expire.text 都是服务端文案，没有已核实的时间戳单位。
+    if (type(value) is not str or not value.strip() or len(value) > 256
+            or len(value.encode("utf-8", errors="replace")) > 1024
+            or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value)
+            or any(0xD800 <= ord(char) <= 0xDFFF for char in value)):
+        return ""
+    return value
+
+
+def _会员类型(value: Any) -> int | None:
+    return value if type(value) is int and -(2 ** 31) <= value < 2 ** 31 else None
+
+
+def _会员类型代码(value: Any) -> str:
+    return value if type(value) is str and value in {"guest", "instabook", "svip", "super_svip"} else ""
+
+
+def _账号字段指纹(fields: dict) -> str:
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _同资料账号(previous: Any, current: dict) -> bool:
+    if not isinstance(previous, dict):
+        return False
+    if not _知乎_app_login__same_account_uid(previous.get("uid"), current.get("uid")):
+        return False
+    old_numeric = previous.get("user_id")
+    return old_numeric is None or old_numeric == current.get("user_id")
+
+
+def _清洗展示快照(value: Any, fields: Any) -> dict:
+    # 展示损坏只清对应字段；快照必须匹配当前账号，不能成为登录或会员凭据。
+    if not isinstance(value, dict) or not isinstance(fields, dict):
+        return {}
+    if (not _同资料账号(value, fields) or type(value.get("user_id")) is not type(fields.get("user_id"))
+            or value.get("user_id") != fields.get("user_id")
+            or value.get("account_fingerprint") != _账号字段指纹(fields)):
+        return {}
+    stamp = value.get("checked_at")
+    return {
+        "uid": fields["uid"], "user_id": fields.get("user_id"),
+        "account_fingerprint": _账号字段指纹(fields),
+        "avatar_url": _头像地址(value.get("avatar_url")),
+        "is_vip": value.get("is_vip") if type(value.get("is_vip")) is bool else None,
+        "vip_type": _会员类型(value.get("vip_type")),
+        "vip_type_code": _会员类型代码(value.get("vip_type_code")),
+        "vip_expires_text": _会员展示文字(value.get("vip_expires_text")),
+        "checked_at": stamp if type(stamp) is int and 0 < stamp <= 253402300799 else 0,
+    }
+
+
+def _生成展示快照(old: dict, client, info: dict) -> tuple[dict, dict]:
+    fields = _账号字段(client.account_session)
+    avatar = _头像地址(info.get("avatar_url"))
+    if not avatar and _同资料账号(old.get("account"), fields):
+        avatar = _头像地址(old.get("avatar_url"))
+    info = {**info, "avatar_url": avatar}
+    display = {
+        "uid": fields["uid"], "user_id": fields["user_id"],
+        "account_fingerprint": _账号字段指纹(fields), "avatar_url": avatar,
+        "is_vip": info.get("is_vip"), "vip_type": info.get("vip_type"),
+        "vip_type_code": info.get("vip_type_code", ""),
+        "vip_expires_text": info.get("vip_expires_text", ""),
+        "checked_at": int(time.time()),
+    }
+    return info, _清洗展示快照(display, fields)
+
+
+def _展示资料摘要(state: dict, profile_info: dict | None) -> dict:
+    display = _清洗展示快照(state.get("profile_display"), state.get("account"))
+    # 重新核验后的会员结论可能已变化，不能因旧展示仍不足一分钟就标为当前。
+    current = bool(display and isinstance(profile_info, dict)
+                   and 0 <= time.time() - display["checked_at"] < 60
+                   and all(display[name] == profile_info.get(name, default) for name, default in (
+                       ("is_vip", None), ("vip_type", None), ("vip_type_code", ""),
+                       ("vip_expires_text", ""))))
+    return {
+        "available": bool(display), "is_current": current,
+        "historical": bool(display) and not current,
+        "avatar_url": display.get("avatar_url", ""),
+        "is_vip": display.get("is_vip"), "vip_type": display.get("vip_type"),
+        "vip_type_code": display.get("vip_type_code", ""),
+        "vip_expires_text": display.get("vip_expires_text", ""),
+        "checked_at": display.get("checked_at", 0),
+    }
+
+
 def _解析状态(raw: str | None) -> dict:
     if raw is None:
-        return {"version": 1, "generation": "", "account": None, "name": "", "avatar_url": "", "enabled": True, "updated_at": 0}
+        return {"version": 1, "generation": "", "account": None, "name": "", "avatar_url": "", "profile_display": {}, "enabled": True, "updated_at": 0}
     try:
         state = json.loads(raw)
         if not isinstance(state, dict) or state.get("version") != 1 or not isinstance(state.get("generation"), str):
@@ -6983,6 +7079,7 @@ def _解析状态(raw: str | None) -> dict:
         state["enabled"] = enabled
         # 旧账号不含头像时继续保留登录态；异常展示字段不能变成外部媒体请求。
         state["avatar_url"] = _头像地址(state.get("avatar_url")) if account is not None else ""
+        state["profile_display"] = _清洗展示快照(state.get("profile_display"), account)
         return state
     except Exception:
         raise 知乎账号错误("state_invalid") from None
@@ -7060,8 +7157,12 @@ def _核验资料(client: ZhihuClient, profile: dict) -> dict:
     confirmed = vip.get("is_vip") if isinstance(vip, dict) else None
     # 缺失/数字/字符串不能冒充已确认会员，也不借用 kvip_info。
     is_vip = confirmed if type(confirmed) is bool else None
+    entrance = vip.get("entrance") if isinstance(vip, dict) else None
     name = profile.get("name")
     return {"uid": fields["uid"], "user_id": fields["user_id"], "is_vip": is_vip,
+            "vip_type": _会员类型(vip.get("vip_type")) if isinstance(vip, dict) else None,
+            "vip_expires_text": _会员展示文字(entrance.get("expires_day")) if isinstance(entrance, dict) else "",
+            "vip_type_code": "",
             "name": name[:128] if isinstance(name, str) else "",
             "avatar_url": _头像地址(profile.get("avatar_url"))}
 
@@ -7231,6 +7332,39 @@ async def _核对登录操作(配置, bound: dict, owner: str, token, 授权校�
         raise 知乎账号错误("attempt_expired")
 
 
+async def _补充会员展示(配置, bound, owner, token, 授权校验, raw, client, info,
+                  attempt_id="", item=None) -> dict:
+    if info.get("vip_expires_text"):
+        return info
+    getter = getattr(client, "get_membership_display", None)
+    if not callable(getter):
+        return info
+    fields = _账号字段(client.account_session)
+    fingerprint = _账号字段指纹(fields)
+    await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+    def guarded():
+        _要求有效(配置, bound, token, 授权校验)
+        if _账号字段指纹(_账号字段(client.account_session)) != fingerprint:
+            raise 知乎账号错误("identity_mismatch")
+        return getter()
+    try:
+        payload = await _调用(guarded)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # 展示补充被拒绝或格式异常不能破坏已成功的 /people/self。
+        payload = None
+    await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+    if (_账号字段指纹(_账号字段(client.account_session)) != fingerprint
+            or not _同资料账号(info, fields)):
+        raise 知乎账号错误("identity_mismatch")
+    header = payload.get("header") if isinstance(payload, dict) else None
+    expire = header.get("expire") if isinstance(header, dict) else None
+    text = _会员展示文字(expire.get("text")) if isinstance(expire, dict) else ""
+    code = _会员类型代码(header.get("vip_type")) if isinstance(header, dict) else ""
+    return {**info, "vip_expires_text": text, "vip_type_code": code}
+
+
 def _丢弃登录短会话(attempt_id: str, item: dict | None) -> None:
     if item is not None and _短会话.get(attempt_id) is item:
         _短会话.pop(attempt_id, None)
@@ -7391,7 +7525,7 @@ def _摘要(绑定: dict | None, state: dict, raw: str | None) -> dict:
     profile_available = bool(lease and _会员仍有效(绑定, raw, lease["client"]))
     available = bool(profile_available and type(lease["is_vip"]) is bool)
     vip = lease["is_vip"] if available else None
-    avatar = _头像地址(lease.get("avatar_url")) if profile_available else _头像地址(state.get("avatar_url"))
+    avatar = (_头像地址(lease.get("avatar_url")) if profile_available else "") or _头像地址(state.get("avatar_url"))
     stamp = fields.get("received_at") if isinstance(fields, dict) else None
     lifetime = fields.get("expires_in") if isinstance(fields, dict) else None
     return {"configured": account is not None, "logged_in": account is not None and expired is not True,
@@ -7399,6 +7533,7 @@ def _摘要(绑定: dict | None, state: dict, raw: str | None) -> dict:
             "user_id": account.user_id if account else None, "uid": account.uid if account else "",
             "name": state.get("name", ""), "username": state.get("name", ""),
             "avatar_url": avatar if account else "",
+            "profile_display": _展示资料摘要(state, lease if profile_available else None),
             "vip_status": "vip" if vip is True else "non_vip" if vip is False else "unknown", "auth_status": "expired" if expired else "valid" if account else "empty",
             "vip": {"available": available, "is_vip": vip}, "is_vip": vip,
             "updated_at": state.get("updated_at", 0), "editable": 绑定 is not None,
@@ -7579,8 +7714,11 @@ async def 登录知乎账号(配置: Any, 方法: str, 用户名: str, 密码: s
                 return await _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item, initial=True)
             await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
             _核对重登录身份(old, relogin_uid, info)
+            info = await _补充会员展示(配置, bound, owner, token, 授权校验, raw, client, info, attempt_id, item)
+            info, display = _生成展示快照(old, client, info)
             state = {"version": 1, "generation": uuid.uuid4().hex, "account": _账号字段(client.account_session),
                      "name": info["name"], "avatar_url": info["avatar_url"],
+                     "profile_display": display,
                      "enabled": old.get("enabled", True), "updated_at": int(time.time())}
             new = await _提交(配置, bound, token, 授权校验, raw, state)
             _缓存会员(bound, new, state, client, info)
@@ -7621,8 +7759,12 @@ async def 刷新知乎账号(配置: Any, 授权校验=None) -> dict:
         try:
             info = await _调用(refresh)
             _要求有效(配置, bound, token, 授权校验)
+            _核对重登录身份(old, old["account"]["uid"], info)
+            info = await _补充会员展示(配置, bound, "", token, 授权校验, raw, client, info)
+            info, display = _生成展示快照(old, client, info)
             state = {"version": 1, "generation": uuid.uuid4().hex, "account": _账号字段(client.account_session),
                      "name": info["name"], "avatar_url": info["avatar_url"],
+                     "profile_display": display,
                      "enabled": old.get("enabled", True), "updated_at": int(time.time())}
             new = await _提交(配置, bound, token, 授权校验, raw, state)
             _缓存会员(bound, new, state, client, info)
@@ -7643,7 +7785,7 @@ async def 删除知乎账号(配置: Any, 授权校验=None) -> dict:
     async with _锁(bound):
         _要求有效(配置, bound, token, 授权校验)
         raw, _ = await _读状态(bound)
-        state = {"version": 1, "generation": uuid.uuid4().hex, "account": None, "name": "", "avatar_url": "", "enabled": True, "updated_at": int(time.time())}
+        state = {"version": 1, "generation": uuid.uuid4().hex, "account": None, "name": "", "avatar_url": "", "profile_display": {}, "enabled": True, "updated_at": int(time.time())}
         new = await _提交(配置, bound, token, 授权校验, raw, state)
         return _摘要(bound, state, new)
 
