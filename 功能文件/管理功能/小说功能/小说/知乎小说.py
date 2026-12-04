@@ -4599,10 +4599,11 @@ del StoryContent
 
 class StoryContentError(RuntimeError):
 
-    def __init__(self, reason: str, detail: str, http_status: int | None=None):
+    def __init__(self, reason: str, detail: str, http_status: int | None=None, *, error_code: int | None=None):
         super().__init__(detail)
         self.reason = reason
         self.http_status = http_status
+        self.error_code = error_code if type(error_code) is int and abs(error_code) < 10**12 else None
 _知乎_content_StoryContentError = StoryContentError
 del StoryContentError
 _知乎_content__MANUSCRIPT_RSA_MODULUS = int('d04f1c10920d4cc202e85268bf9841c132ed478ad062b069725b49a9fa5dc0779cd7eb981b1d8c04eae45023d2b87433825c84372d2ad1728e4dc1d1db97e3013c554e97ec79ac73394fca8feb6a4545ffb809fc78fa7eeddb30ada6bceca3146dbf68aab4eaf043d410a1d779161531f4bd62554aab2a02819470399ae42add', 16)
@@ -6279,6 +6280,7 @@ class ZhihuClient:
         headers = {'Accept': 'application/json'}
         if api_version is not None:
             headers['x-api-version'] = api_version
+        safe_status = None
         try:
             with self._account_operation_lock:
                 transport = self._signed_reader_transport()
@@ -6286,9 +6288,22 @@ class ZhihuClient:
             if not isinstance(response, tuple) or len(response) != 2:
                 raise _知乎_client_StoryContentError('invalid_response', '知乎返回了无效资料')
             status, raw = response
-            if type(status) is not int or status != 200:
-                safe_status = status if type(status) is int and 100 <= status <= 599 else None
-                raise _知乎_client_StoryContentError('http_error', '知乎资料请求未成功', safe_status)
+            safe_status = status if type(status) is int and 100 <= status <= 599 else None
+            successful = type(status) is int and status == 200
+            if not successful:
+                # 拒绝响应只提取有界 JSON 的数字码，原文不进入异常和日志。
+                code = None
+                if isinstance(raw, (str, bytes)):
+                    try:
+                        encoded = raw.encode('utf-8') if isinstance(raw, str) else raw
+                        if len(encoded) <= _知乎_client_MAX_RESPONSE_BYTES:
+                            payload = _知乎_client_json.loads(encoded.decode('utf-8'), parse_constant=_知乎_client__reject_nonfinite_json)
+                            error = payload.get('error') if isinstance(payload, dict) else None
+                            value = error.get('code') if isinstance(error, dict) else None
+                            code = value if type(value) is int and abs(value) < 10**12 else None
+                    except (ValueError, UnicodeError, RecursionError):
+                        pass
+                raise _知乎_client_StoryContentError('http_error', '知乎资料请求未成功', safe_status, error_code=code)
             if not isinstance(raw, (str, bytes)):
                 raise _知乎_client_StoryContentError('invalid_response', '知乎返回了无效资料', 200)
             encoded = raw.encode('utf-8') if isinstance(raw, str) else raw
@@ -6298,14 +6313,17 @@ class ZhihuClient:
             if not isinstance(payload, dict):
                 raise _知乎_client_StoryContentError('invalid_response', '知乎返回了无效资料', 200)
             if payload.get('error'):
-                raise _知乎_client_StoryContentError('api_error', '知乎拒绝了本次资料请求', 200)
+                error = payload['error']
+                value = error.get('code') if isinstance(error, dict) else None
+                code = value if type(value) is int and abs(value) < 10**12 else None
+                raise _知乎_client_StoryContentError('api_error', '知乎拒绝了本次资料请求', 200, error_code=code)
             return payload
         except (LoginError, _知乎_client_StoryContentError, _知乎_client_SessionBootstrapError, _知乎_client_FingerprintBootstrapError):
             raise
         except _知乎_client__ResponseTooLarge:
             raise _知乎_client_StoryContentError('response_too_large', '知乎资料响应超出大小限制') from None
         except (ValueError, UnicodeError, TypeError, RecursionError):
-            raise _知乎_client_StoryContentError('invalid_response', '知乎返回了无效资料') from None
+            raise _知乎_client_StoryContentError('invalid_response', '知乎返回了无效资料', safe_status) from None
         except Exception:
             raise _知乎_client_StoryContentError('network_error', '无法连接知乎资料接口') from None
 
@@ -7861,11 +7879,13 @@ async def 获取知乎VIP登录态(配置: Any) -> dict | None:
             if lease["is_vip"] is not True:
                 return None
             identity = (bound["database_key"], bound["appid"], lease["uid"], lease["user_id"], state["generation"])
+            fingerprint = lease["account_fingerprint"]
             def is_current():
                 current = _会员缓存.get(bound["key"])
                 return bool(_服务运行 and _服务代次 is epoch and _同作用域(配置, bound) and _已知原值.get(bound["key"]) == raw
                             and _使用代次.get(bound["key"]) is usage_epoch
                             and current and current["is_vip"] is True and current["generation"] == state["generation"]
+                            and current["account_fingerprint"] == fingerprint
                             and _会员仍有效(bound, raw, client))
             return {"client": client, "identity": identity, "is_vip": True, "is_current": is_current,
                     "appid": bound["appid"], "database_key": bound["database_key"], "uid": lease["uid"],
@@ -7881,6 +7901,7 @@ async def 校验知乎VIP登录态(snapshot: dict, 配置: Any) -> bool:
         return False
     current = await 获取知乎VIP登录态(配置)
     return bool(current and current["identity"] == snapshot.get("identity") and current["client"] is snapshot.get("client")
+                and current["account_fingerprint"] == snapshot.get("account_fingerprint")
                 and callable(snapshot.get("is_current")) and snapshot["is_current"]())
 
 
@@ -7923,9 +7944,402 @@ async def 停止知乎账号服务() -> None:
         _服务运行 = True
 
 
+# ===== 公开分享链接匿名转换 =====
+
+import ssl as _知乎分享_ssl
+from concurrent.futures import ThreadPoolExecutor as _知乎分享_线程池, as_completed as _知乎分享_已完成
+from datetime import datetime as _知乎分享_datetime
+
+_知乎分享代理源 = (
+    "https://api.proxora.io/api/tools/free-proxies?country=cn&protocol=http&https=true&checked_within=60&sort=score&per_page=50",
+    "https://proxylist.geonode.com/api/proxy-list?limit=50&page=1&sort_by=lastChecked&sort_type=desc&country=CN&protocols=http%2Chttps",
+    "https://api.github.com/repos/proxifly/free-proxy-list/contents/proxies/countries/CN/data.txt",
+    "https://api.github.com/repos/TheSpeedX/PROXY-List/contents/http.txt",
+)
+_知乎分享代理状态 = globals().get("_知乎分享代理状态", {
+    "lock": threading.RLock(), "candidates": [], "checked_at": 0.0, "bad": {}, "good": {}, "used": {},
+})
+_知乎分享代理状态.setdefault("used", {})
+if _知乎分享代理状态.get("source_revision") != _知乎分享代理源:
+    _知乎分享代理状态.update(
+        source_revision=_知乎分享代理源, candidates=[], good={}, checked_at=0.0)
+
+
+def _知乎分享代理地址(value: str) -> tuple[str, int] | None:
+    if type(value) is not str or len(value) > 80:
+        return None
+    raw = value.strip()
+    if raw.startswith("http://"):
+        raw = raw[7:]
+    if not re.fullmatch(r"[0-9.]+:[0-9]{1,5}", raw):
+        return None
+    host, port = raw.rsplit(":", 1)
+    try:
+        address = _知乎_http_session_ipaddress.IPv4Address(host)
+        number = int(port)
+    except ValueError:
+        return None
+    return ((str(address), number) if address.is_global and not address.is_multicast
+            and not address.is_reserved and 1 <= number <= 65535 else None)
+
+
+def _知乎分享代理停用(node: tuple[str, int]) -> None:
+    with _知乎分享代理状态["lock"]:
+        _知乎分享代理状态["good"].pop(node, None)
+        bad = _知乎分享代理状态["bad"]
+        bad[node] = time.monotonic() + 600
+        while len(bad) > 512:
+            bad.pop(next(iter(bad)))
+
+
+def _知乎分享有限读取(response: Any, deadline: float, limit: int, sock: Any = None) -> bytes:
+    chunks = []
+    total = 0
+    reader = getattr(response, "read1", None) or response.read
+    if sock is None:
+        sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("share_response_timeout")
+        if sock is not None and getattr(sock, "fileno", lambda: 0)() >= 0:
+            sock.settimeout(remaining)
+        part = reader(min(65536, limit + 1 - total))
+        if not part:
+            return b"".join(chunks)
+        total += len(part)
+        if total > limit:
+            raise _知乎_client__ResponseTooLarge(http_status=getattr(response, "status", None))
+        chunks.append(part)
+
+
+def _知乎分享代理请求(node: tuple[str, int], path: str, data: bytes | None,
+                    headers: Any, timeout: float, *, 公开上下文: Any = None) -> tuple[int, bytes]:
+    """HTTP CONNECT 后核验官方 TLS；代理只看到连接目标，不能改为任意请求地址。"""
+    if path not in {"/", "/kmap/share_restore"}:
+        raise ValueError("invalid_share_path")
+    fields = tuple(headers.items())
+    if path == "/kmap/share_restore":
+        if not isinstance(公开上下文, _知乎公开请求上下文):
+            raise ValueError("public_guest_context_required")
+        公开上下文._校验已准备换票(data, headers)
+    elif any(name.lower() in {"authorization", "cookie", "proxy-authorization"} for name, _ in fields):
+        raise ValueError("share_credentials_forbidden")
+    connection = _知乎_client_http.client.HTTPSConnection(
+        node[0], node[1], timeout=timeout, context=_知乎分享_ssl.create_default_context())
+    connection.set_tunnel("api.zhihu.com", 443)
+    deadline = time.monotonic() + timeout
+    try:
+        connection.connect()
+        connection.sock.settimeout(max(0.001, deadline - time.monotonic()))
+        connection.putrequest("POST" if data is not None else "GET", path, skip_accept_encoding=True)
+        framing = {"host", "content-length", "transfer-encoding", "connection", "proxy-connection"}
+        for name, value in fields:
+            if name.lower() not in framing:
+                connection.putheader(name, value)
+        if data is not None:
+            connection.putheader("Content-Length", str(len(data)))
+        connection.putheader("Connection", "close")
+        connection.endheaders(data)
+        connection.sock.settimeout(max(0.001, deadline - time.monotonic()))
+        response = connection.getresponse()
+        status = response.status
+        length = response.getheader("Content-Length")
+        if length is not None and length.isascii() and length.isdecimal() and int(length) > 1024 * 1024:
+            raise _知乎_client__ResponseTooLarge(http_status=status)
+        body = _知乎分享有限读取(response, deadline, 1024 * 1024, connection.sock)
+        return status, body
+    finally:
+        connection.close()
+
+
+def _知乎分享代理预检(node: tuple[str, int], timeout: float) -> bool:
+    try:
+        status, _ = _知乎分享代理请求(node, "/", None, {"Accept": "application/json"}, timeout)
+        # 根路径404仅证明已连接官方服务；最终换票仍以它自己的响应为准。
+        return 200 <= status < 500 and status not in {401, 403, 407, 429}
+    except Exception:
+        return False
+
+
+def _知乎分享解析代理源(source: str, raw: bytes) -> list[tuple[str, int]]:
+    """供应方在线率仅用于筛选；进入换票前仍须实际连接官方服务。"""
+    text = raw.decode("utf-8", "strict")
+    if source.startswith("https://api.proxora.io/"):
+        payload = _知乎_client_json.loads(text)
+        rows = payload.get("items") if isinstance(payload, dict) else None
+        kind = "proxora"
+    elif source.startswith("https://proxylist.geonode.com/"):
+        payload = _知乎_client_json.loads(text)
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        kind = "geonode"
+    else:
+        rows, kind = text.splitlines(), "lines"
+    if not isinstance(rows, list):
+        return []
+    candidates = []
+    now = time.time()
+    for row in rows:
+        if kind == "lines":
+            node = _知乎分享代理地址(row)
+        else:
+            if not isinstance(row, dict):
+                continue
+            if kind == "proxora":
+                if (row.get("protocol") != "http" or row.get("https") is not True
+                        or row.get("country_code") != "CN"):
+                    continue
+                try:
+                    stamps = []
+                    for key in ("last_checked_at", "last_alive_at"):
+                        value = row.get(key)
+                        checked = _知乎分享_datetime.fromisoformat(value.replace("Z", "+00:00"))
+                        if checked.tzinfo is None:
+                            break
+                        stamps.append(checked.timestamp())
+                    if len(stamps) != 2 or any(not -300 <= now - value <= 3600 for value in stamps):
+                        continue
+                    stamp = stamps[0]
+                except (AttributeError, TypeError, ValueError, OverflowError):
+                    continue
+                host = row.get("host")
+            else:
+                protocols = row.get("protocols")
+                if (row.get("country") != "CN" or not isinstance(protocols, list)
+                        or not any(value in ("http", "https") for value in protocols)):
+                    continue
+                stamp = row.get("lastChecked")
+                if type(stamp) is not int:
+                    continue
+                host = row.get("ip")
+            if not -300 <= now - stamp <= 3600:
+                continue
+            port = row.get("port")
+            if type(host) is not str or type(port) not in (int, str):
+                continue
+            node = _知乎分享代理地址(f"{host}:{port}")
+        if node is not None and node not in candidates:
+            candidates.append(node)
+            if len(candidates) >= 64:
+                break
+    return candidates
+
+
+def _知乎分享读取代理源(source: str, deadline: float) -> list[tuple[str, int]]:
+    candidates = []
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return candidates
+    try:
+        opener = _知乎_client_urllib.request.build_opener(
+            _知乎_client_urllib.request.ProxyHandler({}), _知乎_client__NoRedirect())
+        accept = ("application/vnd.github.raw+json" if source.startswith("https://api.github.com/")
+                  else "application/json")
+        request = _知乎_client_urllib.request.Request(source, headers={
+            "Accept": accept, "User-Agent": "MantouBot-public-proxy-list"})
+        with opener.open(request, timeout=min(8, remaining)) as response:
+            if response.status != 200:
+                return candidates
+            raw = _知乎分享有限读取(response, deadline, 512 * 1024)
+        candidates = _知乎分享解析代理源(source, raw)
+    except Exception:
+        return []
+    return candidates
+
+
+def _知乎分享代理候选(deadline: float) -> list[tuple[str, int]]:
+    now = time.monotonic()
+    with _知乎分享代理状态["lock"]:
+        state = _知乎分享代理状态
+        state["bad"] = {node: until for node, until in state["bad"].items() if until > now}
+        state["good"] = {node: until for node, until in state["good"].items() if until > now}
+        if now - state["checked_at"] >= 600 or state["checked_at"] == 0:
+            source_deadline = min(deadline, time.monotonic() + 12)
+            with _知乎分享_线程池(max_workers=4, thread_name_prefix="zhihu-proxy-source") as pool:
+                futures = [pool.submit(_知乎分享读取代理源, source, source_deadline)
+                           for source in _知乎分享代理源]
+                batches = [future.result() for future in futures]
+            # 本次同条件实测优先源通过率更高；GitHub列表只在优先候选之后补足。
+            state["candidates"] = list(dict.fromkeys(
+                batch[index] for group in (batches[:2], batches[2:])
+                for index in range(max(map(len, group), default=0))
+                for batch in group if index < len(batch)))[:128]
+            state["checked_at"] = time.monotonic()
+        return list(dict.fromkeys([*state["good"], *state["candidates"]]))
+
+
+def _知乎分享选择代理(excluded: set, deadline: float) -> tuple[str, int] | None:
+    candidates = _知乎分享代理候选(deadline)
+    with _知乎分享代理状态["lock"]:
+        candidates = [node for node in candidates
+                      if node not in excluded and node not in _知乎分享代理状态["bad"]
+                      and node not in _知乎分享代理状态["used"]][:16]
+    for start in range(0, len(candidates), 4):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        selected = None
+        with _知乎分享_线程池(max_workers=4, thread_name_prefix="zhihu-share-probe") as pool:
+            pending = {pool.submit(_知乎分享代理预检, node, min(5, remaining)): node
+                       for node in candidates[start:start + 4]}
+            for future in _知乎分享_已完成(pending):
+                node = pending[future]
+                if future.result() is True:
+                    with _知乎分享代理状态["lock"]:
+                        if node not in _知乎分享代理状态["used"] and node not in _知乎分享代理状态["bad"]:
+                            _知乎分享代理状态["good"][node] = time.monotonic() + 180
+                    if selected is None:
+                        selected = node
+                else:
+                    _知乎分享代理停用(node)
+        if selected is not None:
+            with _知乎分享代理状态["lock"]:
+                # 热重载继续记住已用出口，下一次转换从尚未使用的节点中选择。
+                used = _知乎分享代理状态["used"]
+                if selected in used or selected in _知乎分享代理状态["bad"]:
+                    selected = next((node for node in candidates[start:start + 4]
+                                     if node in _知乎分享代理状态["good"]
+                                     and node not in used and node not in _知乎分享代理状态["bad"]), None)
+                    if selected is None:
+                        continue
+                used[selected] = time.monotonic()
+                _知乎分享代理状态["good"].pop(selected, None)
+                while len(used) > 2048:
+                    used.pop(next(iter(used)))
+            return selected
+    return None
+
+
+class _知乎公开请求上下文:
+    """每次公开操作独立的真实访客客户端；不接收或安装个人账号。"""
+
+    __slots__ = ("_client", "_direct", "_guest", "_fingerprint", "_prepared")
+
+    def __init__(self):
+        self._client = _知乎_client_ZhihuClient(anonymous=True, restore_attempts=1, timeout=15)
+        self._direct = self._client._transport
+        self._guest = None
+        self._fingerprint = None
+        self._prepared = None
+        self._client._transport = self._传输
+
+    def _校验个人隔离(self) -> None:
+        if self._client.account_session is not None or self._client._anonymous is not True:
+            raise ValueError("personal_account_forbidden")
+
+    def _校验访客请求头(self, headers: Any) -> None:
+        self._校验个人隔离()
+        guest = self._client._session
+        fingerprint = self._client._fingerprint
+        if (not isinstance(guest, _知乎_client_AnonymousSession) or guest.ok is not True
+                or not isinstance(fingerprint, _知乎_client_FingerprintSession)
+                or fingerprint.ok is not True):
+            raise ValueError("public_guest_session_required")
+        if self._guest is None:
+            self._guest, self._fingerprint = guest, fingerprint
+        if self._guest is not guest or self._fingerprint is not fingerprint:
+            raise ValueError("public_guest_session_changed")
+        expected = {name.lower(): value for name, value in guest.headers().items()}
+        expected.update({name.lower(): value for name, value in fingerprint.headers().items()})
+        actual = {}
+        for name, value in headers.items():
+            if not isinstance(name, str) or not isinstance(value, str):
+                raise ValueError("invalid_share_headers")
+            lower = name.lower()
+            if lower == "proxy-authorization":
+                raise ValueError("share_credentials_forbidden")
+            if lower in actual:
+                raise ValueError("duplicate_share_headers")
+            actual[lower] = value
+        for name in {"authorization", "cookie", "x-udid"} | set(expected):
+            if actual.get(name) != expected.get(name):
+                raise ValueError("public_guest_headers_mismatch")
+
+    def _校验已准备换票(self, data: Any, headers: Any) -> None:
+        prepared = self._prepared
+        if (prepared is None or prepared[0] is not data or prepared[1] is not headers
+                or tuple(headers.items()) != prepared[2]):
+            raise ValueError("public_prepared_request_required")
+        self._校验访客请求头(headers)
+
+    def _传输(self, url: str, data: bytes | None, headers: Any, timeout: float):
+        self._校验个人隔离()
+        if url != "https://api.zhihu.com/kmap/share_restore":
+            # 访客初始化、SDK和所有元数据始终用本客户端原始直连会话。
+            return self._direct(url, data, headers, timeout)
+        if not isinstance(data, bytes) or self._prepared is not None:
+            raise ValueError("invalid_share_request")
+        self._校验访客请求头(headers)
+        self._prepared = (data, headers, tuple(headers.items()))
+        try:
+            return _知乎公开换票传输(url, data, headers, timeout, 公开上下文=self)
+        finally:
+            self._prepared = None
+
+
+def _新知乎公开上下文() -> _知乎公开请求上下文:
+    return _知乎公开请求上下文()
+
+
+def _取知乎公开上下文(value: Any = None) -> _知乎公开请求上下文:
+    if value is None:
+        return _新知乎公开上下文()
+    if not isinstance(value, _知乎公开请求上下文):
+        raise ValueError("invalid_public_context")
+    value._校验个人隔离()
+    return value
+
+
+def _知乎公开换票传输(url: str, data: bytes | None, headers: Any, timeout: float, *,
+                    公开上下文: Any = None) -> tuple[int, bytes]:
+    """仅公开分享换票明确403后换出口，其他请求不进入此传输。"""
+    if url != "https://api.zhihu.com/kmap/share_restore" or not isinstance(data, bytes):
+        raise ValueError("invalid_share_request")
+    if not isinstance(公开上下文, _知乎公开请求上下文):
+        raise ValueError("public_guest_context_required")
+    公开上下文._校验已准备换票(data, headers)
+    deadline = time.monotonic() + 45
+    result = 公开上下文._direct(url, data, headers, min(timeout, 15))
+    if result[0] != 403:
+        return result
+    excluded = set()
+    for _ in range(3):
+        公开上下文._校验已准备换票(data, headers)
+        node = _知乎分享选择代理(excluded, deadline)
+        if node is None or time.monotonic() >= deadline:
+            break
+        excluded.add(node)
+        try:
+            response = _知乎分享代理请求(node, "/kmap/share_restore", data, headers,
+                                   min(5, deadline - time.monotonic()), 公开上下文=公开上下文)
+        except Exception:
+            _知乎分享代理停用(node)
+            # 发送结果未知不换下一个节点重放。
+            break
+        if response[0] == 403:
+            result = response
+            _知乎分享代理停用(node)
+            continue
+        return response
+    return result
+
+
+def 转换知乎公开分享(来源: str) -> _知乎_client_BookIdResult:
+    """明文编号离线解析；公开票据直连403后使用内置预检代理，绝不携带账号。"""
+    if type(来源) is not str:
+        return _知乎_client_BookIdResult(
+            url="", reason="invalid_input", detail="请提供一条知乎分享链接"
+        )
+    context = _新知乎公开上下文()
+    result = context._client.decode(来源)
+    # 非 dataclass 字段，官方 to_dict/asdict 不会序列化访客票据或客户端。
+    result._public_context = context
+    return result
+
+
 # ===== 链接、搜索与小说下载 =====
 
-"""仅使用当前已核实 VIP 账号的知乎 App 小说通道。"""
+"""链接及书目资料独立公开读取，正文使用当前已核实 VIP 账号。"""
 
 import asyncio
 import html
@@ -7939,18 +8353,26 @@ from ..功能.平台隔离执行 import 创建平台同步调用
 _书号规则 = re.compile(r"[0-9]{1,32}")
 _最大目录页数 = 1000
 _正文字符上限 = 32 * 1024 * 1024
+_知乎请求阶段 = frozenset({"scope", "link", "details", "catalog", "chapter", "search"})
+_知乎请求分类 = frozenset({
+    "account_changed", "authorization_expired", "invalid_input", "invalid_response",
+    "unsupported_resource", "link_failed", "request_failed", "catalog_incomplete",
+    "chapter_missing", "chapter_mismatch", "preview_unavailable", "content_too_large",
+    "http_error", "api_error", "network_error", "response_too_large", "protocol_error",
+    "access_denied", "risk_control", "rate_limited", "login_required", "illegal_request",
+    "interface_forbidden", "anonymous_bootstrap_failed", "fingerprint_bootstrap_failed",
+    "content_session_failed", "catalog_session_failed", "access_token_expired",
+    "account_session_required", "service_rejected", "self_profile_http_error",
+    "self_profile_api_error", "self_profile_network_error", "invalid_self_profile_response",
+})
 
 
 class 知乎小说错误(RuntimeError):
     """只保留受控阶段、分类与数字；异常字符串不包含远端原文。"""
 
     def __init__(self, stage: str, category: str, http_status: Any = None, code: Any = None):
-        self.stage = stage if stage in {"scope", "link", "details", "catalog", "chapter", "search"} else "scope"
-        self.category = category if category in {
-            "account_changed", "invalid_input", "invalid_response", "unsupported_resource",
-            "link_failed", "request_failed", "catalog_incomplete", "chapter_missing",
-            "chapter_mismatch", "preview_unavailable", "content_too_large",
-        } else "request_failed"
+        self.stage = stage if stage in _知乎请求阶段 else "scope"
+        self.category = category if category in _知乎请求分类 else "request_failed"
         self.http_status = http_status if type(http_status) is int and 100 <= http_status <= 599 else None
         self.code = code if type(code) is int and abs(code) < 10**12 else None
         super().__init__("知乎小说请求失败")
@@ -7959,8 +8381,36 @@ class 知乎小说错误(RuntimeError):
 def _固定错误(stage: str, error: Exception) -> 知乎小说错误:
     if isinstance(error, 知乎小说错误):
         return error
-    return 知乎小说错误(stage, "request_failed", getattr(error, "http_status", None),
+    reason = getattr(error, "reason", None)
+    return 知乎小说错误(stage, reason if type(reason) is str and reason in _知乎请求分类 else "request_failed",
+                         getattr(error, "http_status", None),
                          getattr(error, "error_code", None))
+
+
+def 获取知乎请求错误诊断(error: BaseException, fallback_stage: str = "unknown") -> dict[str, Any]:
+    """只投影固定诊断字段，不遍历异常链或读取远端文字。"""
+    stages = _知乎请求阶段 | {"app_request", "app_delivery", "create_session", "column_catalog",
+                              "share_fetch", "article_fetch", "chapter_header",
+                              "body_extract", "body_validate", "delivery", "unknown"}
+    stage = getattr(error, "stage", None)
+    category = getattr(error, "category", None)
+    if type(category) is not str or category not in _知乎请求分类:
+        category = getattr(error, "reason", None)
+    status = getattr(error, "http_status", None)
+    code = getattr(error, "code", None) if isinstance(error, 知乎小说错误) else getattr(error, "error_code", None)
+    error_type = type(error).__name__
+    return {
+        "stage": stage if type(stage) is str and stage in stages else fallback_stage if type(fallback_stage) is str and fallback_stage in stages else "unknown",
+        "category": category if type(category) is str and category in _知乎请求分类 else "unknown",
+        "http_status": status if type(status) is int and 100 <= status <= 599 else None,
+        "code": code if type(code) is int and abs(code) < 10**12 else None,
+        "error_type": error_type if error_type in {
+            "知乎小说错误", "知乎账号错误", "LoginError", "StoryContentError", "StoryCatalogError",
+            "BookIdResolutionError", "SessionBootstrapError", "FingerprintBootstrapError",
+            "平台执行错误", "TimeoutError", "ConnectionError", "OSError",
+            "ValueError", "TypeError", "RuntimeError",
+        } else "Exception",
+    }
 
 
 def _清理文本(value: Any) -> str:
@@ -8064,13 +8514,72 @@ async def _请求(snapshot: dict[str, Any], config: Any, stage: str,
     await _校验快照(snapshot, config)
     client = snapshot.get("client")
     guard = snapshot.get("is_current")
+    unstarted = object()
+    # 仅在业务请求尚未发送时，允许一次同账号重新核验，处理排队期间60秒缓存到期。
+    for admission in range(2):
+        if admission:
+            await _校验快照(snapshot, config)
+        gate = threading.Lock()
+        state = {"started": False, "cancelled": False}
+
+        def execute() -> Any:
+            with gate:
+                if state["cancelled"]:
+                    return unstarted
+                state["started"] = True
+            if not callable(guard) or guard() is not True:
+                return unstarted
+            return action(client)
+
+        async def collect() -> tuple[bool, Any]:
+            try:
+                return True, await _平台同步调用(execute)
+            except Exception as error:
+                return False, error
+
+        task = asyncio.create_task(collect())
+        try:
+            ok, result = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            with gate:
+                state["cancelled"] = True
+                started = state["started"]
+            if not started:
+                task.cancel()
+            # 已准入的同步HTTP必须收尾；未准入的排队工作取消，不再发请求。
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not task.cancelled():
+                task.result()
+            raise
+        if not ok:
+            raise _固定错误(stage, result) from None
+        if result is unstarted:
+            if admission == 0:
+                continue
+            await _校验快照(snapshot, config)
+            raise 知乎小说错误("scope", "authorization_expired")
+        await _校验快照(snapshot, config)
+        return result
+
+
+async def _公开调用(stage: str, action: Callable[[], Any]) -> Any:
+    """独立公开只读操作；取消排队工作，已发送操作收尾且不重放。"""
+    gate = threading.Lock()
+    state = {"started": False, "cancelled": False}
 
     def execute() -> Any:
-        if not callable(guard) or guard() is not True:
-            raise 知乎小说错误("scope", "account_changed")
-        return action(client)
+        with gate:
+            if state["cancelled"]:
+                return None
+            state["started"] = True
+        return action()
 
-    # 已准入的同步 HTTP 必须收尾后才传播取消；不会继续下一章或使用迟到结果。
     async def collect() -> tuple[bool, Any]:
         try:
             return True, await _平台同步调用(execute)
@@ -8081,6 +8590,11 @@ async def _请求(snapshot: dict[str, Any], config: Any, stage: str,
     try:
         ok, result = await asyncio.shield(task)
     except asyncio.CancelledError:
+        with gate:
+            state["cancelled"] = True
+            started = state["started"]
+        if not started:
+            task.cancel()
         while not task.done():
             try:
                 await asyncio.shield(task)
@@ -8093,8 +8607,35 @@ async def _请求(snapshot: dict[str, Any], config: Any, stage: str,
         raise
     if not ok:
         raise _固定错误(stage, result) from None
-    await _校验快照(snapshot, config)
     return result
+
+
+async def 转换知乎小说链接(来源: str) -> BookIdResult:
+    """只转换本次分享；结果可供 App 正文和原盐言流程共同复用。"""
+    if not isinstance(来源, str) or not 来源.strip() or len(来源) > 16384:
+        raise 知乎小说错误("link", "invalid_input")
+    return await _公开调用("link", lambda: 转换知乎公开分享(来源))
+
+
+def _公开书号(书籍编号: Any, stage: str) -> str:
+    if not isinstance(书籍编号, str) or not _书号规则.fullmatch(书籍编号):
+        raise 知乎小说错误(stage, "invalid_input")
+    return 书籍编号
+
+
+async def 获取知乎小说详情(书籍编号: str, *, 公开上下文: Any = None) -> dict[str, Any]:
+    book_id = _公开书号(书籍编号, "details")
+    context = _取知乎公开上下文(公开上下文)
+    return await _公开调用(
+        "details", lambda: context._client.get_book_detail(book_id))
+
+
+async def 获取知乎小说目录(书籍编号: str, *, 公开上下文: Any = None) -> Any:
+    book_id = _公开书号(书籍编号, "catalog")
+    context = _取知乎公开上下文(公开上下文)
+    return await _公开调用(
+        "catalog", lambda: context._client.get_catalog(
+            book_id, max_pages=_最大目录页数))
 
 
 def _书目详情(payload: Any, book_id: str) -> dict[str, Any]:
@@ -8138,31 +8679,34 @@ def _正文(story: Any, book_id: str, chapter_id: str, expected_title: str = "")
     }
 
 
-async def 获取知乎VIP书籍(来源: str, 配置: Any = None) -> dict[str, Any] | None:
+async def 获取知乎VIP书籍(来源: str, 配置: Any = None, *,
+                     已解析结果: Any = None) -> dict[str, Any] | None:
     matches = _付费链接(来源)
     if not matches:
         return None
-    snapshot = await 获取知乎VIP登录态(配置)
-    if snapshot is None:
-        return None
     if len(matches) != 1:
         raise 知乎小说错误("link", "invalid_input")
-    result = await _请求(snapshot, 配置, "link", lambda client: client.decode(来源))
+    result = 已解析结果 if 已解析结果 is not None else await 转换知乎小说链接(来源)
     if getattr(result, "resource_type", None) == "answer":
         return None
     book_id = getattr(result, "book_id", None)
     if getattr(result, "ok", None) is not True or not isinstance(book_id, str) or not _书号规则.fullmatch(book_id):
-        raise 知乎小说错误("link", "link_failed", getattr(result, "http_status", None))
+        reason = getattr(result, "reason", None)
+        raise 知乎小说错误("link", reason if type(reason) is str and reason in _知乎请求分类 else "link_failed",
+                         getattr(result, "http_status", None), getattr(result, "error_code", None))
     chapter_id = getattr(result, "section_id", None)
     if chapter_id is not None and (not isinstance(chapter_id, str) or not _书号规则.fullmatch(chapter_id)):
         raise 知乎小说错误("link", "invalid_response")
-    details = await _请求(snapshot, 配置, "details", lambda client: client.get_book_detail(book_id))
+    snapshot = await 获取知乎VIP登录态(配置)
+    if snapshot is None:
+        return None
+    context = _取知乎公开上下文(getattr(result, "_public_context", None))
+    details = await 获取知乎小说详情(book_id, 公开上下文=context)
     book = _书目详情(details, book_id)
     if chapter_id:
         catalog_rows = [(chapter_id, "")]
     else:
-        catalog = await _请求(snapshot, 配置, "catalog",
-                            lambda client: client.get_catalog(book_id, max_pages=_最大目录页数))
+        catalog = await 获取知乎小说目录(book_id, 公开上下文=context)
         rows = getattr(catalog, "chapters", ())
         if (getattr(catalog, "bookid", None) != book_id
                 or getattr(catalog, "complete", None) is not True or not rows):
@@ -8232,11 +8776,10 @@ async def 搜索小说(关键词: str, *, 需要数量: int = 20, 配置: Any = 
         return []
     if type(需要数量) is not int or not 1 <= 需要数量 <= 100:
         raise 知乎小说错误("search", "invalid_input")
-    snapshot = await 获取知乎VIP登录态(配置)
-    if snapshot is None:
-        return []
-    payload = await _请求(snapshot, 配置, "search",
-                        lambda client: client.search_novels(keyword, limit=需要数量))
+    context = _新知乎公开上下文()
+    payload = await _公开调用(
+        "search", lambda: context._client.search_novels(
+            keyword, limit=需要数量))
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
         raise 知乎小说错误("search", "invalid_response")
     result = []
@@ -8249,5 +8792,4 @@ async def 搜索小说(关键词: str, *, 需要数量: int = 20, 配置: Any = 
         result.append(book)
         if len(result) >= 需要数量:
             break
-    await _校验快照(snapshot, 配置)
     return result

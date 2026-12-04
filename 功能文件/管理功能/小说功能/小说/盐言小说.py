@@ -783,10 +783,26 @@ async def _交付盐言书籍(event: Any, 书籍: dict[str, Any], 配置: Any = 
 
 async def 生成下载回复流(event: Any, 来源: str, 配置: Any = None) -> AsyncIterator[str]:
     专栏编号 = _解析知乎盐言专栏编号(来源)
-    阶段 = "vip_check"
+    阶段 = "app_request"
     try:
         from . import 知乎小说
-        App书籍 = await 知乎小说.获取知乎VIP书籍(_知乎App链接来源(来源), 配置)
+        App来源 = _知乎App链接来源(来源)
+        已解析结果 = None
+        if 知乎小说.提取知乎小说来源(App来源):
+            阶段 = "link"
+            已解析结果 = await 知乎小说.转换知乎小说链接(App来源)
+            if getattr(已解析结果, "ok", None) is True and getattr(已解析结果, "resource_type", None) == "paid_content":
+                书号 = getattr(已解析结果, "book_id", None)
+                章节号 = getattr(已解析结果, "section_id", None)
+                if (not isinstance(书号, str) or not re.fullmatch(r"[0-9]{1,32}", 书号)
+                        or (章节号 is not None and (not isinstance(章节号, str) or not re.fullmatch(r"[0-9]{1,32}", 章节号)))):
+                    raise 知乎小说.知乎小说错误("link", "invalid_response")
+                # 公开换票结果同时交给新正文通道和旧流程，不能重复消耗同一分享票据。
+                来源 = (f"https://story.zhihu.com/manuscript/paid_column/{书号}/{章节号}" if 章节号
+                      else f"https://www.zhihu.com/xen/market/remix/paid_column/{书号}")
+                专栏编号 = _解析知乎盐言专栏编号(来源)
+                App来源 = 来源
+        App书籍 = await 知乎小说.获取知乎VIP书籍(App来源, 配置, 已解析结果=已解析结果)
         if App书籍 is not None:
             阶段 = "app_delivery"
             async for 回复 in _交付盐言书籍(event, App书籍, 配置):
@@ -834,9 +850,17 @@ async def 生成下载回复流(event: Any, 来源: str, 配置: Any = None) -> 
             )
             yield "当前访问受限，请稍后再试" if exc.http状态 == 403 else "请求较多，请稍后再试"
             return
+        获取诊断 = getattr(locals().get("知乎小说"), "获取知乎请求错误诊断", None)
+        诊断 = 获取诊断(exc, fallback_stage=阶段) if callable(获取诊断) else {}
+        日志阶段 = 诊断.get("stage")
+        日志分类 = 诊断.get("category")
         logger.warning(
-            f"盐言小说下载失败：阶段={阶段}, 错误类型={type(exc).__name__}, "
-            f"错误分类={_盐言错误分类(exc)}"
+            "盐言小说下载失败：阶段=%s, 错误类型=%s, 错误分类=%s, HTTP状态=%s, 业务码=%s",
+            日志阶段 if 日志阶段 and 日志阶段 != "unknown" else 阶段,
+            诊断.get("error_type", type(exc).__name__),
+            日志分类 if 日志分类 and 日志分类 != "unknown" else _盐言错误分类(exc),
+            诊断.get("http_status") if 诊断.get("http_status") is not None else "none",
+            诊断.get("code") if 诊断.get("code") is not None else "none",
         )
         yield "下载失败 请重试"
 

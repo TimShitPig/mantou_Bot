@@ -2206,7 +2206,15 @@ async def 搜索知乎(关键词: str, *, 需要数量: int = 20, 配置: Any = 
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        logger.warning("知乎找书失败：错误类型=%s", type(exc).__name__)
+        获取诊断 = getattr(知乎小说, "获取知乎请求错误诊断", None)
+        诊断 = 获取诊断(exc, fallback_stage="search") if callable(获取诊断) else {}
+        logger.warning(
+            "知乎找书失败：阶段=%s, 错误类型=%s, 错误分类=%s, HTTP状态=%s, 业务码=%s",
+            诊断.get("stage", "search"), 诊断.get("error_type", type(exc).__name__),
+            诊断.get("category", "unknown"),
+            诊断.get("http_status") if 诊断.get("http_status") is not None else "none",
+            诊断.get("code") if 诊断.get("code") is not None else "none",
+        )
         raise _找书平台查询错误("search_unavailable") from None
 
 
@@ -2926,14 +2934,6 @@ async def 聚合搜索(
     if not 缓存键[0]:
         return []
     允许平台集合 = _规范化允许平台(允许平台)
-    知乎身份 = None
-    if "盐言" in 允许平台集合:
-        if 知乎小说 is not None:
-            登录态 = await 知乎小说.获取知乎VIP登录态(配置)
-            if 登录态 is not None:
-                知乎身份 = (登录态["appid"], 登录态["database_key"], 登录态["account_fingerprint"], 登录态["account_generation"])
-        if 知乎身份 is None:
-            允许平台集合 = 允许平台集合 - {"盐言"}
     书耽账号 = (
         书耽小说.书耽搜索账号标识(配置)
         if "书耽" in 允许平台集合 and 书耽小说 is not None else None
@@ -2944,33 +2944,15 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v32-zhihu-vip", 书耽账号, 知乎身份,
+        tuple(_拆分查询词(关键词)), "search-v33-zhihu-public", 书耽账号,
     )
-
-    async def _复核知乎结果(结果: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
-        if 知乎身份 is None:
-            return 结果, True
-        当前登录态 = await 知乎小说.获取知乎VIP登录态(配置)
-        当前身份 = (
-            (
-                当前登录态["appid"], 当前登录态["database_key"],
-                当前登录态["account_fingerprint"], 当前登录态["account_generation"],
-            )
-            if 当前登录态 is not None else None
-        )
-        if 当前身份 == 知乎身份:
-            return 结果, True
-        return _过滤不可用平台结果(结果, 允许平台集合 - {"盐言"}), False
 
     现在 = time.monotonic()
     缓存 = 找书结果缓存.get(缓存键)
     if 缓存 is not None:
         缓存时间, 缓存结果 = 缓存
         if 现在 - 缓存时间 < 找书结果缓存秒数:
-            结果, _ = await _复核知乎结果(
-                _过滤不可用平台结果([dict(项) for 项 in 缓存结果], 允许平台集合)
-            )
-            return 结果
+            return _过滤不可用平台结果([dict(项) for 项 in 缓存结果], 允许平台集合)
         找书结果缓存.pop(缓存键, None)
 
     当前循环 = asyncio.get_running_loop()
@@ -2982,7 +2964,6 @@ async def 聚合搜索(
         and 任务循环 is 当前循环
     ):
         结果 = await asyncio.shield(进行中任务)
-        结果, _ = await _复核知乎结果(结果)
         return [dict(项) for 项 in 结果]
     if 进行中任务 is not None:
         找书进行中任务.pop(缓存键, None)
@@ -2996,9 +2977,8 @@ async def 聚合搜索(
                 配置=配置,
             )
             结果 = _过滤不可用平台结果(结果, 允许平台集合)
-            结果, 身份匹配 = await _复核知乎结果(结果)
             副本 = [dict(项) for 项 in 结果]
-            if 查询完整 and 身份匹配:
+            if 查询完整:
                 找书结果缓存[缓存键] = (time.monotonic(), 副本)
                 while len(找书结果缓存) > 找书结果缓存上限:
                     最旧键 = min(找书结果缓存, key=lambda key: 找书结果缓存[key][0])
@@ -3012,7 +2992,6 @@ async def 聚合搜索(
     进行中任务 = 当前循环.create_task(_执行并缓存(), name="找书聚合搜索")
     找书进行中任务[缓存键] = 进行中任务
     结果 = await asyncio.shield(进行中任务)
-    结果, _ = await _复核知乎结果(结果)
     return [dict(项) for 项 in 结果]
 
 
