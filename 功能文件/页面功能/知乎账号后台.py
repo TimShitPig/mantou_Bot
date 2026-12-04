@@ -35,10 +35,12 @@ def _头像地址(value: Any) -> str:
 def _摘要(data: Any, editable: bool) -> dict:
     data = data if isinstance(data, dict) else {}
     result = {'ok': True, 'editable': editable, 'logged_in': data.get('logged_in') is True}
+    result['configured'] = data.get('configured') is True or result['logged_in']
+    result['enabled'] = result['configured'] and data.get('enabled', True) is True
     for key in ('uid', 'user_id', 'username'):
         value = data.get(key)
-        result[key] = str(value)[:256] if type(value) in (str, int) else ''
-    result['avatar_url'] = _头像地址(data.get('avatar_url')) if result['logged_in'] else ''
+        result[key] = str(value)[:512 if key == 'uid' else 256] if type(value) in (str, int) else ''
+    result['avatar_url'] = _头像地址(data.get('avatar_url')) if result['configured'] else ''
     status = data.get('auth_status')
     result['auth_status'] = 'invalid' if status == 'expired' else status if status in {'valid', 'invalid', 'unknown'} else 'unknown'
     result['is_vip'] = data.get('is_vip') if type(data.get('is_vip')) is bool else None
@@ -306,7 +308,7 @@ class 知乎账号后台:
             'invalid_response': '知乎返回格式异常，本次操作未完成',
             'operation_failed': '知乎账号操作未完成，请稍后重试',
         })
-        operation = action if type(action) is str and action in {'summary', 'sms', 'login', 'refresh', 'delete', 'captcha', 'captcha_verify'} else 'unknown'
+        operation = action if type(action) is str and action in {'summary', 'sms', 'login', 'refresh', 'delete', 'enabled', 'captcha', 'captcha_verify'} else 'unknown'
         self.backend.logger.warning(
             '知乎账号后台失败：操作=%s，阶段=%s，原因=%s，底层分类=%s，HTTP状态=%s，业务码=%s，业务状态=%s，错误类型=%s',
             operation, diagnostic['stage'], public_reason, cause,
@@ -361,14 +363,18 @@ class 知乎账号后台:
             if 'appid' in data and data['appid'] != state['appid']:
                 raise ValueError()
             allowed = {
-                'sms': {'appid', 'phone', 'attempt_id', 'operation_id'},
-                'login': {'appid', 'method', 'username', 'password', 'code', 'attempt_id', 'operation_id'},
+                'sms': {'appid', 'phone', 'attempt_id', 'operation_id', 'relogin_uid'},
+                'login': {'appid', 'method', 'username', 'password', 'code', 'attempt_id', 'operation_id', 'relogin_uid'},
                 'captcha': {'appid', 'attempt_id', 'operation_id'},
                 'captcha_verify': {'appid', 'attempt_id', 'operation_id', 'input_text'},
                 'cancel': {'appid', 'attempt_id', 'operation_id'},
-                'refresh': {'appid'}, 'delete': {'appid'},
+                'refresh': {'appid'}, 'delete': {'appid'}, 'enabled': {'appid', 'enabled'},
             }.get(action)
             if allowed is None or set(data) - allowed:
+                raise ValueError()
+            relogin_uid = data.get('relogin_uid', '')
+            if (type(relogin_uid) is not str or len(relogin_uid.encode('utf-8')) > 512
+                    or (relogin_uid and not relogin_uid.strip())):
                 raise ValueError()
             from 功能文件.管理功能.小说功能.小说 import 知乎小说
             _清理操作()
@@ -396,9 +402,15 @@ class 知乎账号后台:
                                 or previous.get('operation') != operation):
                     raise PermissionError()
                 marker = {'operation': operation, 'expires': time.monotonic() + 300}
+                if action in {'sms', 'login'}:
+                    if attempt and previous.get('relogin_uid', '') != relogin_uid:
+                        raise PermissionError()
+                    marker['relogin_uid'] = relogin_uid
                 if attempt:
                     marker['attempt'] = attempt
                     marker['expires'] = min(marker['expires'], previous['expires'])
+                    if action not in {'sms', 'login'}:
+                        marker['relogin_uid'] = previous.get('relogin_uid', '')
                 _登录操作[scope] = marker
                 valid = lambda: original_valid() and marker['expires'] > time.monotonic() and _登录操作.get(scope) is marker and token_key not in _取消墓碑
             if not valid():
@@ -407,7 +419,7 @@ class 知乎账号后台:
                 phone = data.get('phone')
                 if not isinstance(phone, str) or not re.fullmatch(r'[0-9]{11}', phone):
                     raise ValueError()
-                result = await 知乎小说.发送知乎验证码(state['config'], phone, 尝试ID=attempt, 所有者=state['owner'], 授权校验=valid)
+                result = await 知乎小说.发送知乎验证码(state['config'], phone, 尝试ID=attempt, 所有者=state['owner'], 授权校验=valid, 重登录UID=relogin_uid)
                 if not valid():
                     raise PermissionError()
                 return self._登录尝试响应(result, marker, action=action, expected=attempt)
@@ -431,7 +443,7 @@ class 知乎账号后台:
                     public.update(reason='captcha_invalid', error='图形验证码错误或已过期，请刷新验证图后重试')
                 return _JSON(public)
             if action == 'login':
-                if set(data) - {'appid', 'method', 'username', 'password', 'code', 'attempt_id', 'operation_id'}:
+                if set(data) - {'appid', 'method', 'username', 'password', 'code', 'attempt_id', 'operation_id', 'relogin_uid'}:
                     raise ValueError()
                 method, username = data.get('method'), data.get('username')
                 password, code, attempt = data.get('password', ''), data.get('code', ''), data.get('attempt_id', '')
@@ -443,7 +455,7 @@ class 知乎账号后台:
                     raise ValueError()
                 if method == 'password' and not password:
                     raise ValueError()
-                result = await 知乎小说.登录知乎账号(state['config'], method, username, 密码=password, 验证码=code, 尝试ID=attempt, 所有者=state['owner'], 授权校验=valid)
+                result = await 知乎小说.登录知乎账号(state['config'], method, username, 密码=password, 验证码=code, 尝试ID=attempt, 所有者=state['owner'], 授权校验=valid, 重登录UID=relogin_uid)
                 if not valid():
                     raise PermissionError()
                 if isinstance(result, dict) and result.get('captcha_required') is True:
@@ -459,6 +471,10 @@ class 知乎账号后台:
                 if set(data) - {'appid'}:
                     raise ValueError()
                 result = await 知乎小说.删除知乎账号(state['config'], 授权校验=valid)
+            elif action == 'enabled':
+                if type(data.get('enabled')) is not bool:
+                    raise ValueError()
+                result = await 知乎小说.设置知乎账号启用(state['config'], data['enabled'], 授权校验=valid)
             else:
                 raise ValueError()
             if not valid():
@@ -485,6 +501,7 @@ def 注册路由(app: web.Application, backend) -> None:
     async def captcha_verify(request): return await handler.mutation(request, 'captcha_verify')
     async def refresh(request): return await handler.mutation(request, 'refresh')
     async def delete(request): return await handler.mutation(request, 'delete')
+    async def enabled(request): return await handler.mutation(request, 'enabled')
     app.router.add_post('/api/zhihu-auth/sms', sms)
     app.router.add_post('/api/zhihu-auth/login', login)
     app.router.add_delete('/api/zhihu-auth/login', cancel)
@@ -492,4 +509,5 @@ def 注册路由(app: web.Application, backend) -> None:
     app.router.add_post('/api/zhihu-auth/captcha/verify', captcha_verify)
     app.router.add_post('/api/zhihu-auth/refresh', refresh)
     app.router.add_delete('/api/zhihu-auth', delete)
+    app.router.add_patch('/api/zhihu-auth', enabled)
     app.on_shutdown.append(handler.close)

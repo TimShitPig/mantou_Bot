@@ -6782,6 +6782,7 @@ _已知原值 = globals().get("_已知原值", {})
 _发码冷却 = globals().get("_发码冷却", {})
 _发码锁 = globals().get("_发码锁") or threading.Lock()
 _会员缓存 = globals().get("_会员缓存", {})
+_使用代次 = globals().get("_使用代次", {})
 _在途操作 = globals().get("_在途操作", set())
 _服务运行 = globals().get("_服务运行", False)
 _服务代次 = globals().get("_服务代次", object())
@@ -6966,7 +6967,7 @@ def _头像地址(value: Any) -> str:
 
 def _解析状态(raw: str | None) -> dict:
     if raw is None:
-        return {"version": 1, "generation": "", "account": None, "name": "", "avatar_url": "", "updated_at": 0}
+        return {"version": 1, "generation": "", "account": None, "name": "", "avatar_url": "", "enabled": True, "updated_at": 0}
     try:
         state = json.loads(raw)
         if not isinstance(state, dict) or state.get("version") != 1 or not isinstance(state.get("generation"), str):
@@ -6976,6 +6977,10 @@ def _解析状态(raw: str | None) -> dict:
             if not isinstance(account, dict):
                 raise ValueError()
             _账号字段(AccountSession(**account))
+        enabled = state.get("enabled", True)
+        if type(enabled) is not bool:
+            raise ValueError()
+        state["enabled"] = enabled
         # 旧账号不含头像时继续保留登录态；异常展示字段不能变成外部媒体请求。
         state["avatar_url"] = _头像地址(state.get("avatar_url")) if account is not None else ""
         return state
@@ -7162,15 +7167,18 @@ def _取登录短会话(bound: dict, owner: str, attempt_id: str, raw: str | Non
 
 def _保存登录短会话(bound: dict, owner: str, raw: str | None, client, *, method: str,
                  username: str, phase: str, attempt_id: str = "", item: dict | None = None,
-                 rejection: BaseException | None = None) -> tuple[str, dict]:
+                 rejection: BaseException | None = None, relogin_uid: str = "") -> tuple[str, dict]:
     if item is None:
         _清短会话(bound, owner)
         attempt_id = uuid.uuid4().hex
         if len(_短会话) >= 128:
             _短会话.pop(next(iter(_短会话)))
         item = {"scope": bound["key"], "owner": owner, "raw": raw, "client": client,
-                "expires": time.monotonic() + 300, "epoch": _服务代次}
+                "expires": time.monotonic() + 300, "epoch": _服务代次,
+                "relogin_uid": relogin_uid}
         _短会话[attempt_id] = item
+    elif item.get("relogin_uid", "") != relogin_uid:
+        raise 知乎账号错误("attempt_expired")
     item.update(method=method, username=username, phase=phase)
     if _需要登录验证(rejection):
         # 只保留固定诊断字段；异常及其 traceback 可能引用密码或短信码。
@@ -7181,6 +7189,34 @@ def _保存登录短会话(bound: dict, owner: str, raw: str | None, client, *, 
     if method == "sms":
         item["phone"] = username
     return attempt_id, item
+
+
+def _重登录身份(state: dict, value: Any) -> str:
+    """重新登录只更新当前保存账号；旧票据在成功提交前始终保留。"""
+    if type(value) is not str:
+        raise 知乎账号错误("invalid_input")
+    if value == "":
+        return ""
+    if _知乎_app_login__optional_account_uid(value) is None:
+        raise 知乎账号错误("invalid_input")
+    fields = state.get("account")
+    if not isinstance(fields, dict):
+        raise 知乎账号错误("not_logged_in")
+    uid = fields.get("uid")
+    if not _知乎_app_login__same_account_uid(uid, value):
+        raise 知乎账号错误("identity_mismatch", identity_reason="string_identity_conflict")
+    return uid
+
+
+def _核对重登录身份(state: dict, expected: str, info: dict) -> None:
+    if not expected:
+        return
+    if not _知乎_app_login__same_account_uid(info.get("uid"), expected):
+        raise 知乎账号错误("identity_mismatch", identity_reason="string_identity_conflict")
+    previous = state["account"].get("user_id")
+    current = info.get("user_id")
+    if previous is not None and current is not None and previous != current:
+        raise 知乎账号错误("identity_mismatch", identity_reason="numeric_identity_conflict")
 
 
 async def _核对登录操作(配置, bound: dict, owner: str, token, 授权校验, raw,
@@ -7329,6 +7365,7 @@ async def 校验知乎登录验证图(配置: Any, 尝试ID: str, 输入文字: 
 def _缓存会员(绑定: dict, raw: str, state: dict, client, info: dict) -> dict:
     fingerprint = hashlib.sha256(json.dumps(_账号字段(client.account_session), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     lease = {**info, "raw": raw, "client": client, "generation": state["generation"], "account_fingerprint": fingerprint,
+             "usage_epoch": _使用代次.setdefault(绑定["key"], object()),
              "checked_at": time.monotonic(), "updated_at": int(time.time())}
     _会员缓存[绑定["key"]] = lease
     _客户端表[绑定["key"]] = {"raw": raw, "client": client}
@@ -7340,7 +7377,8 @@ def _会员仍有效(绑定: dict, raw: str | None, client) -> bool:
         lease = _会员缓存.get(绑定["key"])
         account = client.account_session if client is not None else None
         fingerprint = hashlib.sha256(json.dumps(_账号字段(account), sort_keys=True, separators=(",", ":")).encode()).hexdigest() if account else ""
-        return bool(_服务运行 and lease and lease["account_fingerprint"] == fingerprint and lease["raw"] == raw and lease["client"] is client and account is not None
+        return bool(_服务运行 and lease and lease.get("usage_epoch") is _使用代次.setdefault(绑定["key"], object())
+                    and lease["account_fingerprint"] == fingerprint and lease["raw"] == raw and lease["client"] is client and account is not None
                     and account.is_expired() is not True and 0 <= time.monotonic() - lease["checked_at"] < 60)
     except Exception:
         return False
@@ -7357,6 +7395,7 @@ def _摘要(绑定: dict | None, state: dict, raw: str | None) -> dict:
     stamp = fields.get("received_at") if isinstance(fields, dict) else None
     lifetime = fields.get("expires_in") if isinstance(fields, dict) else None
     return {"configured": account is not None, "logged_in": account is not None and expired is not True,
+            "enabled": account is not None and state.get("enabled", True) is True,
             "user_id": account.user_id if account else None, "uid": account.uid if account else "",
             "name": state.get("name", ""), "username": state.get("name", ""),
             "avatar_url": avatar if account else "",
@@ -7380,7 +7419,8 @@ async def 获取知乎账号摘要(配置: Any) -> dict:
 
 
 @_账号操作
-async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = "", 授权校验=None, 尝试ID: str = "") -> dict:
+async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = "", 授权校验=None, 尝试ID: str = "",
+                   重登录UID: str = "") -> dict:
     bound = _作用域(配置); owner = _所有者(所有者); _校验授权(授权校验)
     if not isinstance(手机号, str) or not re.fullmatch(r"(?:1[3-9][0-9]{9}|\+[1-9][0-9]{6,18})", 手机号):
         raise 知乎账号错误("invalid_input")
@@ -7389,10 +7429,12 @@ async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = ""
     async with _锁(bound):
         try:
             _要求有效(配置, bound, token, 授权校验)
-            raw, _ = await _读状态(bound)
+            raw, old = await _读状态(bound)
+            relogin_uid = _重登录身份(old, 重登录UID)
             if attempt_id:
                 item = _取登录短会话(bound, owner, attempt_id, raw)
-                if item.get("method", "sms") != "sms" or item.get("phone") != phone or item.get("phase") != "auth_digits":
+                if (item.get("method", "sms") != "sms" or item.get("phone") != phone
+                        or item.get("phase") != "auth_digits" or item.get("relogin_uid", "") != relogin_uid):
                     raise 知乎账号错误("attempt_expired")
                 if item.get("captcha_verified") is not True:
                     raise 知乎账号错误("captcha_required")
@@ -7430,7 +7472,7 @@ async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = ""
                     raise _知乎_app_login_LoginError("invalid_response", stage="captcha_check", http_status=200)
                 if shown:
                     attempt_id, item = _保存登录短会话(bound, owner, raw, client,
-                        method="sms", username=phone, phase="auth_digits")
+                        method="sms", username=phone, phase="auth_digits", relogin_uid=relogin_uid)
                     item.update(sms_sent=False, captcha_required=True, captcha_checked=True,
                                 captcha_verified=False)
                     return await _返回登录验证图(配置, bound, owner, token, 授权校验,
@@ -7459,12 +7501,13 @@ async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = ""
                     raise
                 await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
                 attempt_id, item = _保存登录短会话(bound, owner, raw, client, method="sms", username=phone,
-                                               phase="auth_digits", attempt_id=attempt_id, item=item, rejection=error)
+                                               phase="auth_digits", attempt_id=attempt_id, item=item, rejection=error,
+                                               relogin_uid=relogin_uid)
                 item["sms_sent"] = False
                 return await _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item, initial=True)
             await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
             attempt_id, item = _保存登录短会话(bound, owner, raw, client, method="sms", username=phone,
-                                           phase="sign_in", attempt_id=attempt_id, item=item)
+                                           phase="sign_in", attempt_id=attempt_id, item=item, relogin_uid=relogin_uid)
             item.update(sms_sent=True, captcha_required=False, captcha_verified=False)
             return {"attempt_id": attempt_id, "expires_in": max(0, min(300, int(item["expires"] - time.monotonic() + 0.999))), "sms_sent": True}
         except asyncio.CancelledError:
@@ -7483,7 +7526,7 @@ async def 发送知乎验证码(配置: Any, 手机号: str, 所有者: str = ""
 
 @_账号操作
 async def 登录知乎账号(配置: Any, 方法: str, 用户名: str, 密码: str = "", 验证码: str = "",
-                   尝试ID: str = "", 所有者: str = "", 授权校验=None) -> dict:
+                   尝试ID: str = "", 所有者: str = "", 授权校验=None, 重登录UID: str = "") -> dict:
     bound = _作用域(配置); owner = _所有者(所有者); _校验授权(授权校验)
     if 方法 not in {"sms", "password"} or not isinstance(用户名, str) or not 0 < len(用户名) <= 128:
         raise 知乎账号错误("invalid_input")
@@ -7496,11 +7539,13 @@ async def 登录知乎账号(配置: Any, 方法: str, 用户名: str, 密码: s
     async with _锁(bound):
         try:
             _要求有效(配置, bound, token, 授权校验)
-            raw, _ = await _读状态(bound)
+            raw, old = await _读状态(bound)
+            relogin_uid = _重登录身份(old, 重登录UID)
             if 方法 == "sms" or attempt_id:
                 item = _取登录短会话(bound, owner, attempt_id, raw)
                 if (item.get("method", "sms") != 方法 or item.get("username", item.get("phone")) != username
-                        or item.get("phase", "sign_in") != "sign_in" or (方法 == "sms" and item.get("sms_sent", True) is not True)):
+                        or item.get("phase", "sign_in") != "sign_in" or (方法 == "sms" and item.get("sms_sent", True) is not True)
+                        or item.get("relogin_uid", "") != relogin_uid):
                     raise 知乎账号错误("attempt_expired")
                 if item.get("captcha_required") is True and item.get("captcha_verified") is not True:
                     raise 知乎账号错误("captcha_required")
@@ -7527,13 +7572,16 @@ async def 登录知乎账号(配置: Any, 方法: str, 用户名: str, 密码: s
                     raise
                 await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
                 attempt_id, item = _保存登录短会话(bound, owner, raw, client, method=方法, username=username,
-                                               phase="sign_in", attempt_id=attempt_id, item=item, rejection=error)
+                                               phase="sign_in", attempt_id=attempt_id, item=item, rejection=error,
+                                               relogin_uid=relogin_uid)
                 # 密码与答案不放入短会话；验证通过后仍须用户重新输入并显式提交。
                 item["sms_sent"] = 方法 == "sms"
                 return await _返回登录验证图(配置, bound, owner, token, 授权校验, raw, attempt_id, item, initial=True)
             await _核对登录操作(配置, bound, owner, token, 授权校验, raw, attempt_id, item)
+            _核对重登录身份(old, relogin_uid, info)
             state = {"version": 1, "generation": uuid.uuid4().hex, "account": _账号字段(client.account_session),
-                     "name": info["name"], "avatar_url": info["avatar_url"], "updated_at": int(time.time())}
+                     "name": info["name"], "avatar_url": info["avatar_url"],
+                     "enabled": old.get("enabled", True), "updated_at": int(time.time())}
             new = await _提交(配置, bound, token, 授权校验, raw, state)
             _缓存会员(bound, new, state, client, info)
             _清短会话(bound)
@@ -7574,7 +7622,8 @@ async def 刷新知乎账号(配置: Any, 授权校验=None) -> dict:
             info = await _调用(refresh)
             _要求有效(配置, bound, token, 授权校验)
             state = {"version": 1, "generation": uuid.uuid4().hex, "account": _账号字段(client.account_session),
-                     "name": info["name"], "avatar_url": info["avatar_url"], "updated_at": int(time.time())}
+                     "name": info["name"], "avatar_url": info["avatar_url"],
+                     "enabled": old.get("enabled", True), "updated_at": int(time.time())}
             new = await _提交(配置, bound, token, 授权校验, raw, state)
             _缓存会员(bound, new, state, client, info)
             _清短会话(bound)
@@ -7594,7 +7643,28 @@ async def 删除知乎账号(配置: Any, 授权校验=None) -> dict:
     async with _锁(bound):
         _要求有效(配置, bound, token, 授权校验)
         raw, _ = await _读状态(bound)
-        state = {"version": 1, "generation": uuid.uuid4().hex, "account": None, "name": "", "avatar_url": "", "updated_at": int(time.time())}
+        state = {"version": 1, "generation": uuid.uuid4().hex, "account": None, "name": "", "avatar_url": "", "enabled": True, "updated_at": int(time.time())}
+        new = await _提交(配置, bound, token, 授权校验, raw, state)
+        return _摘要(bound, state, new)
+
+
+@_账号操作
+async def 设置知乎账号启用(配置: Any, 启用: bool, 授权校验=None) -> dict:
+    if type(启用) is not bool:
+        raise 知乎账号错误("invalid_input")
+    bound = _作用域(配置); _校验授权(授权校验); token = _新操作(bound)
+    # 切换先让当前阅读快照失效；不删除账号，也不提交任何远端请求。
+    # 此代次不随取消删除，防止排队前的资料请求在取消后回填旧授权。
+    _使用代次[bound["key"]] = object()
+    _清短会话(bound); _会员缓存.pop(bound["key"], None)
+    async with _锁(bound):
+        _要求有效(配置, bound, token, 授权校验)
+        raw, old = await _读状态(bound)
+        if not old.get("account"):
+            raise 知乎账号错误("not_logged_in")
+        if old.get("enabled", True) is 启用:
+            return _摘要(bound, old, raw)
+        state = {**old, "generation": uuid.uuid4().hex, "enabled": 启用}
         new = await _提交(配置, bound, token, 授权校验, raw, state)
         return _摘要(bound, state, new)
 
@@ -7619,9 +7689,13 @@ async def 获取知乎VIP登录态(配置: Any) -> dict | None:
             return None
         epoch = _服务代次
         bound = _作用域(配置)
+        usage_epoch = _使用代次.setdefault(bound["key"], object())
         async with _锁(bound):
             raw, state = await _读状态(bound)
-            if not _同作用域(配置, bound):
+            if not _同作用域(配置, bound) or _使用代次.get(bound["key"]) is not usage_epoch:
+                return None
+            if state.get("enabled", True) is not True:
+                _会员缓存.pop(bound["key"], None)
                 return None
             client = _取得客户端(bound, raw, state)
             if client is None or client.account_session.is_expired() is True:
@@ -7637,7 +7711,8 @@ async def 获取知乎VIP登录态(配置: Any) -> dict | None:
                 if not _同作用域(配置, bound) or await _调用(_读原值, bound) != raw:
                     _会员缓存.pop(bound["key"], None)
                     return None
-                if not _服务运行 or _服务代次 is not epoch or not _同作用域(配置, bound):
+                if (not _服务运行 or _服务代次 is not epoch or not _同作用域(配置, bound)
+                        or _使用代次.get(bound["key"]) is not usage_epoch):
                     return None
                 _缓存会员(bound, raw, state, client, info)
             lease = _会员缓存[bound["key"]]
@@ -7647,6 +7722,7 @@ async def 获取知乎VIP登录态(配置: Any) -> dict | None:
             def is_current():
                 current = _会员缓存.get(bound["key"])
                 return bool(_服务运行 and _服务代次 is epoch and _同作用域(配置, bound) and _已知原值.get(bound["key"]) == raw
+                            and _使用代次.get(bound["key"]) is usage_epoch
                             and current and current["is_vip"] is True and current["generation"] == state["generation"]
                             and _会员仍有效(bound, raw, client))
             return {"client": client, "identity": identity, "is_vip": True, "is_current": is_current,

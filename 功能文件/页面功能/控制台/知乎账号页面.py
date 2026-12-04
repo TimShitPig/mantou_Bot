@@ -8,18 +8,22 @@
 
 知乎账号分区 = r"""
             <section id="bot-panel-zhihu" class="studio-bot-panel" role="tabpanel" aria-labelledby="bot-tab-zhihu" tabindex="0" hidden>
-              <header class="section-heading"><div><h3>知乎账号</h3><p>登录并确认 VIP 后使用知乎 App 通道；非 VIP 继续使用原有盐言 / 知乎流程。</p></div>
-                <div class="config-actions"><button id="zhihu-refresh" class="outline-button" type="button">刷新资料</button><button id="zhihu-login-open" class="outline-button" type="button">登录账号</button></div>
-              </header>
-              <p id="zhihu-summary" class="config-message" role="status" aria-live="polite">选择知乎分区后读取账号。</p>
-              <div id="zhihu-account" class="qq-reader-accounts zhihu-account"></div>
+              <section class="studio-account-section" aria-labelledby="zhihu-section-title">
+                <header class="studio-service-head"><div><h3 id="zhihu-section-title">知乎账号</h3><p>支持手机号验证码和账号密码登录。</p></div></header>
+                <div class="studio-panel-body">
+                  <div class="qq-reader-toolbar"><span id="zhihu-summary" role="status" aria-live="polite">选择知乎分区后读取账号。</span><button id="zhihu-login-open" class="outline-button" type="button">添加账号</button></div>
+                  <div id="zhihu-account" class="qq-reader-accounts zhihu-account"></div>
+                  <p id="zhihu-account-status" class="config-message" role="status" aria-live="polite"></p>
+                </div>
+              </section>
               <dialog id="zhihu-account-dialog" class="qq-reader-modal zhihu-profile-modal" aria-labelledby="zhihu-account-title" aria-modal="true" tabindex="-1">
-                <header class="qq-reader-modal-head"><h3 id="zhihu-account-title">知乎账号详情</h3><button id="zhihu-account-close" class="qq-reader-modal-close" type="button" aria-label="关闭知乎账号详情"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
-                <div id="zhihu-account-detail" class="qq-reader-modal-body qq-reader-detail"></div>
+                <header class="qq-reader-modal-head"><h3 id="zhihu-account-title">知乎账号详情</h3><button id="zhihu-account-close" class="qq-reader-modal-close" type="button" aria-label="关闭知乎账号详情">×</button></header>
+                <div class="qq-reader-modal-body"><section id="zhihu-account-detail" class="qq-reader-detail"></section></div>
               </dialog>
               <dialog id="zhihu-login-dialog" class="qq-reader-modal zhihu-modal" aria-labelledby="zhihu-login-title" aria-modal="true" tabindex="-1">
                 <header class="qq-reader-modal-head"><h3 id="zhihu-login-title">登录知乎账号</h3><button id="zhihu-login-close" class="qq-reader-modal-close" type="button" aria-label="关闭知乎登录窗口">×</button></header>
                 <div class="qq-reader-modal-body">
+                  <p id="zhihu-relogin-target" class="qq-reader-field-hint" hidden></p>
                   <div class="qq-auth-tabs" role="group" aria-label="知乎登录方式"><button id="zhihu-method-sms" class="qq-auth-tab active" type="button" aria-pressed="true">手机验证码</button><button id="zhihu-method-password" class="qq-auth-tab" type="button" aria-pressed="false">账号密码</button></div>
                   <form id="zhihu-login-form" class="zhihu-login-form">
                     <div id="zhihu-sms-fields"><label for="zhihu-phone">国内手机号</label><div class="zhihu-code-row"><input id="zhihu-phone" type="tel" inputmode="tel" autocomplete="tel-national" maxlength="11" required><button id="zhihu-send-code" class="outline-button" type="button">发送验证码</button></div><label for="zhihu-code">短信验证码</label><input id="zhihu-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="16" required></div>
@@ -45,18 +49,7 @@
 
 知乎账号样式 = r"""
     .zhihu-account { max-width:100%; }
-    .zhihu-account .qq-reader-account-open { min-height:56px; }
-    .zhihu-account .qq-reader-account-open:focus-visible { outline:2px solid var(--primary); outline-offset:5px; border-radius:6px; }
-    .zhihu-card-platform { color:var(--muted); font-size:11px; }
-    .zhihu-profile-modal .qq-reader-modal-close { width:44px; height:44px; flex-basis:44px; }
-    .zhihu-profile-modal .qq-reader-modal-close svg { width:20px; height:20px; }
-    .zhihu-profile-modal .qq-reader-detail-head { flex-wrap:wrap; }
-    .zhihu-profile-modal .qq-reader-detail-copy { flex:1 1 160px; }
-    .zhihu-profile-modal .qq-auth-actions { display:flex; flex-wrap:wrap; gap:10px; }
-    .zhihu-profile-modal .qq-auth-actions button,.zhihu-profile-modal .qq-reader-detail-head button { min-height:44px; }
-    .zhihu-profile-modal .qq-reader-delete { margin-left:auto; }
-    #zhihu-profile-status:empty { display:none; }
-    @media(max-width:380px) { .zhihu-profile-modal .qq-reader-profile { grid-template-columns:1fr; }.zhihu-profile-modal .qq-reader-detail-head .outline-button { width:100%; } }
+    #zhihu-profile-status:empty,#zhihu-account-status:empty { display:none; }
     @media(prefers-reduced-motion:reduce) { .zhihu-account .qq-reader-account { animation:none; transition:none; }.zhihu-account .qq-reader-account:hover { transform:none; } }
     .zhihu-login-form { display:grid; gap:14px; margin-top:18px; }
     .zhihu-login-form label { display:block; margin:10px 0 6px; color:var(--ink); font-size:13px; }
@@ -73,13 +66,11 @@
     .zhihu-captcha-fields .config-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:12px; }
     .zhihu-captcha-fields .config-message { margin-bottom:0; overflow-wrap:anywhere; }
     .zhihu-modal [hidden] { display:none!important; }
-    #bot-panel-zhihu .section-heading { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:12px; }
-    #bot-panel-zhihu .section-heading p { color:var(--muted); font-size:13px; line-height:1.7; }
     @media(max-width:380px) { .zhihu-code-row { flex-wrap:wrap; }.zhihu-code-row button { width:100%; } }
 """
 
 知乎账号脚本 = r"""
-      const zhihuState = {generation:0, request:0, abort:null, auth:null, loadedAppid:'', method:'sms', attempt:'', operation:'', operationAppid:'', identity:null, challenge:null, smsReady:false, pending:false, focus:null, detailFocus:null, detailMessage:''};
+      const zhihuState = {generation:0, request:0, abort:null, auth:null, loadedAppid:'', method:'sms', attempt:'', operation:'', operationAppid:'', identity:null, challenge:null, smsReady:false, pending:false, focus:null, detailFocus:null, detailMessage:'', reloginUid:''};
       const zhihuActive = () => Boolean(consoleAppid && activeView === 'bot' && !$('bot-panel-zhihu')?.hidden);
       const zhihuCurrent = (appid, scope, generation) => zhihuActive() && appid === consoleAppid && scope === consoleGeneration && generation === zhihuState.generation;
       const clearZhihuSecrets = () => { for (const id of ['zhihu-password','zhihu-code','zhihu-captcha-answer']) if ($(id)) $(id).value = ''; };
@@ -116,8 +107,10 @@
         $('zhihu-captcha-status').textContent = ''; renderZhihuCaptcha();
       };
       const zhihuLoginLabel = (auth) => auth.auth_status === 'valid' ? '已验证' : auth.auth_status === 'invalid' ? '已失效，请重新登录' : '待验证';
+      const zhihuHasAccount = (auth = zhihuState.auth || {}) => auth.configured === true || (auth.configured !== false && Boolean(auth.logged_in === true || auth.uid));
+      const zhihuEnabled = (auth = zhihuState.auth || {}) => zhihuHasAccount(auth) && auth.enabled !== false;
       const zhihuVipLabel = (auth) => auth.auth_status !== 'valid' ? '会员待确认' : auth.is_vip === true ? '已确认 VIP' : auth.is_vip === false ? '非 VIP' : '会员待确认';
-      const zhihuChannelLabel = (auth) => auth.is_vip === true && auth.auth_status === 'valid' ? '知乎 App（使用前复核）' : '原有盐言 / 知乎';
+      const zhihuChannelLabel = (auth) => zhihuEnabled(auth) && auth.is_vip === true && auth.auth_status === 'valid' ? '知乎 App（使用前复核）' : '原有盐言 / 知乎';
       const zhihuAvatarUrl = (value) => {
         if (typeof value !== 'string' || !value || value.length > 1024 || !/^[\x21-\x7e]+$/.test(value)) return '';
         return /^https:\/\/pic(?:[1-5]|x)\.zhimg\.com(?::443)?\/(?:[0-9]{1,4}\/)?(?:v2-)?[0-9a-f]{16,64}(?:_[A-Za-z0-9]{1,24})?\.(?:jpe?g|png|webp|gif)(?:\?source=[0-9a-f]{8})?$/i.test(value) ? value : '';
@@ -135,32 +128,35 @@
       const renderZhihuDetail = () => {
         const auth = zhihuState.auth || {}, detail = $('zhihu-account-detail');
         if (!detail) return;
-        if (auth.logged_in !== true || !zhihuActive()) { closeZhihuDetail(false); detail.replaceChildren(); return; }
+        if (!zhihuHasAccount(auth) || !zhihuActive()) { closeZhihuDetail(false); detail.replaceChildren(); return; }
         const focusedId = detail.contains(document.activeElement) ? document.activeElement.id : '';
         const editable = auth.editable === true && !zhihuState.pending;
-        detail.innerHTML = `<div class="qq-reader-detail-head">${zhihuAvatarHtml(auth)}<div class="qq-reader-detail-copy"><strong>${esc(auth.username || '知乎账号')}</strong><small>账号 ${esc(auth.user_id || auth.uid || '待确认')}</small></div><button id="zhihu-profile-refresh" class="outline-button" type="button" ${editable ? '' : 'disabled'}>${zhihuState.pending ? '正在更新…' : '刷新资料'}</button></div><dl class="qq-reader-profile"><div><dt>登录状态</dt><dd>${esc(zhihuLoginLabel(auth))}</dd></div><div><dt>会员状态</dt><dd>${esc(zhihuVipLabel(auth))}</dd></div><div><dt>当前通道</dt><dd>${esc(zhihuChannelLabel(auth))}</dd></div><div><dt>资料更新</dt><dd>${esc(qqReaderDate(auth.updated_at))}</dd></div></dl><p id="zhihu-profile-status" class="config-message" role="status" aria-live="polite">${esc(zhihuState.detailMessage)}</p><div class="qq-auth-actions"><button id="zhihu-profile-login" class="outline-button" type="button" ${editable ? '' : 'disabled'}>${auth.auth_status === 'invalid' ? '重新登录' : '更换账号'}</button><button id="zhihu-account-delete" class="qq-reader-delete" type="button" ${editable ? '' : 'disabled'}>退出账号</button></div>`;
+        detail.innerHTML = `<div class="qq-reader-detail-head">${zhihuAvatarHtml(auth)}<div class="qq-reader-detail-copy"><strong>${esc(auth.username || '知乎账号')}</strong><small>账号 ${esc(auth.user_id || auth.uid || '待确认')}</small></div><button id="zhihu-profile-refresh" class="outline-button" type="button" ${editable ? '' : 'disabled'}>${zhihuState.pending ? '正在更新…' : '刷新资料'}</button></div><dl class="qq-reader-profile"><div><dt>账号开关</dt><dd>${zhihuEnabled(auth) ? '已启用' : '已停用'}</dd></div><div><dt>登录状态</dt><dd>${esc(zhihuLoginLabel(auth))}</dd></div><div><dt>会员状态</dt><dd>${esc(zhihuVipLabel(auth))}</dd></div><div><dt>当前通道</dt><dd>${esc(zhihuChannelLabel(auth))}</dd></div><div><dt>资料更新</dt><dd>${esc(qqReaderDate(auth.updated_at))}</dd></div></dl><p id="zhihu-profile-status" class="config-message" role="status" aria-live="polite">${esc(zhihuState.detailMessage)}</p><div class="qq-auth-actions"><button id="zhihu-profile-login" class="primary-button" type="button" ${editable ? '' : 'disabled'}>重新登录</button><button id="zhihu-account-delete" class="qq-reader-delete" type="button" ${editable ? '' : 'disabled'}>删除账号</button></div>`;
         $('zhihu-profile-refresh')?.addEventListener('click', () => void mutateZhihu('refresh'));
-        $('zhihu-profile-login')?.addEventListener('click', () => { closeZhihuDetail(false); $('zhihu-login-open')?.click(); });
-        $('zhihu-account-delete')?.addEventListener('click', () => { if (confirm('退出当前知乎账号？后续下载继续使用原有流程。')) void mutateZhihu('delete'); });
+        $('zhihu-profile-login')?.addEventListener('click', () => openZhihuLogin(true, $('zhihu-account-open')));
+        $('zhihu-account-delete')?.addEventListener('click', () => { if (confirm('删除本插件保存的知乎账号？后续下载继续使用原有流程。')) void mutateZhihu('delete'); });
         if (focusedId && $('zhihu-account-dialog')?.open && !$(focusedId)?.disabled) $(focusedId)?.focus({preventScroll:true});
       };
       const openZhihuDetail = (button) => {
-        if (!zhihuActive() || zhihuState.auth?.logged_in !== true || zhihuState.pending) return;
+        if (!zhihuActive() || !zhihuHasAccount() || zhihuState.pending) return;
         zhihuState.detailFocus = button; zhihuState.detailMessage = ''; renderZhihuDetail();
         const dialog = $('zhihu-account-dialog'); if (dialog && !dialog.open) dialog.showModal();
         button?.setAttribute('aria-expanded', 'true');
         $('zhihu-account-close')?.focus({preventScroll:true});
       };
       const renderZhihuAccount = (auth = zhihuState.auth || {}) => {
-        const editable = auth.editable === true, logged = auth.logged_in === true;
+        const editable = auth.editable === true, configured = zhihuHasAccount(auth), enabled = zhihuEnabled(auth);
         const vip = zhihuVipLabel(auth), opened = $('zhihu-account-dialog')?.open === true;
-        $('zhihu-summary').textContent = logged ? `1 个账号 · 登录${zhihuLoginLabel(auth)} · ${vip}` : '未登录，继续使用原有盐言 / 知乎流程。';
+        $('zhihu-summary').textContent = `${configured ? 1 : 0} 个账号 · ${enabled ? 1 : 0} 个启用`;
         $('zhihu-login-open').disabled = !editable || zhihuState.pending;
-        $('zhihu-refresh').disabled = !editable || !logged || zhihuState.pending;
-        $('zhihu-login-open').textContent = logged ? '更换账号' : '登录账号';
-        $('zhihu-account').innerHTML = logged ? `<article class="qq-reader-account ${auth.auth_status === 'valid' ? 'is-current' : ''}"><div class="qq-reader-account-top"><span class="tag ${auth.auth_status === 'valid' ? 'ok' : auth.auth_status === 'invalid' ? 'off' : ''}">${esc(zhihuLoginLabel(auth))}</span><span class="zhihu-card-platform">知乎</span></div><button id="zhihu-account-open" class="qq-reader-account-open" type="button" aria-haspopup="dialog" aria-controls="zhihu-account-dialog" aria-expanded="${opened}" ${zhihuState.pending ? 'disabled' : ''}>${zhihuAvatarHtml(auth)}<span><strong>${esc(auth.username || '知乎账号')}</strong><small>${esc(auth.user_id || auth.uid || '待确认')}</small></span><span class="qq-reader-arrow" aria-hidden="true">›</span></button><div class="qq-reader-account-vip"><span class="${auth.auth_status === 'valid' && auth.is_vip === true ? 'is-vip' : ''}">${esc(vip)}</span><small>${esc(zhihuChannelLabel(auth))}</small></div></article>` : '<div class="empty qq-reader-empty">还没有知乎账号，请登录账号。</div>';
+        $('zhihu-login-open').textContent = configured ? '重新登录' : '添加账号';
+        const selected = enabled && auth.auth_status === 'valid';
+        const label = !enabled ? '已停用' : auth.auth_status === 'invalid' ? '登录已失效' : selected ? '当前使用' : '已启用';
+        $('zhihu-account').innerHTML = configured ? `<article class="qq-reader-account ${selected ? 'is-current' : ''} ${enabled ? '' : 'is-disabled'}"><div class="qq-reader-account-top"><span class="tag ${selected ? 'ok' : !enabled || auth.auth_status === 'invalid' ? 'off' : ''}">${esc(label)}</span><button id="zhihu-account-enable" class="switch qq-reader-account-switch ${enabled ? 'on' : ''}" type="button" aria-label="${enabled ? '停用' : '启用'}${esc(auth.username || '知乎账号')}" aria-pressed="${enabled}" ${editable && !zhihuState.pending ? '' : 'disabled'}><span></span></button></div><button id="zhihu-account-open" class="qq-reader-account-open" type="button" aria-haspopup="dialog" aria-controls="zhihu-account-dialog" aria-expanded="${opened}" ${zhihuState.pending ? 'disabled' : ''}>${zhihuAvatarHtml(auth)}<span><strong>${esc(auth.username || '知乎账号')}</strong><small>${esc(auth.user_id || auth.uid || '待确认')}</small></span><span class="qq-reader-arrow" aria-hidden="true">›</span></button><div class="qq-reader-account-vip"><span class="${auth.auth_status === 'valid' && auth.is_vip === true ? 'is-vip' : ''}">${esc(vip)}</span><small>到期 未返回</small>${auth.auth_status === 'invalid' && editable ? `<button id="zhihu-card-relogin" class="outline-button" type="button" ${zhihuState.pending ? 'disabled' : ''}>重新登录</button>` : ''}</div></article>` : '<div class="empty qq-reader-empty">还没有知乎账号，请添加账号。</div>';
         $('zhihu-account-open')?.addEventListener('click', (event) => openZhihuDetail(event.currentTarget));
-        if (opened || !logged) renderZhihuDetail();
+        $('zhihu-account-enable')?.addEventListener('click', () => void mutateZhihu('enable', !enabled));
+        $('zhihu-card-relogin')?.addEventListener('click', (event) => openZhihuLogin(true, event.currentTarget));
+        if (opened || !configured) renderZhihuDetail();
       };
       const updateZhihuBusy = (busy) => {
         zhihuState.pending = busy; $('zhihu-login-form')?.setAttribute('aria-busy', String(busy));
@@ -190,10 +186,24 @@
       const closeZhihuLogin = (restore = true, keepalive = false) => {
         cancelZhihuOperation(keepalive); ++zhihuState.generation; ++zhihuState.request; zhihuState.abort?.abort(); zhihuState.abort = null;
         clearZhihuSecrets(); for (const id of ['zhihu-phone','zhihu-username']) if ($(id)) $(id).value = '';
+        zhihuState.reloginUid = '';
+        if ($('zhihu-relogin-target')) { $('zhihu-relogin-target').textContent = ''; $('zhihu-relogin-target').hidden = true; }
         const modal = $('zhihu-login-dialog'); if (modal?.open) modal.close(); zhihuMessage(''); updateZhihuBusy(false);
-        const focus = zhihuState.focus; zhihuState.focus = null; if (restore && focus?.isConnected) focus.focus({preventScroll:true});
+        const focus = zhihuState.focus; zhihuState.focus = null;
+        if (restore && zhihuActive()) (focus?.isConnected ? focus : $('zhihu-account-open') || $('zhihu-login-open'))?.focus({preventScroll:true});
       };
-      const leaveZhihu = () => { closeZhihuDetail(false); closeZhihuLogin(false); zhihuState.auth = null; zhihuState.loadedAppid = ''; $('zhihu-account-detail')?.replaceChildren(); if ($('zhihu-account')) $('zhihu-account').replaceChildren(); if ($('zhihu-summary')) $('zhihu-summary').textContent = '选择知乎分区后读取账号。'; };
+      const openZhihuLogin = (relogin = false, trigger = $('zhihu-login-open')) => {
+        if (!zhihuActive() || !zhihuState.auth?.editable || zhihuState.pending) return;
+        const auth = zhihuState.auth || {}, uid = relogin && zhihuHasAccount(auth) && typeof auth.uid === 'string' ? auth.uid : '';
+        if (relogin && !uid) { toast('账号身份未确认，请刷新后重试。'); return; }
+        closeZhihuDetail(false); closeZhihuLogin(false);
+        zhihuState.focus = trigger; zhihuState.reloginUid = uid; setZhihuMethod('sms'); zhihuMessage('');
+        $('zhihu-login-title').textContent = uid ? '重新登录知乎账号' : '添加知乎账号';
+        $('zhihu-relogin-target').hidden = !uid;
+        $('zhihu-relogin-target').textContent = uid ? `请使用原账号登录 · ${auth.username || '知乎账号'}（${auth.user_id || uid}）` : '';
+        $('zhihu-login-dialog').showModal(); $('zhihu-phone').focus();
+      };
+      const leaveZhihu = () => { closeZhihuDetail(false); closeZhihuLogin(false); zhihuState.auth = null; zhihuState.loadedAppid = ''; $('zhihu-account-detail')?.replaceChildren(); if ($('zhihu-account')) $('zhihu-account').replaceChildren(); if ($('zhihu-account-status')) $('zhihu-account-status').textContent = ''; if ($('zhihu-summary')) $('zhihu-summary').textContent = '选择知乎分区后读取账号。'; };
       const newZhihuOperation = () => {
         try {
           const bytes = new Uint8Array(16); crypto.getRandomValues(bytes);
@@ -202,8 +212,8 @@
           return operation;
         } catch (_) { zhihuMessage('当前浏览器无法准备登录，请更新浏览器后重试。'); return ''; }
       };
-      const zhihuContext = (operation = zhihuState.operation) => ({appid:consoleAppid,scope:consoleGeneration,generation:zhihuState.generation,operation,attempt:zhihuState.attempt,identity:zhihuIdentity()});
-      const zhihuContextCurrent = (context) => zhihuCurrent(context.appid,context.scope,context.generation) && context.operation === zhihuState.operation && context.attempt === zhihuState.attempt && zhihuSameIdentity(context.identity);
+      const zhihuContext = (operation = zhihuState.operation) => ({appid:consoleAppid,scope:consoleGeneration,generation:zhihuState.generation,operation,attempt:zhihuState.attempt,identity:zhihuIdentity(),reloginUid:zhihuState.reloginUid});
+      const zhihuContextCurrent = (context) => zhihuCurrent(context.appid,context.scope,context.generation) && context.operation === zhihuState.operation && context.attempt === zhihuState.attempt && context.reloginUid === zhihuState.reloginUid && zhihuSameIdentity(context.identity);
       const focusZhihuField = (id, context) => queueMicrotask(() => { if (zhihuContextCurrent(context) && $('zhihu-login-dialog').open && !zhihuState.pending) $(id)?.focus({preventScroll:true}); });
       const acceptZhihuCaptcha = (data, context, action, sameAttempt = false) => {
         if (!zhihuContextCurrent(context) || data?.captcha_required !== true || data.reason === 'captcha_not_required' || !zhihuAttemptId(data.attempt_id) || (sameAttempt && data.attempt_id !== context.attempt)) return false;
@@ -222,7 +232,7 @@
         if (!zhihuActive() || zhihuState.pending || zhihuState.loadedAppid === consoleAppid) return;
         const appid = consoleAppid, scope = consoleGeneration, generation = zhihuState.generation, request = ++zhihuState.request;
         try { const data = await api('zhihu-auth', {botAppid:appid}); if (!zhihuCurrent(appid,scope,generation) || request !== zhihuState.request) return; zhihuState.auth = data; zhihuState.loadedAppid = appid; renderZhihuAccount(data); }
-        catch (_) { if (zhihuCurrent(appid,scope,generation)) $('zhihu-summary').textContent = '账号状态读取失败，请稍后重新进入知乎分区。'; }
+        catch (_) { if (zhihuCurrent(appid,scope,generation) && request === zhihuState.request) $('zhihu-summary').textContent = '账号状态读取失败，请稍后重新进入知乎分区。'; }
       };
       const zhihuAuthErrorMessage = (error, sms = false) => {
         const messages = {
@@ -256,6 +266,7 @@
         const operation = reuse ? zhihuState.operation : newZhihuOperation(); if (!operation) return;
         const context = zhihuContext(operation), controller = new AbortController(); zhihuState.abort = controller; updateZhihuBusy(true); zhihuMessage('正在发送验证码，请勿重复点击。');
         const body = {phone,operation_id:operation}; if (reuse) body.attempt_id = context.attempt;
+        if (context.reloginUid) body.relogin_uid = context.reloginUid;
         try {
           const data = await api('zhihu-auth/sms', {method:'POST',body:JSON.stringify(body),botAppid:context.appid,signal:controller.signal});
           if (!zhihuContextCurrent(context)) return;
@@ -283,10 +294,12 @@
         const context = zhihuContext(operation), controller = new AbortController();
         clearZhihuSecrets(); zhihuState.abort = controller; updateZhihuBusy(true); zhihuMessage('正在登录并检查会员状态…');
         try {
-          const data = await api('zhihu-auth/login', {method:'POST',body:JSON.stringify({method,username,password,code,attempt_id:context.attempt,operation_id:operation}),botAppid:context.appid,signal:controller.signal});
+          const body = {method,username,password,code,attempt_id:context.attempt,operation_id:operation};
+          if (context.reloginUid) body.relogin_uid = context.reloginUid;
+          const data = await api('zhihu-auth/login', {method:'POST',body:JSON.stringify(body),botAppid:context.appid,signal:controller.signal});
           if (!zhihuContextCurrent(context)) return;
           if (acceptZhihuCaptcha(data,context,'login')) return;
-          zhihuState.auth = data; zhihuState.loadedAppid = context.appid; closeZhihuLogin(); renderZhihuAccount(data); toast(data.is_vip === true ? '知乎 VIP 账号已保存' : '知乎账号已保存，继续使用原有流程');
+          zhihuState.auth = data; zhihuState.loadedAppid = context.appid; closeZhihuLogin(); renderZhihuAccount(data); toast(context.reloginUid ? '账号已重新登录' : data.is_vip === true ? '知乎 VIP 账号已保存' : '知乎账号已保存，继续使用原有流程');
         } catch (error) {
           if (zhihuContextCurrent(context) && error.name !== 'AbortError') {
             if (resetExpiredZhihuAttempt(error)) return;
@@ -328,25 +341,33 @@
         } finally { if (zhihuCurrent(context.appid,context.scope,context.generation) && context.operation === zhihuState.operation) { zhihuState.abort = null; updateZhihuBusy(false); } }
       };
       const methodZhihuRetryMessage = (method) => method === 'password' ? '图形验证通过。请重新输入密码，再次点击“登录并保存”。' : '图形验证通过。请重新输入短信验证码，再次点击“登录并保存”。';
-      const mutateZhihu = async (action) => {
+      const mutateZhihu = async (action, enabled) => {
         if (!zhihuActive() || zhihuState.pending || !zhihuState.auth?.editable) return;
+        if (action === 'enable' && (typeof enabled !== 'boolean' || !zhihuHasAccount())) return;
         const appid = consoleAppid, scope = consoleGeneration, generation = zhihuState.generation;
         const detailOpened = $('zhihu-account-dialog')?.open === true;
         const detailFocusedId = detailOpened ? document.activeElement?.id : '';
-        zhihuState.detailMessage = ''; updateZhihuBusy(true);
-        try { const data = await api(action === 'delete' ? 'zhihu-auth' : 'zhihu-auth/refresh', {method:action === 'delete' ? 'DELETE' : 'POST',body:'{}',botAppid:appid}); if (!zhihuCurrent(appid,scope,generation)) return; zhihuState.auth = data; renderZhihuAccount(data); toast(action === 'delete' ? '已退出知乎账号' : '账号资料和会员状态已更新'); }
-        catch (_) { if (zhihuCurrent(appid,scope,generation)) { zhihuState.detailMessage = '账号操作未完成，请稍后重新查询。'; $('zhihu-summary').textContent = zhihuState.detailMessage; } }
+        const focusedId = document.activeElement?.id;
+        ++zhihuState.request;
+        zhihuState.detailMessage = ''; $('zhihu-account-status').textContent = ''; updateZhihuBusy(true);
+        try {
+          const data = await api(action === 'refresh' ? 'zhihu-auth/refresh' : 'zhihu-auth', {method:action === 'delete' ? 'DELETE' : action === 'enable' ? 'PATCH' : 'POST',body:JSON.stringify(action === 'enable' ? {enabled} : {}),botAppid:appid});
+          if (!zhihuCurrent(appid,scope,generation)) return;
+          zhihuState.auth = data; renderZhihuAccount(data);
+          toast(action === 'delete' ? '知乎账号已删除' : action === 'enable' ? enabled ? '账号已启用' : '账号已停用' : '账号资料和会员状态已更新');
+        }
+        catch (_) { if (zhihuCurrent(appid,scope,generation)) { zhihuState.detailMessage = '账号操作未完成，请稍后重新查询。'; $('zhihu-account-status').textContent = zhihuState.detailMessage; } }
         finally {
           if (zhihuCurrent(appid,scope,generation)) {
             updateZhihuBusy(false);
             if (detailOpened) {
-              const target = $('zhihu-account-dialog')?.open ? $(detailFocusedId) : $(zhihuState.auth?.logged_in ? 'zhihu-account-open' : 'zhihu-login-open');
+              const target = $('zhihu-account-dialog')?.open ? $(detailFocusedId) : $(zhihuHasAccount() ? 'zhihu-account-open' : 'zhihu-login-open');
               if (target?.isConnected && !target.disabled) target.focus({preventScroll:true});
-            }
+            } else if (focusedId && $(focusedId)?.isConnected && !$(focusedId).disabled) $(focusedId).focus({preventScroll:true});
           }
         }
       };
-      $('zhihu-login-open')?.addEventListener('click', (event) => { if (!zhihuState.auth?.editable || zhihuState.pending) return; closeZhihuDetail(false); zhihuState.focus = event.currentTarget; setZhihuMethod('sms'); zhihuMessage(''); $('zhihu-login-dialog').showModal(); $('zhihu-phone').focus(); });
+      $('zhihu-login-open')?.addEventListener('click', (event) => openZhihuLogin(zhihuHasAccount(), event.currentTarget));
       $('zhihu-account-close')?.addEventListener('click', () => closeZhihuDetail());
       $('zhihu-account-dialog')?.addEventListener('cancel', (event) => { event.preventDefault(); closeZhihuDetail(); });
       $('zhihu-login-close')?.addEventListener('click', () => closeZhihuLogin()); $('zhihu-login-cancel')?.addEventListener('click', () => closeZhihuLogin());
@@ -360,7 +381,6 @@
       $('zhihu-captcha-verify')?.addEventListener('click', () => void mutateZhihuCaptcha(true));
       $('zhihu-captcha-answer')?.addEventListener('input', () => $('zhihu-captcha-answer').setAttribute('aria-invalid','false'));
       $('zhihu-captcha-answer')?.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void mutateZhihuCaptcha(true); } });
-      $('zhihu-refresh')?.addEventListener('click', () => void mutateZhihu('refresh'));
       const syncZhihuTab = () => { if (zhihuActive()) void loadZhihuAccount(); else leaveZhihu(); };
       botTabs?.addEventListener('click', () => queueMicrotask(syncZhihuTab)); botTabs?.addEventListener('keydown', (event) => { if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) queueMicrotask(syncZhihuTab); });
       window.addEventListener('pagehide', () => { closeZhihuDetail(false); closeZhihuLogin(false,true); });
