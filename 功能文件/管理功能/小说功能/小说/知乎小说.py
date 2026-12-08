@@ -395,6 +395,16 @@ def raw_timezone_offset_seconds() -> int:
 _知乎_app_profile_raw_timezone_offset_seconds = raw_timezone_offset_seconds
 del raw_timezone_offset_seconds
 
+def validate_timezone_offset_seconds(value) -> int:
+    """Validate an explicit integer timezone offset, measured in seconds."""
+    if type(value) is not int:
+        raise TypeError('timezone offset must be an integer number of seconds')
+    if not -(1 << 31) <= value < 1 << 31:
+        raise ValueError('timezone offset is outside the Java int range')
+    return value
+_知乎_app_profile_validate_timezone_offset_seconds = validate_timezone_offset_seconds
+del validate_timezone_offset_seconds
+
 def software_build_code(headers: _知乎_app_profile_Mapping[str, str]) -> str:
     """Read a declared numeric VersionCode; build type 'release' is separate."""
     za = None
@@ -3681,6 +3691,7 @@ class FingerprintSession:
     _attempts: list[dict] = _知乎_fingerprint_field(default_factory=list, repr=False)
     _update_lock: object = _知乎_fingerprint_field(default_factory=_知乎_fingerprint_threading.Lock, repr=False)
     _state_lock: object = _知乎_fingerprint_field(default_factory=_知乎_fingerprint_threading.RLock, repr=False)
+    _timezone_offset_seconds: int = _知乎_fingerprint_field(default_factory=_知乎_fingerprint_raw_timezone_offset_seconds, repr=False)
 
     @property
     def tfraud_enabled(self):
@@ -3771,7 +3782,7 @@ class FingerprintSession:
         return clear
 
     @classmethod
-    def bootstrap(cls, transport: _知乎_fingerprint_Transport, *, headers: _知乎_fingerprint_Mapping[str, str], timeout: float=15, decoder: _知乎_fingerprint_Callable[[bytes], str] | None=None, clock: _知乎_fingerprint_Callable[[], float] | None=None):
+    def bootstrap(cls, transport: _知乎_fingerprint_Transport, *, headers: _知乎_fingerprint_Mapping[str, str], timeout: float=15, decoder: _知乎_fingerprint_Callable[[bytes], str] | None=None, clock: _知乎_fingerprint_Callable[[], float] | None=None, timezone_offset_seconds: int | None=None):
         """Acquire fresh SDK headers in two bounded, explicit requests.
 
         ``transport(url, data, headers, timeout)`` must use GET when data is
@@ -3792,7 +3803,10 @@ class FingerprintSession:
         base = _知乎_fingerprint__base_headers(headers)
         decode = decoder if decoder is not None else _知乎_fingerprint_decrypt_fingerprint_config
         current_time = clock if clock is not None else _知乎_fingerprint_time.time
-        session = cls()
+        timezone_offset = (_知乎_fingerprint_raw_timezone_offset_seconds()
+                           if timezone_offset_seconds is None else timezone_offset_seconds)
+        timezone_offset = _知乎_app_profile_validate_timezone_offset_seconds(timezone_offset)
+        session = cls(_timezone_offset_seconds=timezone_offset)
         config = _知乎_fingerprint_sign_wire_request(_知乎_fingerprint__CONFIG_URL, b'', base, encrypt=_知乎_fingerprint__encrypt)
         raw, _ = session._request('fingerprint_config', _知乎_fingerprint__CONFIG_URL, None, config.headers, transport, float(timeout))
         policy = session._decode('fingerprint_config', raw, decode).split('|', 1)[0]
@@ -3850,7 +3864,7 @@ class FingerprintSession:
         metadata = {}
         if policy:
             metadata['guid'] = guid
-        metadata.update({'app_id': _知乎_fingerprint_APP_ID, 'app_version': _知乎_fingerprint__header(base, 'x-app-version'), 'app_build': _知乎_fingerprint__metadata_app_build(base), 'api_version': _知乎_fingerprint__header(base, 'x-api-version'), 'platform_id': _知乎_fingerprint_PLATFORM_ID, 'action': action, 'timezone': str(_知乎_fingerprint_raw_timezone_offset_seconds()), 'icid': '0'})
+        metadata.update({'app_id': _知乎_fingerprint_APP_ID, 'app_version': _知乎_fingerprint__header(base, 'x-app-version'), 'app_build': _知乎_fingerprint__metadata_app_build(base), 'api_version': _知乎_fingerprint__header(base, 'x-api-version'), 'platform_id': _知乎_fingerprint_PLATFORM_ID, 'action': action, 'timezone': str(self._timezone_offset_seconds), 'icid': '0'})
         invalid_clock = False
         try:
             now = clock()
@@ -5929,7 +5943,7 @@ del _知乎_导入子模块
 import urllib.request as _知乎_导入子模块
 import urllib as _知乎_client_urllib
 del _知乎_导入子模块
-from dataclasses import asdict as _知乎_client_asdict, dataclass as _知乎_client_dataclass, field as _知乎_client_field
+from dataclasses import asdict as _知乎_client_asdict, dataclass as _知乎_client_dataclass, field as _知乎_client_field, replace as _知乎_client_replace
 from typing import Callable as _知乎_client_Callable, Mapping as _知乎_client_Mapping
 from urllib.parse import urlsplit as _知乎_client_urlsplit
 _知乎_client_PreparedRequest = _知乎_app_protocol_PreparedRequest
@@ -6082,6 +6096,82 @@ def _merge_headers(cookie: str | None, headers: _知乎_client_Mapping[str, str]
     return _知乎_client_normalize_header_values(result)
 _知乎_client__merge_headers = _merge_headers
 del _merge_headers
+
+def _prepare_environment(headers, explicit_headers, context):
+    """Freeze only declared UA/network/App providers for this client.
+
+    Explicit nonempty metadata/network headers win over providers; the App's
+    unconditional UA provider still wins. Reference defaults are not explicit
+    caller input. Security providers retain their existing business-request
+    timing; this preparation does not decorate CloudID or SDK bootstrap.
+    """
+    runtime = context.global_runtime_headers
+    if runtime is None:
+        return headers, context
+    result = dict(headers)
+    explicit_names = {name.lower() for name in (explicit_headers or {})}
+
+    def read(name):
+        return next((value for key, value in result.items() if key.lower() == name), None)
+
+    def write(name, value):
+        _知乎_api_headers__valid_value(value)
+        for key in list(result):
+            if key.lower() == name:
+                del result[key]
+        result[name] = value.strip(' \t')
+
+    if runtime.user_agent_provider is not None or runtime.user_agent is not None:
+        value = runtime.user_agent_provider.get() if runtime.user_agent_provider is not None else runtime.user_agent
+        write('user-agent', value)
+    metadata = runtime.app_metadata_provider
+    if metadata is not None:
+        for name, method in (('x-api-version', 'api_version'), ('x-app-version', 'app_version'),
+                             ('x-app-za', 'app_za'), ('x-app-bundleid', 'bundle_id'),
+                             ('x-app-flavor', 'flavor'), ('x-app-build', 'app_build')):
+            if name not in explicit_names or read(name) in (None, ''):
+                write(name, getattr(metadata, method)())
+    if runtime.network_type_provider is not None or runtime.network_type is not None:
+        if 'x-network-type' not in explicit_names or read('x-network-type') in (None, ''):
+            value = runtime.network_type_provider.get() if runtime.network_type_provider is not None else runtime.network_type
+            write('x-network-type', value)
+    frozen_runtime = _知乎_client_replace(
+        runtime, user_agent=read('user-agent'), user_agent_provider=None,
+        network_type=read('x-network-type'), network_type_provider=None,
+        app_metadata_provider=None,
+    )
+    return result, _知乎_client_replace(context, global_runtime_headers=frozen_runtime)
+_知乎_client__prepare_environment = _prepare_environment
+del _prepare_environment
+
+def _prepare_device_info(device_info, headers):
+    """Copy explicit bootstrap fields and bind shared declared App metadata.
+
+    This client's local form limit is 64 KiB, not a recovered server limit.
+    Hardware and network codes are not inferred from the host or header text.
+    """
+    if device_info is not None and not isinstance(device_info, _知乎_client_Mapping):
+        raise TypeError('device_info must be a mapping or None')
+    explicit = device_info is not None
+    copied = dict(device_info) if explicit else _知乎_guest_bootstrap_minimal_device_info()
+    timezone_offset = (copied['tz_of'] if explicit and 'tz_of' in copied
+                       else _知乎_app_profile_raw_timezone_offset_seconds())
+    copied['tz_of'] = _知乎_app_profile_validate_timezone_offset_seconds(timezone_offset)
+    metadata = {'app_build': _知乎_app_profile_software_build_code(headers)}
+    for field_name, header_name in (('app_version', 'x-app-version'), ('bundle_id', 'x-app-bundleid')):
+        metadata[field_name] = next((value for name, value in headers.items() if name.lower() == header_name), None)
+    for field_name, expected in metadata.items():
+        if explicit and field_name in copied:
+            value = copied[field_name]
+            if value is None or _知乎_guest_bootstrap__form_value(value) != expected:
+                raise ValueError('device_info App metadata conflicts with request headers')
+        else:
+            copied[field_name] = expected
+    if len(_知乎_guest_bootstrap_build_bootstrap_form(copied)) > 64 * 1024:
+        raise ValueError('device_info form exceeds the client size limit')
+    return copied, timezone_offset
+_知乎_client__prepare_device_info = _prepare_device_info
+del _prepare_device_info
 
 def _prepare_request(url: str, data: bytes, headers: dict[str, str]) -> _知乎_client_PreparedRequest:
     encrypt = _知乎_bangcle_crypto_encrypt
@@ -6273,13 +6363,15 @@ class ZhihuClient:
 
     同一实例只在内存中复用自动申请的匿名会话。Cookie/headers 如提供，仅来自
     调用方显式配置，不读取本地用户会话。
+    device_info 如提供会在联网前复制校验；App 字段须与最终请求头一致。
+    明确提供的环境信息和时区在实例内保持同一快照，不采集宿主硬件。
     transport 如提供，应遵循 (url, data_bytes, headers, timeout) -> (HTTP状态, 响应体)。
     注入传输由调用方管理网络策略；默认传输禁用代理环境和所有重定向。
     最终换票的明确临时故障最多尝试三次，保留相同会话和请求；拒绝、
     初始化错误、协议错误与不明异常不会自动重试。restore_attempts=1 禁用恢复。
     """
 
-    def __init__(self, cookie: str | None=None, headers: _知乎_client_Mapping[str, str] | None=None, timeout: float=15, transport: _知乎_client_Transport | None=None, anonymous: bool=True, restore_attempts: int=3, source_ip: str | None=None, api_context=None):
+    def __init__(self, cookie: str | None=None, headers: _知乎_client_Mapping[str, str] | None=None, timeout: float=15, transport: _知乎_client_Transport | None=None, anonymous: bool=True, restore_attempts: int=3, source_ip: str | None=None, api_context=None, device_info=None):
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or (not _知乎_client_math.isfinite(timeout)) or (timeout <= 0) or (timeout > 300):
             raise ValueError('timeout 必须是大于 0 且不超过 300 的有限秒数')
         if transport is not None and (not callable(transport)):
@@ -6296,10 +6388,12 @@ class ZhihuClient:
         if api_context is not None and (not isinstance(api_context, ApiRequestContext)):
             raise TypeError('api_context must be ApiRequestContext or None')
         self._api_context = api_context if api_context is not None else ApiRequestContext()
-        self._suger_provider = self._api_context.suger_provider if self._api_context.suger_provider is not None else SugerProvider(SugerState())
         self.timeout = float(timeout)
         self.restore_attempts = restore_attempts
         self._headers = _知乎_client__merge_headers(cookie, headers)
+        self._headers, self._api_context = _知乎_client__prepare_environment(self._headers, headers, self._api_context)
+        self._device_info, self._timezone_offset_seconds = _知乎_client__prepare_device_info(device_info, self._headers)
+        self._suger_provider = self._api_context.suger_provider if self._api_context.suger_provider is not None else SugerProvider(SugerState())
         source_options = {'source_ip': source_ip} if source_ip is not None else {}
         self._http_session = _知乎_client_HttpSession(max_response_bytes=_知乎_client_MAX_RESPONSE_BYTES, **source_options) if transport is None else None
         self._transport = transport if transport is not None else self._http_session.send
@@ -6811,14 +6905,14 @@ class ZhihuClient:
         result = {name: value for name, value in result.items() if name.lower() not in ('authorization', 'cookie') or value}
         with self._session_lock:
             if self._session is None:
-                self._session = _知乎_client_AnonymousSession.bootstrap(self._transport, headers=result, timeout=self.timeout)
+                self._session = _知乎_client_AnonymousSession.bootstrap(self._transport, headers=result, device_info=dict(self._device_info), timeout=self.timeout)
             for name, value in self._session.headers().items():
                 for existing in list(result):
                     if existing.lower() == name.lower():
                         del result[existing]
                 result[name] = value
             if self._fingerprint is None:
-                self._fingerprint = _知乎_client_FingerprintSession.bootstrap(self._transport, headers=result, timeout=self.timeout)
+                self._fingerprint = _知乎_client_FingerprintSession.bootstrap(self._transport, headers=result, timeout=self.timeout, timezone_offset_seconds=self._timezone_offset_seconds)
             for name, value in self._fingerprint.headers().items():
                 for existing in list(result):
                     if existing.lower() == name.lower():
