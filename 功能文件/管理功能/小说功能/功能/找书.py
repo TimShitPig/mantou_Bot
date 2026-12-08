@@ -160,12 +160,6 @@ except Exception as exc:
     logger.warning("找书加载少年梦失败：错误类型=%s", type(exc).__name__)
 
 try:
-    from 功能文件.管理功能.小说功能.小说 import 知乎小说
-except Exception as exc:
-    知乎小说 = None
-    logger.warning("找书加载知乎失败：错误类型=%s", type(exc).__name__)
-
-try:
     from 功能文件.管理功能.小说功能.小说 import STV小说
 except Exception as exc:
     STV小说 = None
@@ -245,13 +239,12 @@ _找书平台调用状态: ContextVar[dict[str, bool] | None] = ContextVar("找�
 找书指定平台 = (
     "番茄", "七猫", "书旗", "QQ阅读", "QQ浏览器", "得间", "点众", "塔读",
     "百度", "小米", "宜搜", "米读", "猫眼", "酷我", "酷匠", "连城", "菠萝包",
-    "晋江", "话本", "疯狂追书", "梧桐", "书耽", "追书", "西瓜免费小说", "ZLibrary", "疯读", "少年梦", "盐言", "STV",
+    "晋江", "话本", "疯狂追书", "梧桐", "书耽", "追书", "西瓜免费小说", "ZLibrary", "疯读", "少年梦", "STV",
 )
 指定平台找书正则 = re.compile(
     r"^(" + "|".join(
         r"QQ\s*阅读" if 平台 == "QQ阅读" else r"QQ\s*浏览器" if 平台 == "QQ浏览器"
         else r"Z[-\s]*Library" if 平台 == "ZLibrary"
-        else r"(?:盐言|知乎)" if 平台 == "盐言"
         else r"西瓜" if 平台 == "西瓜免费小说" else re.escape(平台)
         for 平台 in sorted(找书指定平台, key=len, reverse=True)
     ) + r")(?:\s*小说)?\s*(找.*)$", re.I,
@@ -270,10 +263,36 @@ QQ阅读预检并发数 = 5
 QQ阅读预检缓存: dict[str, tuple[float, bool]] = {}
 
 
+def _清理已移除平台找书任务() -> None:
+    """升级时取消含已移除平台的旧聚合任务，保留其他平台在途查询。"""
+    for 缓存键, 任务 in tuple(找书进行中任务.items()):
+        if (
+            not isinstance(缓存键, tuple) or len(缓存键) < 3
+            or not isinstance(缓存键[2], (tuple, frozenset))
+            or not (set(缓存键[2]) - set(找书指定平台))
+        ):
+            continue
+        找书进行中任务.pop(缓存键, None)
+        if not 任务.done():
+            try:
+                任务.get_loop().call_soon_threadsafe(任务.cancel)
+            except RuntimeError:
+                # 已关闭循环不会再执行旧请求。
+                pass
+
+
+_清理已移除平台找书任务()
+# importlib.reload 复用模块字典，移除已删除实现的旧引用。
+for _旧搜索名称 in ("知乎小说", "搜索知乎", "_盐言单章去重身份", "_补全本页知乎章节资料"):
+    globals().pop(_旧搜索名称, None)
+del _旧搜索名称
+
+
 def _规范化允许平台(允许平台: Any = None) -> frozenset[str]:
-    """把调用方提供的平台集合规范化；省略时保持旧的全平台搜索行为。"""
+    """只搜索仍受支持且当前允许的平台；下载开关不代表支持找书。"""
+    支持平台 = frozenset(找书指定平台) & frozenset(小说功能开关.默认状态)
     if 允许平台 is None:
-        return frozenset(小说功能开关.默认状态)
+        return 支持平台
     if isinstance(允许平台, str):
         值列表 = [允许平台]
     else:
@@ -284,7 +303,7 @@ def _规范化允许平台(允许平台: Any = None) -> frozenset[str]:
     return frozenset(
         str(值).strip()
         for 值 in 值列表
-        if str(值).strip() in 小说功能开关.默认状态
+        if str(值).strip() in 支持平台
     )
 
 
@@ -299,6 +318,7 @@ def _过滤不可用平台结果(
         for 项 in 结果
         if isinstance(项, dict)
         and str(项.get("platform") or "").strip() in 允许平台
+        and str(项.get("platform") or "").strip() in 找书指定平台
     ]
 
 
@@ -701,7 +721,7 @@ def 解析找书查询(命令文本: str) -> dict[str, str] | None:
     平台匹配 = 指定平台找书正则.fullmatch(文本)
     if 平台匹配:
         平台名 = re.sub(r"[\s-]+", "", 平台匹配.group(1)).casefold()
-        平台名 = "西瓜免费小说" if 平台名 == "西瓜" else "盐言" if 平台名 == "知乎" else 平台名
+        平台名 = "西瓜免费小说" if 平台名 == "西瓜" else 平台名
         指定平台 = next(平台 for 平台 in 找书指定平台 if 平台.casefold() == 平台名)
         文本 = 平台匹配.group(2)
     if 空找书模式正则.fullmatch(文本):
@@ -1999,19 +2019,6 @@ async def 搜索小米(关键词: str, *, 需要数量: int = 20) -> list[dict[s
     return 结果[:需要数量]
 
 
-def _盐言单章去重身份(
-    项: dict[str, Any], *, 平台: str | None = None
-) -> tuple[str, str] | None:
-    if (平台 if 平台 is not None else 项.get("platform")) != "盐言":
-        return None
-    书号, 章号 = 项.get("book_id"), 项.get("section_id")
-    if (type(书号) is not str or type(章号) is not str
-            or not re.fullmatch(r"[0-9]{8,30}", 书号)
-            or not re.fullmatch(r"[0-9]{8,30}", 章号)):
-        return None
-    return 书号, 章号
-
-
 def _整理新增平台搜索结果(
     平台: str, 原始结果: Any, 需要数量: int
 ) -> list[dict[str, Any]]:
@@ -2043,9 +2050,6 @@ def _整理新增平台搜索结果(
             "read_count": 热度,
             "word_count": 字数,
         }
-        单章身份 = _盐言单章去重身份(书籍, 平台=平台)
-        if 单章身份 is not None:
-            书目["section_id"] = 单章身份[1]
         结果.append(书目)
     return 结果[: max(1, int(需要数量 or 20))]
 
@@ -2209,31 +2213,6 @@ async def 搜索少年梦(
     except Exception as exc:
         _标记找书平台失败()
         logger.warning("找书少年梦搜索失败：错误类型=%s", type(exc).__name__)
-        raise _找书平台查询错误("search_unavailable") from None
-
-
-async def 搜索知乎(关键词: str, *, 需要数量: int = 20, 配置: Any = None) -> list[dict[str, Any]]:
-    if 知乎小说 is None:
-        return []
-    try:
-        原始结果 = await 知乎小说.搜索小说(关键词, 需要数量=需要数量, 配置=配置)
-        return _整理新增平台搜索结果("盐言", 原始结果, 需要数量)
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        获取诊断 = getattr(知乎小说, "获取知乎请求错误诊断", None)
-        诊断 = 获取诊断(exc, fallback_stage="search") if callable(获取诊断) else {}
-        logger.warning(
-            "知乎找书失败：阶段=%s, 请求步骤=%s, 错误类型=%s, 底层类型=%s, 错误分类=%s, HTTP状态=%s, 业务码=%s, 业务状态=%s, 本地冷却秒数=%s",
-            诊断.get("stage", "search"), 诊断.get("request_stage", "unknown"),
-            诊断.get("error_type", type(exc).__name__),
-            诊断.get("source_error_type", "Exception"),
-            诊断.get("category", "unknown"),
-            诊断.get("http_status") if 诊断.get("http_status") is not None else "none",
-            诊断.get("code") if 诊断.get("code") is not None else "none",
-            诊断.get("business_status") if 诊断.get("business_status") is not None else "none",
-            诊断.get("retry_after") if 诊断.get("retry_after") is not None else "none",
-        )
         raise _找书平台查询错误("search_unavailable") from None
 
 
@@ -2526,7 +2505,7 @@ def _书籍优劣键(项: dict[str, Any]) -> tuple:
 
 
 def 去重合并(结果列表: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
-    """盐言单章按书号与章号合并，其他结果沿用显示书名与作者身份。"""
+    """按显示书名与作者合并同一本书的搜索结果。"""
     合并: list[dict[str, Any]] = []
     书名作者位置: dict[tuple[str, ...], int] = {}
     for 列表 in 结果列表:
@@ -2545,8 +2524,7 @@ def 去重合并(结果列表: list[list[dict[str, Any]]]) -> list[dict[str, Any
             位次 = 位次 if type(位次) is int and 位次 >= 0 else 排名
             项["_platform_rank"] = 位次
             项["_source_ranks"] = {平台: 位次} if 平台 else {}
-            单章身份 = _盐言单章去重身份(项)
-            书名键 = ("盐言单章", *单章身份) if 单章身份 is not None else (标题, 作者)
+            书名键 = (标题, 作者)
             if 书名键 in 书名作者位置:
                 旧位 = 书名作者位置[书名键]
                 旧项 = 合并[旧位]
@@ -2732,7 +2710,6 @@ async def _聚合搜索未缓存(
                 ("ZLibrary", lambda: 搜索ZLibrary(词, 需要数量=数量, 配置=配置)),
                 ("疯读", lambda: 搜索疯读(词, 需要数量=数量)),
                 ("少年梦", lambda: 搜索少年梦(词, 需要数量=数量, 配置=配置)),
-                ("盐言", lambda: 搜索知乎(词, 需要数量=数量, 配置=配置)),
                 ("STV", lambda: 搜索STV(词, 需要数量=数量)),
             )
 
@@ -2964,7 +2941,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v33-zhihu-public", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v34-no-zhihu", 书耽账号,
     )
 
     现在 = time.monotonic()
@@ -2984,7 +2961,7 @@ async def 聚合搜索(
         and 任务循环 is 当前循环
     ):
         结果 = await asyncio.shield(进行中任务)
-        return [dict(项) for 项 in 结果]
+        return _过滤不可用平台结果([dict(项) for 项 in 结果], 允许平台集合)
     if 进行中任务 is not None:
         找书进行中任务.pop(缓存键, None)
 
@@ -3012,7 +2989,7 @@ async def 聚合搜索(
     进行中任务 = 当前循环.create_task(_执行并缓存(), name="找书聚合搜索")
     找书进行中任务[缓存键] = 进行中任务
     结果 = await asyncio.shield(进行中任务)
-    return [dict(项) for 项 in 结果]
+    return _过滤不可用平台结果([dict(项) for 项 in 结果], 允许平台集合)
 
 
 def _获取找书分页(会话: dict[str, Any]) -> tuple[list[dict[str, Any] | None], int, int]:
@@ -3188,85 +3165,11 @@ async def _补全本页平台状态(会话: dict[str, Any]) -> None:
         logger.debug("找书平台状态补查提前结束：错误类型=%s", type(exc).__name__)
 
 
-async def _补全本页知乎章节资料(会话: dict[str, Any]) -> None:
-    """仅补本页同章缺失的作者和状态，不读取父合集、目录或正文。"""
-    if 知乎小说 is None:
-        return
-    当前页, _, _ = _获取找书分页(会话)
-    待补项 = [
-        项 for 项 in 当前页
-        if 项 and _盐言单章去重身份(项) is not None
-        and not 项.get("_知乎章节资料已核验")
-        and (
-            规范标题(项.get("author")) in 无效作者名称
-            or 规范化找书状态(项, platform="盐言") == "未知"
-        )
-    ]
-    if not 待补项:
-        return
-    信号量 = asyncio.Semaphore(4)
-    任务: list[asyncio.Task[None]] = []
-
-    async def 补查(客户端: Any, 项: dict[str, Any]) -> None:
-        身份 = _盐言单章去重身份(项)
-        if 身份 is None:
-            return
-        书号, 章号 = 身份
-        try:
-            async with 信号量:
-                详情 = await 知乎小说.获取知乎章节公开资料(客户端, 书号, 章号)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.debug("找书知乎章节资料补查失败：错误类型=%s", type(exc).__name__)
-            return
-        if (
-            not isinstance(详情, dict)
-            or 详情.get("book_id") != 书号 or 详情.get("section_id") != 章号
-            or _盐言单章去重身份(项) != 身份
-            or type(详情.get("title")) is not str
-            or not 规范标题(项.get("title"))
-            or 规范标题(详情["title"]) != 规范标题(项.get("title"))
-        ):
-            return
-        if 规范标题(项.get("author")) in 无效作者名称:
-            作者 = 清理文本(详情.get("author")) if type(详情.get("author")) is str else ""
-            if 规范标题(作者) not in 无效作者名称:
-                项["author"] = 作者
-        if 规范化找书状态(项, platform="盐言") == "未知":
-            状态 = 规范化找书状态(详情, platform="盐言")
-            if 状态 != "未知":
-                项["status"] = 状态
-        项["_知乎章节资料已核验"] = True
-
-    try:
-        async with asyncio.timeout(2.5):
-            async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=2.5),
-                connector=aiohttp.TCPConnector(limit=4, limit_per_host=4),
-                cookie_jar=aiohttp.DummyCookieJar(), trust_env=False,
-            ) as 客户端:
-                任务 = [asyncio.create_task(补查(客户端, 项)) for 项 in 待补项]
-                await asyncio.gather(*任务)
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        logger.debug("找书知乎章节资料补查提前结束：错误类型=%s", type(exc).__name__)
-    finally:
-        for 子任务 in 任务:
-            if not 子任务.done():
-                子任务.cancel()
-        if 任务:
-            await asyncio.gather(*任务, return_exceptions=True)
-
-
 def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str, str]:
     书名 = 清理文本(项.get("title") or "未知") or "未知"
     作者 = 清理文本(项.get("author") or "未知") or "未知"
     平台 = 清理文本(项.get("platform") or "未知") or "未知"
     状态 = 规范化找书状态(项, platform=平台)
-    if 平台 == "盐言":
-        平台 = "知乎小说"
     if 平台 == "STV":
         平台 = STV小说.获取STV书源名称(项.get("book_id")) if STV小说 is not None else "未知书源"
     return 书名, 作者, 平台, 状态
@@ -3278,8 +3181,6 @@ def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str, str]:
 def 格式化找书结果(会话: dict[str, Any]) -> str:
     当前页, 页码, 总页 = _获取找书分页(会话)
     平台 = 清理文本(会话.get("requested_platform") or "")
-    if 平台 == "盐言":
-        平台 = "知乎小说"
     关键词 = 清理搜索关键词(会话.get("keyword"))
     行: list[str] = [f"{平台}找书结果 · {页码}/{总页}"]
     if 关键词:
@@ -3326,8 +3227,6 @@ def 格式化找书结果MD(会话: dict[str, Any]) -> str:
     """每本两行，书名、作者、平台和状态均可点选同一本书。"""
     当前页, 页码, 总页 = _获取找书分页(会话)
     平台 = 清理文本(会话.get("requested_platform") or "")
-    if 平台 == "盐言":
-        平台 = "知乎小说"
     关键词 = 清理搜索关键词(会话.get("keyword"))
     行: list[str] = [f"**{平台}找书结果 · {页码}/{总页}**"]
     if 关键词:
@@ -3409,6 +3308,8 @@ async def 获取找书下载回复流(
         return "没有这个书目编号" if 显式选书 else None
     会话["ts"] = time.monotonic()
     选中 = 会话["results"][序号 - 1]
+    if not isinstance(选中, dict) or 选中.get("platform") not in 找书指定平台:
+        return "该书目已不可用，请重新找书" if 显式选书 else None
     平台 = str(选中.get("platform") or "")
     可下载 = await 小说功能开关.异步当前事件可使用小说功能(event, 平台, 配置)
     if 找书会话.get(会话键) is not 会话:
@@ -3454,9 +3355,6 @@ async def 获取找书下载回复流(
         return 书旗小说.生成下载回复流(event, 链接, 配置)
     if 平台 == "追书" and 追书小说 is not None:
         return 追书小说.生成下载回复流(event, 链接, 配置)
-    if 平台 == "盐言":
-        from 功能文件.管理功能.小说功能.小说 import 知乎小说
-        return 知乎小说.生成下载回复流(event, 链接, 配置)
     if 平台 == "QQ阅读" and QQ阅读小说 is not None:
         return QQ阅读小说.生成下载回复流(event, 链接, 配置)
     if 平台 == "QQ浏览器" and QQ浏览器小说 is not None:
@@ -3638,7 +3536,7 @@ async def 处理找书指令(
     页码 = 会话["page"]
     await asyncio.gather(
         _补全本页番茄状态(会话), _补全本页米读状态(会话),
-        _补全本页平台状态(会话), _补全本页知乎章节资料(会话),
+        _补全本页平台状态(会话),
     )
     if 找书会话.get(会话键) is not 当前会话 or 当前会话["page"] != 页码:
         return None

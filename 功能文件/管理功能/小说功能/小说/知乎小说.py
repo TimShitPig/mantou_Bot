@@ -4893,75 +4893,6 @@ def _quote_reader_json_string(value: str) -> bytes:
 _知乎_content__quote_reader_json_string = _quote_reader_json_string
 del _quote_reader_json_string
 
-@_知乎_content_dataclass(frozen=True)
-class SearchPresetMsgUpload:
-    """Original preset-history DTO values after loading, before serialization."""
-    id: str | None = None
-    valid: int = 0
-
-    def __post_init__(self):
-        if self.id is not None and (not isinstance(self.id, str)):
-            raise TypeError('id must be a Java String or None')
-        if type(self.valid) is not int:
-            raise TypeError('valid must be a Java long')
-        if not -(1 << 63) <= self.valid < 1 << 63:
-            raise ValueError('valid is outside the Java long range')
-_知乎_content_SearchPresetMsgUpload = SearchPresetMsgUpload
-del SearchPresetMsgUpload
-
-def _quote_search_preset_writer_string(value: str) -> str:
-    """Reference Jackson StringWriter quoting, retaining Java UTF-16 content."""
-    short_escapes = {'"': '\\"', '\\': '\\\\', '\x08': '\\b', '\t': '\\t', '\n': '\\n', '\x0c': '\\f', '\r': '\\r'}
-    parts = ['"']
-    for char in value:
-        escaped = short_escapes.get(char)
-        if escaped is not None:
-            parts.append(escaped)
-        elif ord(char) < 32:
-            parts.append(f'\\u{ord(char):04X}')
-        else:
-            parts.append(char)
-    parts.append('"')
-    return ''.join(parts)
-_知乎_content__quote_search_preset_writer_string = _quote_search_preset_writer_string
-del _quote_search_preset_writer_string
-
-def serialize_search_preset_uploads(uploads: list[_知乎_content_SearchPresetMsgUpload] | tuple[_知乎_content_SearchPresetMsgUpload, ...]) -> str:
-    """Original 11.17 Upload-list StringWriter output in observed ART order."""
-    if not isinstance(uploads, (list, tuple)):
-        raise TypeError('uploads must be an ordered list or tuple of DTO values')
-    encoded = []
-    for upload in uploads:
-        if not isinstance(upload, _知乎_content_SearchPresetMsgUpload):
-            raise TypeError('uploads must contain SearchPresetMsgUpload values')
-        _知乎_content_SearchPresetMsgUpload.__post_init__(upload)
-        encoded_id = 'null' if upload.id is None else _知乎_content__quote_search_preset_writer_string(upload.id)
-        encoded.append('{"id":' + encoded_id + ',"valid":' + str(upload.valid) + '}')
-    return '[' + ','.join(encoded) + ']'
-_知乎_content_serialize_search_preset_uploads = serialize_search_preset_uploads
-del serialize_search_preset_uploads
-
-def serialize_search_preset_upload_body(fake_url: str | None, uploads: list[_知乎_content_SearchPresetMsgUpload] | tuple[_知乎_content_SearchPresetMsgUpload, ...]) -> bytes:
-    """Generate the inner Upload JSON String, then the outer UTF-8 DTO bytes."""
-    return _知乎_content_serialize_search_preset_request_body(fake_url, _知乎_content_serialize_search_preset_uploads(uploads))
-_知乎_content_serialize_search_preset_upload_body = serialize_search_preset_upload_body
-del serialize_search_preset_upload_body
-
-def serialize_search_preset_request_body(fake_url: str | None, words_json: str | None) -> bytes:
-    """Serialize SearchPreset DTO String fields in their observed Jackson order.
-
-    words_json is the DTO's String value. Preserve its text without parsing or
-    normalizing the JSON it may contain; None represents a model null.
-    """
-    if fake_url is not None and (not isinstance(fake_url, str)):
-        raise TypeError('fake_url must be a Java String or None')
-    if words_json is not None and (not isinstance(words_json, str)):
-        raise TypeError('words_json must be a Java String or None')
-    encoded_url = b'null' if fake_url is None else _知乎_content__quote_reader_json_string(fake_url)
-    encoded_words = b'null' if words_json is None else _知乎_content__quote_reader_json_string(words_json)
-    return b'{"fakeUrl":' + encoded_url + b',"w":' + encoded_words + b'}'
-_知乎_content_serialize_search_preset_request_body = serialize_search_preset_request_body
-del serialize_search_preset_request_body
 
 def serialize_reader_request_body(trans_key: str | None, window_width: int | None) -> bytes:
     """Serialize nullable Reader DTO fields with the original UTF-8 Jackson rules.
@@ -6000,7 +5931,7 @@ import urllib as _知乎_client_urllib
 del _知乎_导入子模块
 from dataclasses import asdict as _知乎_client_asdict, dataclass as _知乎_client_dataclass, field as _知乎_client_field
 from typing import Callable as _知乎_client_Callable, Mapping as _知乎_client_Mapping
-from urllib.parse import urlencode as _知乎_client_urlencode, urlsplit as _知乎_client_urlsplit
+from urllib.parse import urlsplit as _知乎_client_urlsplit
 _知乎_client_PreparedRequest = _知乎_app_protocol_PreparedRequest
 _知乎_client_encrypt_wire_request = _知乎_app_protocol_encrypt_wire_request
 _知乎_client_normalize_header_values = _知乎_app_protocol_normalize_header_values
@@ -6671,24 +6602,6 @@ class ZhihuClient:
                     raise _知乎_app_login_LoginError('account_session_required')
             return self._read_signed_object('https://api.zhihu.com/bazaar/mine/personal_v2')
 
-    def search_novels(self, keyword: str, limit: int=20) -> dict:
-        """App 内置轻量搜索的盐选专栏页；书章身份由调用方逐条核对。"""
-        if type(keyword) is not str or not keyword.strip() or len(keyword) > 256 or any((ord(char) < 32 or 127 <= ord(char) <= 159 for char in keyword)):
-            raise _知乎_client_StoryContentError('invalid_keyword', '搜索关键词格式不正确')
-        if type(limit) is not int or not 1 <= limit <= 100:
-            raise _知乎_client_StoryContentError('invalid_limit', '搜索数量格式不正确')
-        # 端点及分页来自官方 searchlite.html，album 来自 search_tabs_default_data.json。
-        # 仅取一页真实卡片，不把旧原生综合搜索的登录拒绝当作出口问题。
-        query = _知乎_client_urlencode((
-            ('correction', '1'), ('t', 'album'), ('q', keyword),
-            ('page', 'tiny'), ('offset', '0'), ('limit', '20')))
-        payload = self._read_signed_object(
-            'https://www.zhihu.com/api/v4/search_v3m?' + query, api_version='3.0.65')
-        if not isinstance(payload.get('data'), list):
-            raise _知乎_client_StoryContentError('invalid_response', '知乎返回了无效搜索结果', 200)
-        if 'paging' in payload and (not isinstance(payload['paging'], dict)):
-            raise _知乎_client_StoryContentError('invalid_response', '知乎返回了无效搜索结果', 200)
-        return payload
 
     def request_sms_code(self, phone_no: str, *, sms_type=None):
         """Send an SMS only when this method is explicitly called."""
@@ -7129,7 +7042,6 @@ parse = _知乎_parser_parse
 import asyncio
 import hashlib
 import json
-import math
 import re
 import time
 import threading
@@ -9300,7 +9212,7 @@ def 转换知乎公开分享(来源: str) -> _知乎_client_BookIdResult:
     return result
 
 
-# ===== 链接、搜索与小说下载 =====
+# ===== 链接与小说下载 =====
 
 """链接及书目资料独立公开读取，正文使用当前已核实 VIP 账号。"""
 
@@ -9329,7 +9241,7 @@ def _知乎公开取消检查() -> None:
         raise asyncio.CancelledError()
 
 
-_知乎请求阶段 = frozenset({"scope", "vip_check", "link", "details", "catalog", "chapter", "search"})
+_知乎请求阶段 = frozenset({"scope", "vip_check", "link", "details", "catalog", "chapter"})
 _知乎请求分类 = frozenset({
     "account_changed", "authorization_expired", "invalid_input", "invalid_response",
     "unsupported_resource", "link_failed", "request_failed", "catalog_incomplete",
@@ -9347,7 +9259,7 @@ _知乎请求分类 = frozenset({
 _知乎底层阶段 = frozenset({
     "new_flow_check", "udid", "udid_guest", "guest_token", "session_fields",
     "fingerprint_config", "fingerprint_register", "fingerprint_update",
-    "search_get", "self_profile_get", "self_get", "self_prepare", "identity_check", "unknown",
+    "self_profile_get", "self_get", "self_prepare", "identity_check", "unknown",
 })
 _知乎错误类型 = frozenset({
     "知乎小说错误", "知乎账号错误", "LoginError", "StoryContentError", "StoryCatalogError",
@@ -9388,8 +9300,6 @@ def _固定错误(stage: str, error: Exception) -> 知乎小说错误:
     request_stage = getattr(error, "request_stage", None)
     if type(request_stage) is not str or request_stage not in _知乎底层阶段:
         request_stage = getattr(error, "stage", None)
-    if request_stage is None and stage == "search" and isinstance(error, _知乎_client_StoryContentError):
-        request_stage = "search_get"
     source_type = getattr(error, "source_error_type", None)
     if type(source_type) is not str or source_type not in _知乎错误类型:
         source_type = type(error).__name__
@@ -10017,195 +9927,20 @@ async def 获取知乎VIP书籍(来源: str, 配置: Any = None, *,
     return book
 
 
-def _搜索书目(item: Any) -> dict[str, Any] | None:
-    if not isinstance(item, dict):
-        return None
-    if item.get("type") == "knowledge_ad":
-        value = item.get("object")
-        if not isinstance(value, dict) or value.get("commodity_type") != "paid_column_chapter":
-            return None
-        body = value.get("body")
-        if not isinstance(body, dict):
-            return None
-        title = _清理文本(body.get("title"))
-        source = 解包知乎公开链接(value.get("url"))
-        urls = _付费链接(source)
-        if not title or len(title) > 500 or len(urls) != 1:
-            return None
-        book_id = urls[0].ids.get("book_id")
-        section_id = urls[0].ids.get("section_id")
-        if (not isinstance(book_id, str) or not re.fullmatch(r"[0-9]{8,30}", book_id)
-                or not isinstance(section_id, str) or not re.fullmatch(r"[0-9]{8,30}", section_id)
-                or type(value.get("commodity_id")) not in (str, int)
-                or str(value["commodity_id"]) != section_id):
-            return None
-        # body.authors 的「来自某合集」不是本章作者；不借合集或描述猜状态与字数。
-        return {
-            "title": title, "author": "未知", "intro": "", "status": "未知",
-            "platform": "盐言", "display_platform": "知乎",
-            "book_id": book_id, "section_id": section_id,
-            "url": f"https://story.zhihu.com/manuscript/paid_column/{book_id}/{section_id}",
-            "word_count": None,
-        }
-    # App SearchResult 的 object 为业务对象，外层 id 是搜索行而非书号。
-    value = item.get("object") if item.get("type") == "search_result" else item
-    if not isinstance(value, dict):
-        return None
-    title = _清理文本(value.get("title"))
-    urls = _付费链接(value.get("url"))
-    if len(urls) != 1 or not title:
-        return None
-    match = urls[0]
-    book_id = match.ids.get("book_id")
-    if not isinstance(book_id, str) or not re.fullmatch(r"[0-9]{8,30}", book_id):
-        return None
-    object_id = value.get("id")
-    if object_id is not None and (type(object_id) not in (str, int) or str(object_id) != book_id):
-        return None
-    return {
-        "title": title, "author": _作者(value.get("authors") or value.get("author")),
-        "intro": "", "status": _状态(value.get("update_finished")), "platform": "盐言",
-        "display_platform": "知乎",
-        "book_id": book_id, "url": f"https://www.zhihu.com/xen/market/remix/paid_column/{book_id}",
-        "word_count": _字数(value.get("word_count")),
-    }
 
-
-_知乎搜索状态 = globals().get("_知乎搜索状态")
-if _知乎搜索状态 is None:
-    _知乎搜索状态 = {"lock": threading.RLock(), "entries": {}}
-_知乎搜索代次 = object()
-_知乎搜索作用域上限 = 32
-_知乎搜索拒绝冷却秒数 = 60
-
-
-def _知乎搜索作用域(配置: Any) -> tuple[str, str]:
-    # 只复用公开游客，不要求配置个人账号或数据库，也不读取其运行状态。
-    appid = 配置.get("__mantou_bot_appid__") if isinstance(配置, dict) else getattr(配置, "机器人AppID", None)
-    appid = appid if type(appid) is str and re.fullmatch(r"[0-9]{4,32}", appid) else "public"
-    try:
-        db = 获取数据库配置(配置) if 配置 is not None else {}
-        database_key = hashlib.sha256(json.dumps(
-            db, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
-        ).encode("utf-8")).hexdigest() if isinstance(db, dict) and db else "no_database"
-    except Exception:
-        # 公开搜索不因可选的数据库配置不可用而借用个人身份。
-        database_key = "no_database"
-    return database_key, appid
-
-
-def _执行知乎公开搜索(keyword: str, limit: int, scope: tuple[str, str],
-              cancel_event: Any = None) -> dict:
-    def check_cancelled():
-        if cancel_event is not None and cancel_event.is_set():
-            raise asyncio.CancelledError
-
-    check_cancelled()
-    state = _知乎搜索状态
-    with state["lock"]:
-        entries = state["entries"]
-        entry = entries.get(scope)
-        if entry is None:
-            if len(entries) >= _知乎搜索作用域上限:
-                candidates = [(key, item) for key, item in entries.items()
-                              if not item["active"] and item["cooldown_until"] <= time.monotonic()]
-                if not candidates:
-                    raise 知乎小说错误("search", "request_failed", request_stage="search_get")
-                key, _ = min(candidates, key=lambda pair: pair[1]["last_used"])
-                del entries[key]
-            entry = entries[scope] = {
-                "lock": threading.Lock(), "context": None, "epoch": None,
-                "active": 0, "last_used": time.monotonic(),
-                "cooldown_until": 0.0, "refusal": None,
-            }
-        # 排队者也持有引用，不能被容量清理换成另一把锁或新游客。
-        entry["active"] += 1
-    acquired = False
-    try:
-        while not acquired:
-            check_cancelled()
-            acquired = entry["lock"].acquire(timeout=0.1)
-        check_cancelled()
-        now = time.monotonic()
-        if entry["cooldown_until"] > now and entry["refusal"] is not None:
-            refusal = entry["refusal"]
-            raise 知乎小说错误(
-                "search", refusal["category"], refusal["http_status"], refusal["code"],
-                request_stage=refusal["request_stage"],
-                source_error_type=refusal["source_error_type"],
-                business_status=refusal["business_status"],
-                retry_after=min(60, max(1, math.ceil(entry["cooldown_until"] - now))),
-            )
-        # 冷却先于新代次检查，热重载不能通过创建新游客跳过明确拒绝。
-        if entry["epoch"] is not _知乎搜索代次 or entry["context"] is None:
-            entry["context"] = _新知乎公开上下文()
-            entry["epoch"] = _知乎搜索代次
-        context = entry["context"]
-        context._校验个人隔离()
-        original_direct = context._direct
-
-        def direct(url, data, headers, timeout):
-            check_cancelled()
-            return original_direct(url, data, headers, timeout)
-
-        context._direct = direct
-        try:
-            check_cancelled()
-            payload = context._client.search_novels(keyword, limit=limit)
-        except Exception as error:
-            fixed = _固定错误("search", error)
-            if fixed.http_status in (401, 403, 429, 451):
-                # 仅保存受控标量，不能缓存异常对象、响应或含票据的堆栈。
-                diagnostic = 获取知乎请求错误诊断(fixed, fallback_stage="search")
-                entry["refusal"] = {name: diagnostic[name] for name in (
-                    "category", "http_status", "code", "request_stage",
-                    "source_error_type", "business_status",
-                )}
-                entry["cooldown_until"] = max(
-                    entry["cooldown_until"],
-                    time.monotonic() + _知乎搜索拒绝冷却秒数,
-                )
-            raise fixed from None
-        finally:
-            context._direct = original_direct
-        entry["refusal"] = None
-        entry["cooldown_until"] = 0.0
-        return payload
-    finally:
-        if acquired:
-            entry["lock"].release()
-        with state["lock"]:
-            entry["active"] -= 1
-            entry["last_used"] = time.monotonic()
-
-
-async def 搜索小说(关键词: str, *, 需要数量: int = 20, 配置: Any = None) -> list[dict[str, Any]]:
-    keyword = 关键词.strip() if isinstance(关键词, str) else ""
-    if not keyword or len(keyword) > 200:
-        return []
-    if type(需要数量) is not int or not 1 <= 需要数量 <= 100:
-        raise 知乎小说错误("search", "invalid_input")
-    scope = _知乎搜索作用域(配置)
-    cancelled = threading.Event()
-    payload = await _公开调用(
-        "search", lambda: _执行知乎公开搜索(
-            keyword, 需要数量, scope, cancelled), _取消事件=cancelled)
-    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-        raise 知乎小说错误("search", "invalid_response")
-    result = []
-    seen: set[tuple[str, str]] = set()
-    for row in payload["data"]:
-        book = _搜索书目(row)
-        if book is None:
-            continue
-        identity = (book["book_id"], book.get("section_id") or "")
-        if identity in seen:
-            continue
-        seen.add(identity)
-        result.append(book)
-        if len(result) >= 需要数量:
-            break
-    return result
+# reload 复用模块字典，显式移除旧找书入口和搜索池的全局引用。
+# 不清空旧池/entry：已开始的旧线程持有局部引用，仍可正常释放锁并收尾。
+for _旧找书属性 in (
+    "搜索小说", "_搜索书目", "_知乎搜索作用域", "_执行知乎公开搜索",
+    "_知乎搜索状态", "_知乎搜索代次", "_知乎搜索作用域上限", "_知乎搜索拒绝冷却秒数",
+    "_知乎_client_urlencode", "math", "_知乎_content_SearchPresetMsgUpload",
+    "_知乎_content__quote_search_preset_writer_string",
+    "_知乎_content_serialize_search_preset_uploads",
+    "_知乎_content_serialize_search_preset_upload_body",
+    "_知乎_content_serialize_search_preset_request_body",
+):
+    globals().pop(_旧找书属性, None)
+del _旧找书属性
 
 # ===== 知乎小说：统一下载、缓存与交付 =====
 import sys as _知乎下载_sys
