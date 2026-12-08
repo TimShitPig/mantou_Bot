@@ -8233,6 +8233,7 @@ def _保存会员失败(bound: dict, item: dict, diagnostic: dict) -> None:
 
 def _生成会员快照(config, bound: dict, item: dict, state: dict, lease: dict) -> dict:
     client, raw = item["client"], item["raw"]
+    is_vip = lease["is_vip"]
     identity = (bound["database_key"], bound["appid"], lease["uid"], lease["user_id"], state["generation"])
 
     def is_identity_current():
@@ -8240,12 +8241,12 @@ def _生成会员快照(config, bound: dict, item: dict, state: dict, lease: dic
 
     def is_current():
         current = _会员缓存.get(bound["key"])
-        return bool(is_identity_current() and current and current["is_vip"] is True
+        return bool(is_identity_current() and current and current["is_vip"] is is_vip
                     and current["generation"] == state["generation"]
                     and current["account_fingerprint"] == item["fingerprint"]
                     and _会员仍有效(bound, raw, client))
 
-    return {"client": client, "identity": identity, "is_vip": True,
+    return {"client": client, "identity": identity, "is_vip": is_vip,
             "is_identity_current": is_identity_current, "is_current": is_current,
             "appid": bound["appid"], "database_key": bound["database_key"], "uid": lease["uid"],
             "user_id": lease["user_id"], "account_generation": state["generation"],
@@ -8299,9 +8300,7 @@ async def _执行会员核验(config, bound: dict, item: dict) -> dict:
                 return {"snapshot": None, "diagnostic": dict(failure["diagnostic"])}
             if _会员仍有效(bound, raw, client):
                 lease = _会员缓存[bound["key"]]
-                if lease["is_vip"] is False:
-                    return {"snapshot": None, "unavailable": "vip_required"}
-                if lease["is_vip"] is True:
+                if type(lease["is_vip"]) is bool:
                     return {"snapshot": _生成会员快照(config, bound, item, state, lease)}
 
         info = None
@@ -8345,8 +8344,6 @@ async def _执行会员核验(config, bound: dict, item: dict) -> dict:
             if not 0 <= time.monotonic() - checked_at < 60:
                 return _会员失败结果("authorization_expired")
             lease = _缓存会员(bound, raw, state, client, info, checked_at=checked_at)
-            if lease["is_vip"] is False:
-                return {"snapshot": None, "unavailable": "vip_required"}
             return {"snapshot": _生成会员快照(config, bound, item, state, lease)}
     except asyncio.CancelledError:
         raise
@@ -8365,7 +8362,7 @@ async def _执行会员核验(config, bound: dict, item: dict) -> dict:
 
 @_账号读取
 async def 获取知乎VIP登录态(配置: Any, *, _严格: bool = False, _预期快照: dict | None = None,
-                       _无账号绑定: dict | None = None) -> dict | None:
+                       _无账号绑定: dict | None = None, _允许非VIP: bool = False) -> dict | None:
     try:
         bound = _作用域(配置)
         epoch = _服务代次
@@ -8412,6 +8409,12 @@ async def 获取知乎VIP登录态(配置: Any, *, _严格: bool = False, _预�
                 raise 知乎小说错误(**diagnostic) from None
             return None
         snapshot = result.get("snapshot")
+        # 默认调用仍只提供 VIP 授权；仅正文分流显式接收已核验的非会员快照。
+        if snapshot is not None and snapshot.get("is_vip") is not True:
+            if not (_允许非VIP is True and snapshot.get("is_vip") is False):
+                if _严格:
+                    raise 知乎小说错误("vip_check", "vip_required")
+                return None
         if snapshot is None:
             unavailable = result.get("unavailable")
             if _严格 and unavailable in {"account_disabled", "vip_required"}:
@@ -9281,7 +9284,7 @@ def 转换知乎公开分享(来源: str) -> _知乎_client_BookIdResult:
 
 # ===== 链接与小说下载 =====
 
-"""链接及书目资料独立公开读取，正文使用当前已核实 VIP 账号。"""
+"""链接及书目资料独立公开读取；VIP 正文走 App，无账号或已核实非 VIP 走第三方。"""
 
 import asyncio
 import html
@@ -10045,6 +10048,17 @@ async def _校验知乎无账号(binding: dict, config: Any) -> None:
         raise 知乎小说错误("scope", "account_changed")
 
 
+async def _校验知乎非VIP(snapshot: dict, config: Any) -> None:
+    """第三方正文只接受同一有效账号明确的非会员状态，最多复用60秒。"""
+    if not isinstance(snapshot, dict) or snapshot.get("is_vip") is not False:
+        raise 知乎小说错误("vip_check", "vip_required")
+    current = await 获取知乎VIP登录态(
+        config, _严格=True, _允许非VIP=True, _预期快照=snapshot)
+    if (not isinstance(current, dict) or current.get("is_vip") is not False
+            or not callable(current.get("is_current")) or current["is_current"]() is not True):
+        raise 知乎小说错误("vip_check", "authorization_expired")
+
+
 async def _读取知乎VIP书籍(书籍: dict[str, Any], snapshot: dict, 配置: Any) -> dict[str, Any]:
     """正文使用已固定账号；书号、章节及详情均来自先前官方 App 查询。"""
     _校验知乎计算身份(snapshot)
@@ -10423,12 +10437,10 @@ def _知乎下载__校验并固定盐言章节标题(结果: dict[str, str], 章
 
 async def _知乎下载__请求外部提取(
     session: _知乎下载_aiohttp.ClientSession, 业务编号: str, 章节编号: str, *,
-    无账号绑定: dict, 配置: _知乎下载_Any,
+    _资格检查: Callable,
 ) -> bytes:
     _公开书号(业务编号, "chapter")
     _公开书号(章节编号, "chapter")
-    async def check():
-        await _校验知乎无账号(无账号绑定, 配置)
     raw = await _知乎下载__盐言低频读取(
         session, _知乎下载_外部提取地址, ('extract', 业务编号, 章节编号), 'extract',
         params={'q': 业务编号, 'a': 章节编号},
@@ -10436,8 +10448,8 @@ async def _知乎下载__请求外部提取(
         timeout=_知乎下载_aiohttp.ClientTimeout(
             total=_知乎下载_正文提取总超时秒数, connect=10, sock_connect=8,
             sock_read=_知乎下载_正文提取读取超时秒数),
-        _发前检查=check)
-    await check()
+        _发前检查=_资格检查)
+    await _资格检查()
     return raw
 
 def _知乎下载__盐言错误分类(异常: BaseException, 深度: int=0) -> str:
@@ -10463,11 +10475,11 @@ def _知乎下载__盐言错误分类(异常: BaseException, 深度: int=0) -> s
 
 async def _知乎下载__获取单章正文(
     session: _知乎下载_aiohttp.ClientSession, 业务编号: str, 章节: dict[str, _知乎下载_Any], *,
-    无账号绑定: dict, 配置: _知乎下载_Any,
+    _资格检查: Callable,
 ) -> dict[str, str]:
     章节编号, 章节标题 = 章节["id"], 章节["title"]
     原始 = await _知乎下载__请求外部提取(
-        session, 业务编号, 章节编号, 无账号绑定=无账号绑定, 配置=配置)
+        session, 业务编号, 章节编号, _资格检查=_资格检查)
     结果 = _知乎下载__校验并固定盐言章节标题(
         _知乎下载_解析盐言章节正文(原始, 章节标题), 章节标题)
     # 只取正文和用于一致性校验的标题，不接受第三方详情或资源编号回填。
@@ -10476,12 +10488,12 @@ async def _知乎下载__获取单章正文(
 
 async def _知乎下载__下载盐言专栏(
     session: _知乎下载_aiohttp.ClientSession, 书籍: dict[str, _知乎下载_Any], *,
-    无账号绑定: dict, 配置: _知乎下载_Any,
+    _资格检查: Callable,
 ) -> dict[str, _知乎下载_Any]:
     async def 读取章节(目录章节):
         try:
             章节 = await _知乎下载__获取单章正文(
-                session, 书籍['column_id'], 目录章节, 无账号绑定=无账号绑定, 配置=配置)
+                session, 书籍['column_id'], 目录章节, _资格检查=_资格检查)
         except _知乎下载__盐言正文未就绪:
             return None
         正文 = 章节.get('content', '')
@@ -10528,29 +10540,34 @@ async def _知乎下载__解析盐言下载来源(来源: str) -> tuple[str, _�
 
 async def 获取知乎正文(来源: str, 配置: _知乎下载_Any=None, *,
                  _交付校验: list | None=None) -> dict[str, _知乎下载_Any]:
-    # 先固定账号或确证无账号；慢速转换期间不允许静默更换正文通道。
+    # 固定本次账号与会员状态；公开查询和正文下载期间不静默切换通道。
     无账号绑定 = {}
-    snapshot = await 获取知乎VIP登录态(配置, _严格=True, _无账号绑定=无账号绑定)
+    snapshot = await 获取知乎VIP登录态(
+        配置, _严格=True, _无账号绑定=无账号绑定, _允许非VIP=True)
+
+    async def 校验正文资格():
+        try:
+            if snapshot is None:
+                await _校验知乎无账号(无账号绑定, 配置)
+            elif snapshot["is_vip"] is True:
+                await _校验快照(snapshot, 配置)
+            else:
+                await _校验知乎非VIP(snapshot, 配置)
+        except Exception as error:
+            raise _固定错误("scope", error) from None
+
     if _交付校验 is not None:
-        async def 校验交付():
-            try:
-                if snapshot is not None:
-                    await _校验快照(snapshot, 配置)
-                else:
-                    await _校验知乎无账号(无账号绑定, 配置)
-            except Exception as error:
-                raise _固定错误("scope", error) from None
         # 只留在本次调用栈，不放入书籍、缓存或续传元数据。
-        _交付校验.append(校验交付)
+        _交付校验.append(校验正文资格)
     _, 已解析结果 = await _知乎下载__解析盐言下载来源(来源)
     书籍 = await 获取知乎公开书籍(已解析结果)
-    if snapshot is not None:
+    if snapshot is not None and snapshot["is_vip"] is True:
         return await _读取知乎VIP书籍(书籍, snapshot, 配置)
-    await _校验知乎无账号(无账号绑定, 配置)
+    await 校验正文资格()
     async with _知乎下载__创建盐言会话() as session:
         结果 = await _知乎下载__下载盐言专栏(
-            session, 书籍, 无账号绑定=无账号绑定, 配置=配置)
-    await _校验知乎无账号(无账号绑定, 配置)
+            session, 书籍, _资格检查=校验正文资格)
+    await 校验正文资格()
     return 结果
 
 def 获取知乎小说回复流(event: _知乎下载_Any, 命令文本: str, 配置: _知乎下载_Any=None) -> _知乎下载_AsyncIterator[str] | None:
