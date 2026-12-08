@@ -945,7 +945,6 @@ async def 发送撤回广告提醒(event: AstrMessageEvent) -> bool:
                 event,
                 文本,
                 None,
-                主动发送=True,
                 自动提及=False,
             )
         )

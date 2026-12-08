@@ -431,22 +431,57 @@ async def _执行批量移除(chat_id, appid, http, member_openids, add_to_membe
     async with _群写入锁.setdefault((appid, chat_id), asyncio.Lock()):
         固定机器人 = SimpleNamespace(api=SimpleNamespace(_http=http))
         权限快照 = {}
+        查询阶段 = "bot_state"
         try:
             机器人身份 = await 群管功能.获取QQ官方群操作身份(固定机器人, chat_id)
             for 成员 in member_openids:
+                查询阶段 = "member"
                 身份 = await 群管功能.获取QQ官方群操作身份(固定机器人, chat_id, 成员, 机器人身份=机器人身份)
                 权限快照[成员] = 群管功能.校验QQ官方群操作权限(身份, "remove")
+            查询阶段 = "permission_check"
             if 消息记录._群成员状态上下文()[1] != 固定数据库键:
                 return _错误("scope_mismatch", "群聊与机器人身份不匹配，请刷新资料后重试", 409)
             for 身份 in 权限快照.values():
                 群管功能._校验QQ官方固定权限(固定机器人, chat_id, 身份, "remove")
         except asyncio.CancelledError:
             raise
-        except 群管功能.QQ官方群操作错误 as 异常:
-            return _错误(异常.reason, 异常.message, 403)
         except Exception as 异常:
-            logger.warning("群移除身份查询失败：error_type=%s", type(异常).__name__)
-            return _错误("identity_unknown", "群成员身份未确认，请刷新资料后重试", 403)
+            from 功能文件.管理功能.基础功能.QQ官方错误 import 提取QQ官方错误字段, 获取QQ官方异常说明
+
+            if isinstance(异常, 群管功能.QQ官方群操作错误) and 异常.reason != "identity_unknown":
+                return _错误(异常.reason, 异常.message, 403)
+            字段 = 提取QQ官方错误字段(异常)
+            原因 = getattr(异常, "reason", None)
+            if not isinstance(原因, str) or 原因 not in {
+                "http_error", "business_error", "invalid_json", "invalid_response",
+                "response_too_large", "rate_limited",
+            }:
+                原因 = "unknown"
+            说明 = 获取QQ官方异常说明(异常, "group_member" if 查询阶段 == "member" else "group_bot_state")
+            if isinstance(异常, 群管功能.QQ官方群操作错误):
+                # 本地身份校验的403不是远端HTTP响应，不能作为上游状态报告。
+                字段 = {"http_status": None, "code": None, "err_code": None}
+                原因, 说明 = "identity_unknown", "身份数据或当前会话未通过校验"
+            elif 字段["http_status"] == "429":
+                原因, 说明 = "rate_limited", "身份查询触发频率限制，请稍后重试"
+            elif isinstance(异常, 消息记录._群资料查询冷却中):
+                原因, 说明 = "query_cooldown", "身份查询仍在失败冷却期间，请稍后重试"
+            elif 原因 in {"invalid_json", "invalid_response", "response_too_large"}:
+                说明 = "身份查询返回的数据不完整或格式异常"
+            logger.warning(
+                "群移除身份查询失败：stage=%s, reason=%s, error_type=%s, "
+                "http_status=%s, code=%s, err_code=%s",
+                查询阶段, 原因, type(异常).__name__,
+                字段["http_status"] or "unknown",
+                字段["code"] if 字段["code"] is not None else "unknown",
+                字段["err_code"] if 字段["err_code"] is not None else "unknown",
+            )
+            阶段文案 = {"bot_state": "机器人群内身份", "member": "目标成员身份",
+                      "permission_check": "群操作权限"}[查询阶段]
+            结果 = _错误("identity_unknown", f"{阶段文案}未确认，未提交移除：{说明}", 403)
+            结果["stage"] = 查询阶段
+            结果["diagnostics"] = {"reason": 原因, **字段}
+            return 结果
         名单 = _批量移除昵称快照(chat_id, appid, member_openids)
         批次 = 消息记录.暂存批量群移除(chat_id, appid, member_openids, 名单)
         已确认 = False

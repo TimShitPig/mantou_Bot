@@ -472,13 +472,17 @@ def 记录主动消息权限(会话标识: str, 会话类型: str, 允许: bool,
 def 主动消息是否允许(会话标识: str, 会话类型: str, appid: str = "") -> bool | None:
     """返回已知主动消息权限；未知时返回 None。
 
-    群状态接口返回的权限优先于发送结果缓存，避免在已明确禁止主动推送
-    时仍尝试调用发送接口。实际查询由异步 ``查询群主动消息权限`` 完成。
+    已移除或明确禁止的群仍禁止发送；未过期的发送拒绝不能被复用的
+    允许快照覆盖。新的明确允许只由实际群状态请求或发送成功发布。
     """
     键 = _主动消息权限键(会话标识, 会话类型, appid)
     if 键 is None:
         return None
     appid, 会话类型, 会话标识 = 键
+    项 = 主动消息权限缓存.get(键)
+    if 项 and time.time() - float(项[1] or 0) >= 主动消息权限缓存有效期秒:
+        主动消息权限缓存.pop(键, None)
+        项 = None
     if 会话类型 == "group":
         读取状态 = globals().get("_读取群机器人状态")
         if callable(读取状态):
@@ -490,16 +494,13 @@ def 主动消息是否允许(会话标识: str, 会话类型: str, appid: str = 
                 if str(状态.get("status") or "").strip().lower() == "removed":
                     return False
                 明确权限 = 状态.get("allow_proactive_msg")
-                if isinstance(明确权限, bool):
-                    return 明确权限
-    项 = 主动消息权限缓存.get(键)
+                if 明确权限 is False:
+                    return False
+                if 明确权限 is True:
+                    return not (项 and 项[0] == "denied")
     if not 项:
         return None
-    状态, 时间戳 = 项
-    if time.time() - float(时间戳 or 0) >= 主动消息权限缓存有效期秒:
-        主动消息权限缓存.pop(键, None)
-        return None
-    return 状态 == "allowed"
+    return 项[0] == "allowed"
 
 
 def 清除主动消息权限(会话标识: str, 会话类型: str = "", appid: str = "") -> None:
@@ -7076,12 +7077,14 @@ async def _查询群机器人状态(
         from botpy.http import Route
 
         appid, _http = _获取群资料通道(会话标识, appid)
+        请求时序: dict[str, float] = {}
         响应 = await _请求群资料GET(_http,
             Route(
                 "GET",
                 "/v2/groups/{group_openid}/bot_state",
                 group_openid=会话标识,
-            )
+            ),
+            请求时序=请求时序,
         )
         最新状态 = _读取群机器人状态(会话标识, appid)
         if 群机器人状态代次.get(缓存键, 0) != 请求代次:
@@ -7117,6 +7120,14 @@ async def _查询群机器人状态(
             str(响应.get("recv_msg_setting") or ""),
             持久化=True, 来源="bot_state",
         )
+        请求开始时间 = 请求时序.get("started_at", 0.0)
+        if 响应.get("allow_proactive_msg") is True and 请求开始时间 > 0:
+            # checked_at 只有秒精度且可能继承旧权限，不能用它覆盖新发送拒绝。
+            # 仅发布本次明确允许；GET 在途期间更新的发送结果仍以较新结果为准。
+            权限键 = _主动消息权限键(会话标识, "group", appid)
+            发送结果 = 主动消息权限缓存.get(权限键)
+            if not 发送结果 or float(发送结果[1] or 0) < 请求开始时间:
+                记录主动消息权限(会话标识, "group", True, appid)
         return 记录
     except Exception as 异常:
         最新状态 = _读取群机器人状态(会话标识, appid)
@@ -7151,14 +7162,8 @@ async def 查询群主动消息权限(会话标识: str, appid: str = "") -> boo
     appid = str(appid or "").strip()
     if not 会话标识 or not re.fullmatch(r"[0-9]{4,32}", appid):
         return None
-    状态 = await _查询群机器人状态(会话标识, appid)
-    if str(状态.get("status") or "").strip().lower() == "removed":
-        记录主动消息权限(会话标识, "group", False, appid)
-        return False
-    权限 = 状态.get("allow_proactive_msg")
-    if isinstance(权限, bool):
-        记录主动消息权限(会话标识, "group", 权限, appid)
-        return 权限
+    await _查询群机器人状态(会话标识, appid)
+    # 复用群快照不能伪装成新的发送结果，也不能延长发送结果缓存的寿命。
     return 主动消息是否允许(会话标识, "group", appid)
 
 
@@ -7319,11 +7324,18 @@ async def _读取群资料官方响应(http: Any, route: Any, *, 用户资料App
         return 资料
 
 
-async def _请求群资料GET(http: Any, route: Any, *, 请求实现: Any = None, 用户资料AppID: str = "") -> Any:
+async def _请求群资料GET(
+    http: Any, route: Any, *, 请求实现: Any = None, 用户资料AppID: str = "",
+    请求时序: dict[str, float] | None = None,
+) -> Any:
     """同一 Token、对象和端点合并在途 GET；强制刷新也遵守失败冷却。"""
+    if 请求时序 is not None:
+        请求时序["started_at"] = 0.0
     if str(getattr(route, "method", "")).upper() != "GET":
         raise ValueError("群资料认证重试仅接受 GET")
     if 请求实现 is not None:
+        if 请求时序 is not None:
+            请求时序["started_at"] = time.time()
         return await _执行群资料认证GET(http, route, 请求实现=请求实现)
     用户资料 = getattr(route, "path", "") == _用户资料端点
     if 用户资料:
@@ -7354,13 +7366,17 @@ async def _请求群资料GET(http: Any, route: Any, *, 请求实现: Any = None
     状态 = 查询表.get(请求键)
     if 状态 is not None:
         if 状态["task"] is not None:
+            if 请求时序 is not None:
+                请求时序["started_at"] = 状态.get("started_at", 0.0)
             return copy.deepcopy(await asyncio.shield(状态["task"]))
         if 状态["failed_until"] > 现在:
             if 状态.get("rate_limited") is True:
                 raise _群资料配额耗尽("群资料限流冷却中") from None
             raise _群资料查询冷却中("群资料查询失败冷却中") from None
-    状态 = {"task": None, "failed_until": 0.0, "rate_limited": False}
+    状态 = {"task": None, "failed_until": 0.0, "rate_limited": False, "started_at": time.time()}
     查询表[请求键] = 状态
+    if 请求时序 is not None:
+        请求时序["started_at"] = 状态["started_at"]
 
     async def 执行() -> Any:
         try:
