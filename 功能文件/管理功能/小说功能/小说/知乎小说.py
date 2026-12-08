@@ -6594,6 +6594,56 @@ class ZhihuClient:
             raise _知乎_client_StoryContentError('invalid_response', '知乎返回的书籍资料不匹配', 200)
         return payload
 
+    def get_chapter_detail(self, bookid: str, section_id: str) -> dict:
+        """同一 App 游客会话读取章节头；只读取元数据。"""
+        if any(type(value) is not str or not _知乎_client_re.fullmatch('[0-9]{1,32}', value)
+               for value in (bookid, section_id)):
+            raise _知乎_client_StoryContentError('invalid_id', '书章 ID 格式不正确')
+        return self._read_signed_object(
+            f'https://api.zhihu.com/km-indep-home/manuscript/{bookid}/{section_id}/header')
+
+    def get_chapter_metadata(self, bookid: str, section_id: str) -> dict:
+        """只保留 App 当前篇展示资料；响应附带的预览内容不解密、不交付。"""
+        if any(type(value) is not str or not _知乎_client_re.fullmatch('[0-9]{1,32}', value)
+               for value in (bookid, section_id)):
+            raise _知乎_client_StoryContentError('invalid_id', '书章 ID 格式不正确')
+        payload = self._read_signed_object(
+            'https://api.zhihu.com/remix-pre-web/paid_columns/native_neighbors'
+            f'?well_id={bookid}&section_id={section_id}&direction=after'
+            f'&window_width={_知乎_client_PUBLIC_REFERENCE_WINDOW_WIDTH}&include_current_id=1')
+        rows = payload.get('data')
+        if not isinstance(rows, list):
+            raise _知乎_client_StoryContentError('invalid_response', '知乎返回了无效资料', 200)
+        matches = []
+        for row in rows:
+            summary = row.get('manuscript_sum') if isinstance(row, dict) else None
+            info = summary.get('manuscript_info') if isinstance(summary, dict) else None
+            if not isinstance(info, dict):
+                continue
+            identity = info.get('id')
+            if type(identity) not in (str, int) or str(identity) != section_id:
+                continue
+            parent = info.get('parent')
+            if (not isinstance(parent, dict) or type(parent.get('id')) not in (str, int)
+                    or str(parent['id']) != bookid):
+                raise _知乎_client_StoryContentError('invalid_response', '知乎返回的章节资料不匹配', 200)
+            if 'base' in info:
+                base = info['base']
+                if (not isinstance(base, dict)
+                        or any(type(value) not in (str, int) or str(value) != expected
+                               for value, expected in ((base.get('id'), section_id),
+                                                       (base.get('business_id'), bookid)))):
+                    raise _知乎_client_StoryContentError('invalid_response', '知乎返回的章节资料不匹配', 200)
+            # 不缓存原始列表、推荐项、render_list、manuscript_content 或未知字段。
+            matches.append({
+                'id': section_id, 'parent': {'id': bookid},
+                'title': info.get('title'), 'is_finished': info.get('is_finished'),
+                'word_count_text': info.get('word_count_text'),
+            })
+        if len(matches) != 1:
+            raise _知乎_client_StoryContentError('invalid_response', '知乎返回的章节资料不唯一', 200)
+        return matches[0]
+
     def get_membership_display(self) -> dict:
         """固定的本人会员展示资料；单次有界 GET，不提供下载授权。"""
         with self._account_operation_lock:
@@ -7104,6 +7154,8 @@ def _账号读取(function):
     @wraps(function)
     async def run(*args, **kwargs):
         if not _服务运行:
+            if kwargs.get("_严格") is True:
+                raise 知乎小说错误("scope", "service_stopped")
             return None
         task = asyncio.current_task()
         already = task in _在途操作
@@ -7495,7 +7547,6 @@ def _清短会话(绑定: dict, owner: str | None = None, attempt: str = "") -> 
     for key, item in list(_短会话.items()):
         if item["expires"] <= now or (item["scope"] == 绑定["key"] and (owner is None or item["owner"] == owner) and (not attempt or key == attempt)):
             _短会话.pop(key, None)
-
 
 
 def _需要登录验证(error: BaseException) -> bool:
@@ -8229,9 +8280,15 @@ async def _执行会员核验(config, bound: dict, item: dict) -> dict:
                 _会员失败缓存.pop(bound["key"], None)
             _已知原值[bound["key"]] = raw
             item["raw"] = raw
-            if state.get("enabled", True) is not True or not state.get("account"):
+            if state.get("account") is None:
                 _会员缓存.pop(bound["key"], None)
-                return {"snapshot": None, "unavailable": True}
+                return {"snapshot": None, "no_account": {
+                    "bound": bound,
+                    "identity": {name: item[name] for name in ("epoch", "usage_epoch", "known", "raw")},
+                }}
+            if state.get("enabled", True) is not True:
+                _会员缓存.pop(bound["key"], None)
+                return {"snapshot": None, "unavailable": "account_disabled"}
             client = _取得客户端(bound, raw, state)
             item.update(client=client, generation=state["generation"],
                         fingerprint=_账号字段指纹(_账号字段(client.account_session)))
@@ -8243,7 +8300,7 @@ async def _执行会员核验(config, bound: dict, item: dict) -> dict:
             if _会员仍有效(bound, raw, client):
                 lease = _会员缓存[bound["key"]]
                 if lease["is_vip"] is False:
-                    return {"snapshot": None, "unavailable": True}
+                    return {"snapshot": None, "unavailable": "vip_required"}
                 if lease["is_vip"] is True:
                     return {"snapshot": _生成会员快照(config, bound, item, state, lease)}
 
@@ -8289,7 +8346,7 @@ async def _执行会员核验(config, bound: dict, item: dict) -> dict:
                 return _会员失败结果("authorization_expired")
             lease = _缓存会员(bound, raw, state, client, info, checked_at=checked_at)
             if lease["is_vip"] is False:
-                return {"snapshot": None, "unavailable": True}
+                return {"snapshot": None, "unavailable": "vip_required"}
             return {"snapshot": _生成会员快照(config, bound, item, state, lease)}
     except asyncio.CancelledError:
         raise
@@ -8307,7 +8364,8 @@ async def _执行会员核验(config, bound: dict, item: dict) -> dict:
 
 
 @_账号读取
-async def 获取知乎VIP登录态(配置: Any, *, _严格: bool = False, _预期快照: dict | None = None) -> dict | None:
+async def 获取知乎VIP登录态(配置: Any, *, _严格: bool = False, _预期快照: dict | None = None,
+                       _无账号绑定: dict | None = None) -> dict | None:
     try:
         bound = _作用域(配置)
         epoch = _服务代次
@@ -8354,6 +8412,15 @@ async def 获取知乎VIP登录态(配置: Any, *, _严格: bool = False, _预�
                 raise 知乎小说错误(**diagnostic) from None
             return None
         snapshot = result.get("snapshot")
+        if snapshot is None:
+            unavailable = result.get("unavailable")
+            if _严格 and unavailable in {"account_disabled", "vip_required"}:
+                raise 知乎小说错误("vip_check", unavailable)
+            if _无账号绑定 is not None:
+                binding = result.get("no_account")
+                if not isinstance(binding, dict):
+                    raise 知乎小说错误("vip_check", "account_session_required")
+                _无账号绑定.update(binding)
         if isinstance(_预期快照, dict):
             if snapshot is None:
                 raise 知乎小说错误("vip_check", "vip_required")
@@ -8983,7 +9050,7 @@ class _知乎公开请求上下文:
         self._校验个人隔离()
         if url != "https://api.zhihu.com/kmap/share_restore":
             # 访客初始化、SDK和所有元数据始终用本客户端原始直连会话。
-            return self._direct(url, data, headers, timeout)
+            return _知乎公开元数据传输(self._direct, url, data, headers, timeout)
         if not isinstance(data, bytes) or self._prepared is not None:
             raise ValueError("invalid_share_request")
         self._校验访客请求头(headers)
@@ -9232,13 +9299,77 @@ _正文字符上限 = 32 * 1024 * 1024
 _知乎公开同步调用 = 创建平台同步调用("ZHIHU_PUBLIC", max_workers=1)
 _知乎正文同步调用 = 创建平台同步调用("ZHIHU_CONTENT", max_workers=1)
 _知乎公开线程上下文 = globals().get("_知乎公开线程上下文") or threading.local()
-_知乎未固定快照 = globals().get("_知乎未固定快照") or object()
+_知乎公开元数据锁 = globals().get("_知乎公开元数据锁") or threading.Lock()
 
 
 def _知乎公开取消检查() -> None:
     event = getattr(_知乎公开线程上下文, "cancelled", None)
     if event is not None and event.is_set():
         raise asyncio.CancelledError()
+
+
+def _知乎公开元数据传输(transport, url, data, headers, timeout):
+    """官方元数据沿用旧 zhihu 通道的间隔和拒绝冷却，每页实际发送计时。"""
+    target = urlsplit(url)
+    if (data is not None or target.scheme != "https" or target.netloc != "api.zhihu.com"
+            or not (re.fullmatch(r"/pluton/products/[0-9]{1,32}/paid_column/detail", target.path)
+                    or re.fullmatch(r"/km-indep-home/manuscript/[0-9]{1,32}/[0-9]{1,32}/header", target.path)
+                    or re.fullmatch(r"/km-indep-home-comm/catalog/[0-9]{1,32}", target.path)
+                    or re.fullmatch(r"/km-indep-home/catalog/[0-9]{1,32}/v2", target.path)
+                    or target.path == "/remix-pre-web/paid_columns/native_neighbors")):
+        return transport(url, data, headers, timeout)
+    started = time.monotonic()
+    deadline = started + timeout
+    acquired = False
+    try:
+        while not acquired:
+            _知乎公开取消检查()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError()
+            acquired = _知乎公开元数据锁.acquire(timeout=min(0.1, remaining))
+        while True:
+            _知乎公开取消检查()
+            now = time.monotonic()
+            for key in ("zhihu", ("zhihu", "api.zhihu.com")):
+                cooldown = _知乎下载_盐言查询拒绝冷却.get(key)
+                if cooldown and cooldown[0] > now:
+                    _知乎公开线程上下文.metadata_refusal = (
+                        cooldown[1], "channel_cooldown",
+                        min(600, _知乎下载_math.ceil(cooldown[0] - now)))
+                    reason = "rate_limited" if cooldown[1] == 429 else "access_denied"
+                    raise _知乎_client_StoryContentError(reason, "知乎公开资料仍在冷却", cooldown[1])
+            wait = _知乎下载_盐言查询下次时间.get("zhihu", 0) - now
+            if now >= deadline or wait >= deadline - now:
+                raise TimeoutError()
+            if wait <= 0:
+                break
+            event = getattr(_知乎公开线程上下文, "cancelled", None)
+            if event is not None:
+                event.wait(min(wait, 0.1))
+            else:
+                time.sleep(min(wait, 0.1))
+        _知乎下载_盐言查询下次时间["zhihu"] = time.monotonic() + _知乎下载_盐言查询最短间隔
+        status = None
+        try:
+            response = transport(url, data, headers, max(0.001, deadline - time.monotonic()))
+            if isinstance(response, tuple) and len(response) == 2:
+                status = response[0]
+        except Exception as error:
+            # HTTP 层读到状态后可能因响应超限抛错；拒绝冷却仍以已观察状态为准。
+            status = getattr(error, "http_status", None)
+            raise
+        finally:
+            if type(status) is int and status in (403, 429):
+                key = "zhihu" if status == 429 else ("zhihu", "api.zhihu.com")
+                _知乎下载_盐言查询拒绝冷却[key] = (
+                    time.monotonic() + _知乎下载_盐言访问拒绝冷却秒数, status)
+                _知乎公开线程上下文.metadata_refusal = (
+                    status, "remote", _知乎下载_盐言访问拒绝冷却秒数)
+        return response
+    finally:
+        if acquired:
+            _知乎公开元数据锁.release()
 
 
 _知乎请求阶段 = frozenset({"scope", "vip_check", "link", "details", "catalog", "chapter"})
@@ -9253,7 +9384,7 @@ _知乎请求分类 = frozenset({
     "account_session_required", "service_rejected", "self_profile_http_error",
     "self_profile_api_error", "self_profile_network_error", "invalid_self_profile_response",
     "self_profile_timeout", "self_profile_disconnected", "self_profile_response_too_large",
-    "identity_mismatch", "vip_required", "vip_status_unknown",
+    "identity_mismatch", "vip_required", "vip_status_unknown", "account_disabled", "service_stopped",
     "connect_timeout", "read_timeout", "total_timeout", "connection_error", "tls_error",
 })
 _知乎底层阶段 = frozenset({
@@ -9280,7 +9411,7 @@ class 知乎小说错误(RuntimeError):
     def __init__(self, stage: str, category: str, http_status: Any = None, code: Any = None,
                  *, request_stage: Any = None, source_error_type: Any = None,
                  business_status: Any = None, retry_after: Any = None,
-                 identity_reason: Any = None):
+                 identity_reason: Any = None, source: Any = None):
         self.stage = stage if stage in _知乎请求阶段 else "scope"
         self.category = category if category in _知乎请求分类 else "request_failed"
         self.http_status = http_status if type(http_status) is int and 100 <= http_status <= 599 else None
@@ -9288,7 +9419,8 @@ class 知乎小说错误(RuntimeError):
         self.request_stage = request_stage if type(request_stage) is str and request_stage in _知乎底层阶段 else "unknown"
         self.source_error_type = source_error_type if type(source_error_type) is str and source_error_type in _知乎错误类型 else "Exception"
         self.business_status = business_status if type(business_status) is int and abs(business_status) < 10**12 else None
-        self.retry_after = retry_after if type(retry_after) is int and 0 <= retry_after <= 60 else None
+        self.retry_after = retry_after if type(retry_after) is int and 0 <= retry_after <= 600 else None
+        self.source = source if type(source) is str and source in {"remote", "error_cache", "channel_cooldown"} else "remote"
         self.identity_reason = identity_reason if type(identity_reason) is str and identity_reason in _知乎身份原因 else ""
         super().__init__("知乎小说请求失败")
 
@@ -9308,6 +9440,8 @@ def _固定错误(stage: str, error: Exception) -> 知乎小说错误:
                          getattr(error, "error_code", None),
                          request_stage=request_stage, source_error_type=source_type,
                           business_status=getattr(error, "business_status", None),
+                          retry_after=getattr(error, "retry_after", None),
+                          source=getattr(error, "source", None),
                           identity_reason=getattr(error, "identity_reason", None) or getattr(error, "protocol_reason", None))
 
 
@@ -9329,6 +9463,7 @@ def 获取知乎请求错误诊断(error: BaseException, fallback_stage: str = "
     source_type = getattr(error, "source_error_type", None)
     business_status = getattr(error, "business_status", None)
     retry_after = getattr(error, "retry_after", None)
+    source = getattr(error, "source", None)
     identity_reason = getattr(error, "identity_reason", None)
     return {
         "stage": stage if type(stage) is str and stage in stages else fallback_stage if type(fallback_stage) is str and fallback_stage in stages else "unknown",
@@ -9339,7 +9474,8 @@ def 获取知乎请求错误诊断(error: BaseException, fallback_stage: str = "
         "request_stage": request_stage,
         "source_error_type": source_type if type(source_type) is str and source_type in _知乎错误类型 else error_type if error_type in _知乎错误类型 else "Exception",
         "business_status": business_status if type(business_status) is int and abs(business_status) < 10**12 else None,
-        "retry_after": retry_after if type(retry_after) is int and 0 <= retry_after <= 60 else None,
+        "retry_after": retry_after if type(retry_after) is int and 0 <= retry_after <= 600 else None,
+        "source": source if type(source) is str and source in {"remote", "error_cache", "channel_cooldown"} else "remote",
         "identity_reason": identity_reason if type(identity_reason) is str and identity_reason in _知乎身份原因 else "",
     }
 
@@ -9413,33 +9549,30 @@ def 解析知乎章节公开资料(payload: Any, book_id: str, section_id: str) 
     }
 
 
-async def 获取知乎章节公开资料(session: Any, book_id: str, section_id: str) -> dict[str, Any]:
-    """官方免登录章节头；单次有界读取，不读取正文或借用个人会话。"""
-    if any(type(value) is not str or not re.fullmatch(r"[0-9]{8,30}", value)
-           for value in (book_id, section_id)):
-        raise 知乎小说错误("details", "invalid_input")
-    if (any(str(name).lower() in {"authorization", "cookie", "proxy-authorization"}
-            for name in getattr(session, "headers", {}))
-            or bool(getattr(session, "cookie_jar", ()))):
-        raise 知乎小说错误("details", "invalid_input")
-    url = f"https://api.zhihu.com/km-indep-home/manuscript/{book_id}/{section_id}/header"
-    async with asyncio.timeout(10):
-        async with session.get(
-            url, allow_redirects=False,
-            headers={"Accept": "application/json", "User-Agent": "mantoubot/yanyan"},
-        ) as response:
-            if type(response.status) is not int or response.status != 200:
-                raise 知乎小说错误("details", "http_error", response.status)
-            raw = bytearray()
-            async for part in response.content.iter_chunked(65536):
-                raw.extend(part)
-                if len(raw) > 1024 * 1024:
-                    raise 知乎小说错误("details", "response_too_large", 200)
-    try:
-        payload = json.loads(raw.decode("utf-8", "strict"))
-    except (ValueError, UnicodeError, RecursionError):
-        raise 知乎小说错误("details", "invalid_response", 200) from None
-    return 解析知乎章节公开资料(payload, book_id, section_id)
+async def 获取知乎章节公开资料(
+    book_id: str, section_id: str, *, 公开上下文: Any = None,
+) -> dict[str, Any]:
+    """同一游客上下文只保留章节元数据，不解析或交付附带预览内容。"""
+    book_id = _公开书号(book_id, "details")
+    section_id = _公开书号(section_id, "details")
+    context = _取知乎公开上下文(公开上下文)
+    payload = await _公开调用(
+        "details", lambda: context._client.get_chapter_detail(book_id, section_id))
+    metadata = 解析知乎章节公开资料(payload, book_id, section_id)
+    if metadata["is_long"] is not True and (
+            metadata["status"] == "未知" or metadata["word_count"] is None):
+        display = await _公开调用(
+            "details", lambda: context._client.get_chapter_metadata(book_id, section_id))
+        if (not isinstance(display, dict) or display.get("id") != section_id
+                or not isinstance(display.get("parent"), dict)
+                or display["parent"].get("id") != book_id
+                or _清理文本(display.get("title")) != metadata["title"]):
+            raise 知乎小说错误("details", "invalid_response")
+        if metadata["status"] == "未知":
+            metadata["status"] = _状态(display.get("is_finished"))
+        if metadata["word_count"] is None:
+            metadata["word_count"] = _章节字数(display.get("word_count_text"))
+    return metadata
 
 
 async def 获取知乎长篇目录范围(
@@ -9603,14 +9736,18 @@ async def _公开调用(stage: str, action: Callable[[], Any], *,
                 return None
             state["started"] = True
         previous = getattr(_知乎公开线程上下文, "cancelled", None)
+        previous_refusal = getattr(_知乎公开线程上下文, "metadata_refusal", None)
         _知乎公开线程上下文.cancelled = cancelled
+        _知乎公开线程上下文.metadata_refusal = None
         try:
             _知乎公开取消检查()
             value = action()
             _知乎公开取消检查()
             return value
         finally:
+            state["metadata_refusal"] = _知乎公开线程上下文.metadata_refusal
             _知乎公开线程上下文.cancelled = previous
+            _知乎公开线程上下文.metadata_refusal = previous_refusal
 
     async def collect() -> tuple[bool, Any]:
         try:
@@ -9638,6 +9775,15 @@ async def _公开调用(stage: str, action: Callable[[], Any], *,
         if not task.cancelled():
             task.result()
         raise
+    refusal = state.get("metadata_refusal")
+    if refusal is not None:
+        status, source, retry_after = refusal
+        # 目录会将失败转换成部分结果；本次确实观察到的拒绝仍须保留。
+        error = _固定错误(stage, result) if not ok else 知乎小说错误(stage, "http_error", status)
+        error.http_status = status
+        error.source = source
+        error.retry_after = retry_after
+        raise error from None
     if not ok:
         raise _固定错误(stage, result) from None
     return result
@@ -9836,96 +9982,99 @@ async def _读取知乎异步正文(snapshot, config, session, book_id, section_
     return await _请求(snapshot, config, 'chapter', decode, _交付前校验=True)
 
 
-async def 获取知乎VIP书籍(来源: str, 配置: Any = None, *,
-                     已解析结果: Any = None,
-                     _固定快照: Any = _知乎未固定快照) -> dict[str, Any] | None:
-    matches = _付费链接(来源)
-    if not matches:
-        return None
-    if len(matches) != 1:
-        raise 知乎小说错误("link", "invalid_input")
-    # 在任何慢速公开换票之前固定原账号；后续只能核验它，不能换成当前新账号。
-    snapshot = (await 获取知乎VIP登录态(配置, _严格=True)
-                if _固定快照 is _知乎未固定快照 else _固定快照)
-    if snapshot is None:
-        return None
-    _校验知乎计算身份(snapshot)
-    result = 已解析结果 if 已解析结果 is not None else await 转换知乎小说链接(来源)
-    if getattr(result, "resource_type", None) == "answer":
-        return None
-    book_id = getattr(result, "book_id", None)
-    if getattr(result, "ok", None) is not True or not isinstance(book_id, str) or not _书号规则.fullmatch(book_id):
+def _校验知乎书籍转换(result: Any) -> tuple[str, str | None]:
+    if getattr(result, "resource_type", None) in {"answer", "article"}:
+        raise 知乎小说错误("link", "unsupported_resource")
+    if getattr(result, "ok", None) is not True:
         reason = getattr(result, "reason", None)
-        raise 知乎小说错误("link", reason if type(reason) is str and reason in _知乎请求分类 else "link_failed",
-                         getattr(result, "http_status", None), getattr(result, "error_code", None))
+        raise 知乎小说错误(
+            "link", reason if type(reason) is str and reason in _知乎请求分类 else "link_failed",
+            getattr(result, "http_status", None), getattr(result, "error_code", None))
+    if getattr(result, "resource_type", None) != "paid_content":
+        raise 知乎小说错误("link", "unsupported_resource")
+    book_id = _公开书号(getattr(result, "book_id", None), "link")
     chapter_id = getattr(result, "section_id", None)
-    if chapter_id is not None and (not isinstance(chapter_id, str) or not _书号规则.fullmatch(chapter_id)):
-        raise 知乎小说错误("link", "invalid_response")
-    _校验知乎计算身份(snapshot)
-    context = _取知乎公开上下文(getattr(result, "_public_context", None))
-    single_chapter = bool(chapter_id)
+    if chapter_id is not None:
+        chapter_id = _公开书号(chapter_id, "link")
+    return book_id, chapter_id
+
+
+async def 获取知乎公开书籍(已解析结果: Any) -> dict[str, Any]:
+    """先用转换所得真实书号读取 App 详情，再确定本次章节范围。"""
+    book_id, chapter_id = _校验知乎书籍转换(已解析结果)
+    context = _取知乎公开上下文(getattr(已解析结果, "_public_context", None))
+    details = await 获取知乎小说详情(book_id, 公开上下文=context)
+    book = _书目详情(details, book_id)
     if chapter_id:
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=10, sock_connect=5),
-            cookie_jar=aiohttp.DummyCookieJar(), trust_env=False,
-        ) as session:
-            metadata = await 获取知乎章节公开资料(session, book_id, chapter_id)
+        metadata = await 获取知乎章节公开资料(book_id, chapter_id, 公开上下文=context)
         if metadata["is_long"] is True:
-            book = await 获取知乎长篇目录范围(
+            scope = await 获取知乎长篇目录范围(
                 book_id, chapter_id, 章节资料=metadata, 公开上下文=context)
-            single_chapter = False
-            catalog_rows = [
-                (row["id"], row["title"], row["serial_number_text"])
-                for row in book["chapters"]]
-        else:
-            book = {
-                **metadata, "intro": "", "column_id": book_id,
-                "chapters": [], "download_scope": "chapter",
-            }
-            catalog_rows = [(chapter_id, "", "")]
-    else:
-        details = await 获取知乎小说详情(book_id, 公开上下文=context)
-        book = _书目详情(details, book_id)
-        catalog = await 获取知乎小说目录(book_id, 公开上下文=context)
-        rows = getattr(catalog, "chapters", ())
-        if (getattr(catalog, "bookid", None) != book_id
-                or getattr(catalog, "complete", None) is not True or not rows):
-            raise 知乎小说错误("catalog", "catalog_incomplete")
-        catalog_rows = []
-        seen: set[str] = set()
-        for row in rows:
-            cid = getattr(row, "section_id", None)
-            title = _清理文本(getattr(row, "title", None))
-            if (getattr(row, "bookid", None) != book_id or not isinstance(cid, str)
-                    or not _书号规则.fullmatch(cid) or cid in seen or not title):
-                raise 知乎小说错误("catalog", "invalid_response")
-            seen.add(cid)
-            catalog_rows.append((cid, title, getattr(row, "serial_number_text", "")))
+            return {**book, **scope, "status": book["status"], "word_count": book["word_count"]}
+        # 合集资料不能冒充本章作者、状态或字数；缺失时仍保留未知。
+        return {
+            **metadata, "intro": "", "column_id": book_id, "download_scope": "chapter",
+            "chapters": [{"id": chapter_id, "title": metadata["title"]}],
+        }
+    catalog = await 获取知乎小说目录(book_id, 公开上下文=context)
+    rows = getattr(catalog, "chapters", ())
+    if (getattr(catalog, "bookid", None) != book_id
+            or getattr(catalog, "complete", None) is not True or not rows):
+        raise 知乎小说错误("catalog", "catalog_incomplete")
+    chapters, seen = [], set()
+    for row in rows:
+        cid, title = getattr(row, "section_id", None), _清理文本(getattr(row, "title", None))
+        if (getattr(row, "bookid", None) != book_id or not isinstance(cid, str)
+                or not _书号规则.fullmatch(cid) or cid in seen or not title):
+            raise 知乎小说错误("catalog", "invalid_response")
+        seen.add(cid)
+        chapters.append({"id": cid, "title": title,
+                         "serial_number_text": getattr(row, "serial_number_text", "")})
+    return {**book, "chapters": chapters, "download_scope": "column"}
+
+
+async def _校验知乎无账号(binding: dict, config: Any) -> None:
+    """第三方发前和交付前均确认仍是本次成功读库得到的无账号状态。"""
+    bound, identity = binding.get("bound"), binding.get("identity")
+    if (not isinstance(bound, dict) or not isinstance(identity, dict)
+            or not _会员身份仍有效(config, bound, identity)):
+        raise 知乎小说错误("scope", "account_changed")
+    raw = await _调用(_读原值, bound)
+    if (not _会员身份仍有效(config, bound, identity) or raw != identity["raw"]
+            or _解析状态(raw).get("account") is not None):
+        raise 知乎小说错误("scope", "account_changed")
+
+
+async def _读取知乎VIP书籍(书籍: dict[str, Any], snapshot: dict, 配置: Any) -> dict[str, Any]:
+    """正文使用已固定账号；书号、章节及详情均来自先前官方 App 查询。"""
+    _校验知乎计算身份(snapshot)
+    book_id = 书籍["column_id"]
     total = 0
     async with _创建知乎正文会话() as body_session:
         async def read_chapter(row):
             nonlocal total
-            cid, expected_title, serial = row
+            cid = row["id"]
+            # 单章 Reader 已严格核对双 ID；其标题可能自带序号，不猜测或删除前缀。
+            expected_title = "" if 书籍.get("download_scope") == "chapter" else row["title"]
             story = await _读取知乎异步正文(snapshot, 配置, body_session, book_id, cid)
-            chapter = _正文(story, book_id, cid, expected_title, serial)
+            chapter = _正文(story, book_id, cid, expected_title, row.get("serial_number_text", ""))
             total += len(chapter["content"])
             if total > _正文字符上限:
                 raise 知乎小说错误("chapter", "content_too_large")
             return chapter
-        chapters = await _按知乎目录并发(catalog_rows, read_chapter)
+        chapters = await _按知乎目录并发(书籍["chapters"], read_chapter)
     await _校验快照(snapshot, 配置)
-    if len(chapters) != len(catalog_rows):
+    if len(chapters) != len(书籍["chapters"]):
         raise 知乎小说错误("chapter", "chapter_missing")
-    if single_chapter:
-        # 分享链接只交付此章节；标题、作者、状态和字数全部取同章资料。
-        # 合集可能包含不同作者，缺失章节字段时不能拿合集资料补成已知。
+    book = dict(书籍)
+    if book.get("download_scope") == "chapter":
+        # Reader 也是同一官方章节；有已核实的新字段时才补充公开章节头。
         for key in ("title", "author", "status", "word_count"):
             value = chapters[0][key]
             if value not in (None, "", "未知"):
                 book[key] = value
     book["chapters"] = chapters
     return book
-
 
 
 # reload 复用模块字典，显式移除旧找书入口和搜索池的全局引用。
@@ -9981,14 +10130,9 @@ _知乎下载__平台缓存调用 = _知乎下载_创建平台缓存调用('盐�
 from 功能文件.管理功能.小说功能.功能.文本处理 import 去除章节正文重复标题 as _知乎下载_去除章节正文重复标题, 格式化小说字数 as _知乎下载_格式化小说字数
 _知乎下载_外部提取地址 = 'http://154.12.91.167:17324/extract'
 _知乎下载_知乎分享提取地址 = 'http://103.236.77.248:32838/fetch'
-_知乎下载_章节详情地址模板 = 'https://api.zhihu.com/km-indep-home/manuscript/{}/{}/header'
-_知乎下载_盐言目录地址模板 = 'https://api.zhihu.com/km-indep-home/catalog/{}'
-_知乎下载_盐言目录页大小 = 100
-_知乎下载_盐言目录章节上限 = 10000
 _知乎下载_请求超时秒数 = 20
 _知乎下载_正文提取总超时秒数 = 90
 _知乎下载_正文提取读取超时秒数 = 75
-_知乎下载_盐言网页请求头 = {'Accept': 'application/json,text/plain,*/*', 'Accept-Encoding': 'identity', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 'Referer': 'https://story.zhihu.com/'}
 _知乎下载_盐言查询缓存 = globals().get('_知乎下载_盐言查询缓存', _知乎下载_旧状态.get('盐言查询缓存', {}))
 _知乎下载_盐言查询锁 = globals().get('_知乎下载_盐言查询锁', _知乎下载_旧状态.get('盐言查询锁', {}))
 _知乎下载_盐言查询下次时间 = globals().get('_知乎下载_盐言查询下次时间', _知乎下载_旧状态.get('盐言查询下次时间', {}))
@@ -10015,10 +10159,12 @@ def _知乎下载__盐言超时分类(异常: BaseException) -> str:
             return 分类
     return 'total_timeout'
 
-async def _知乎下载__盐言低频读取(session, 地址: str | _知乎下载_URL, 键: tuple, 通道: str, *, headers: dict, params=None, 上限: int=8 * 1024 * 1024, timeout: _知乎下载_aiohttp.ClientTimeout | None=None) -> bytes:
+async def _知乎下载__盐言低频读取(session, 地址: str | _知乎下载_URL, 键: tuple, 通道: str, *, headers: dict, params=None, 上限: int=8 * 1024 * 1024, timeout: _知乎下载_aiohttp.ClientTimeout | None=None, _发前检查=None) -> bytes:
     查询锁 = (_知乎下载_盐言正文请求锁.setdefault(键, _知乎下载_asyncio.Lock())
            if 通道 == 'extract' else _知乎下载_盐言查询锁.setdefault(通道, _知乎下载_asyncio.Lock()))
     async with 查询锁:
+        if _发前检查 is not None:
+            await _发前检查()
         当前 = _知乎下载_time.monotonic()
         for 旧键, 项 in list(_知乎下载_盐言查询缓存.items()):
             if 项['expires'] <= 当前:
@@ -10040,6 +10186,9 @@ async def _知乎下载__盐言低频读取(session, 地址: str | _知乎下载
             if 等待 > 0:
                 await _知乎下载_asyncio.sleep(等待)
             _知乎下载_盐言查询下次时间[通道] = _知乎下载_time.monotonic() + _知乎下载_盐言查询最短间隔
+        # 排队和等待可能跨越账号切换；身份失败不能缓存成正文服务错误。
+        if _发前检查 is not None:
+            await _发前检查()
         try:
             请求参数 = {'timeout': timeout} if timeout is not None else {}
             async with session.get(地址, headers=headers, params=params, allow_redirects=False, **请求参数) as response:
@@ -10202,37 +10351,6 @@ def _知乎下载__解析响应对象(原始: bytes) -> _知乎下载_Any:
     except (TypeError, ValueError, _知乎下载_json.JSONDecodeError):
         return 文本
 
-def _知乎下载__解析盐言作者(值: _知乎下载_Any) -> str:
-    if isinstance(值, dict):
-        return _知乎下载_清理正文(值.get('name') or 值.get('nick_name') or 值.get('nickname') or 值.get('display_name') or '')
-    if isinstance(值, (list, tuple)):
-        for 项目 in 值:
-            作者 = _知乎下载__解析盐言作者(项目)
-            if 作者:
-                return 作者
-    return _知乎下载_清理正文(值)
-
-def _知乎下载_解析盐言章节详情(原始: bytes | dict[str, _知乎下载_Any], 业务编号: str='', 章节编号: str='') -> dict[str, _知乎下载_Any]:
-    数据 = _知乎下载__解析响应对象(原始) if isinstance(原始, bytes) else 原始
-    if not isinstance(数据, dict):
-        raise RuntimeError('知乎章节详情格式错误')
-    if 数据.get('error'):
-        raise RuntimeError('知乎章节详情返回错误')
-    基础 = 数据.get('base') if isinstance(数据.get('base'), dict) else {}
-    父级 = 数据.get('parent') if isinstance(数据.get('parent'), dict) else {}
-    实际业务编号 = str(基础.get('business_id') or 业务编号 or '').strip()
-    实际章节编号 = str(基础.get('id') or 章节编号 or '').strip()
-    if 业务编号 and 实际业务编号 and (实际业务编号 != str(业务编号)):
-        raise RuntimeError('知乎章节详情专栏不匹配')
-    if 章节编号 and 实际章节编号 and (实际章节编号 != str(章节编号)):
-        raise RuntimeError('知乎章节详情章节不匹配')
-    知乎小说 = __import__('sys').modules[__name__]
-    资料 = 知乎小说.解析知乎章节公开资料(数据, 实际业务编号, 实际章节编号)
-    return {'business_id': 实际业务编号, 'section_id': 实际章节编号, **{键: 资料[键] for 键 in ('title', 'author', 'status', 'word_count', 'is_long')}}
-
-async def _知乎下载__请求盐言章节详情(session: _知乎下载_aiohttp.ClientSession, 业务编号: str, 章节编号: str) -> dict[str, _知乎下载_Any]:
-    原始 = await _知乎下载__盐言低频读取(session, _知乎下载_章节详情地址模板.format(业务编号, 章节编号), ('header', 业务编号, 章节编号), 'zhihu', headers=_知乎下载_盐言网页请求头)
-    return _知乎下载_解析盐言章节详情(原始, 业务编号, 章节编号)
 
 def _知乎下载_解析字数(值: _知乎下载_Any) -> int:
     if isinstance(值, bool):
@@ -10303,8 +10421,24 @@ def _知乎下载__校验并固定盐言章节标题(结果: dict[str, str], 章
         结果['title'] = 详情标题
     return 结果
 
-async def _知乎下载__请求外部提取(session: _知乎下载_aiohttp.ClientSession, 业务编号: str, 章节编号: str) -> bytes:
-    return await _知乎下载__盐言低频读取(session, _知乎下载_外部提取地址, ('extract', 业务编号, 章节编号), 'extract', params={'q': 业务编号, 'a': 章节编号}, headers={'Accept': 'application/json,text/plain,*/*', 'User-Agent': 'mantoubot/yanyan'}, timeout=_知乎下载_aiohttp.ClientTimeout(total=_知乎下载_正文提取总超时秒数, connect=10, sock_connect=8, sock_read=_知乎下载_正文提取读取超时秒数))
+async def _知乎下载__请求外部提取(
+    session: _知乎下载_aiohttp.ClientSession, 业务编号: str, 章节编号: str, *,
+    无账号绑定: dict, 配置: _知乎下载_Any,
+) -> bytes:
+    _公开书号(业务编号, "chapter")
+    _公开书号(章节编号, "chapter")
+    async def check():
+        await _校验知乎无账号(无账号绑定, 配置)
+    raw = await _知乎下载__盐言低频读取(
+        session, _知乎下载_外部提取地址, ('extract', 业务编号, 章节编号), 'extract',
+        params={'q': 业务编号, 'a': 章节编号},
+        headers={'Accept': 'application/json,text/plain,*/*', 'User-Agent': 'mantoubot/yanyan'},
+        timeout=_知乎下载_aiohttp.ClientTimeout(
+            total=_知乎下载_正文提取总超时秒数, connect=10, sock_connect=8,
+            sock_read=_知乎下载_正文提取读取超时秒数),
+        _发前检查=check)
+    await check()
+    return raw
 
 def _知乎下载__盐言错误分类(异常: BaseException, 深度: int=0) -> str:
     """生成不含请求地址、响应正文或分享凭据的有限错误分类。"""
@@ -10327,59 +10461,27 @@ def _知乎下载__盐言错误分类(异常: BaseException, 深度: int=0) -> s
     固定分类 = {'盐言正文接口返回错误': 'provider_rejected', '知乎章节正文为空': 'body_empty', '知乎章节正文尚未就绪': 'body_pending', '知乎章节正文标题不匹配': 'title_mismatch', '知乎章节正文不完整': 'body_incomplete', '知乎章节正文获取失败': 'body_fetch_failed', '知乎章节详情请求失败': 'header_fetch_failed', '盐言链接参数不完整': 'link_fields_missing'}
     return 固定分类.get(文本, type(异常).__name__)
 
-async def _知乎下载__获取单章正文(session: _知乎下载_aiohttp.ClientSession, 来源: str, 业务编号: str, 章节: dict[str, _知乎下载_Any]) -> dict[str, str]:
-    章节编号 = str(章节.get('id') or '').strip()
-    章节标题 = str(章节.get('title') or '').strip()
-    if not 章节编号:
-        raise RuntimeError('知乎章节编号为空')
-    原始 = await _知乎下载__请求外部提取(session, 业务编号, 章节编号)
-    结果 = _知乎下载__校验并固定盐言章节标题(_知乎下载_解析盐言章节正文(原始, 章节标题), 章节标题)
-    结果['section_id'] = 章节编号
-    return 结果
+async def _知乎下载__获取单章正文(
+    session: _知乎下载_aiohttp.ClientSession, 业务编号: str, 章节: dict[str, _知乎下载_Any], *,
+    无账号绑定: dict, 配置: _知乎下载_Any,
+) -> dict[str, str]:
+    章节编号, 章节标题 = 章节["id"], 章节["title"]
+    原始 = await _知乎下载__请求外部提取(
+        session, 业务编号, 章节编号, 无账号绑定=无账号绑定, 配置=配置)
+    结果 = _知乎下载__校验并固定盐言章节标题(
+        _知乎下载_解析盐言章节正文(原始, 章节标题), 章节标题)
+    # 只取正文和用于一致性校验的标题，不接受第三方详情或资源编号回填。
+    return {'id': 章节编号, 'section_id': 章节编号, 'title': 章节标题, 'content': 结果['content']}
 
-async def _知乎下载__读取盐言专栏目录(session: _知乎下载_aiohttp.ClientSession, 专栏编号: str) -> dict[str, _知乎下载_Any]:
-    目录: list[dict[str, _知乎下载_Any]] = []
-    已见章节: set[str] = set()
-    总章节数 = 0
-    书籍: dict[str, _知乎下载_Any] = {}
-    while True:
-        偏移 = len(目录)
-        原始 = await _知乎下载__盐言低频读取(session, _知乎下载_盐言目录地址模板.format(专栏编号), ('catalog', 专栏编号, 偏移), 'zhihu', headers=_知乎下载_盐言网页请求头, params={'limit': _知乎下载_盐言目录页大小, 'offset': 偏移})
-        数据 = _知乎下载__解析响应对象(原始)
-        if not isinstance(数据, dict) or 数据.get('error') or 数据.get('code') not in (None, 0, '0'):
-            raise _知乎下载__盐言查询错误('catalog_invalid')
-        项目, 分页 = (数据.get('data'), 数据.get('paging'))
-        if not isinstance(分页, dict) or not isinstance(项目, list):
-            raise _知乎下载__盐言查询错误('catalog_invalid')
-        本页总数, 页结束 = (分页.get('total'), 分页.get('is_end'))
-        页偏移, 页大小 = (分页.get('offset'), 分页.get('limit'))
-        if type(本页总数) is not int or not 1 <= 本页总数 <= _知乎下载_盐言目录章节上限 or type(页结束) is not bool or (type(页偏移) is not int) or (页偏移 != 偏移) or (type(页大小) is not int) or (not 1 <= 页大小 <= _知乎下载_盐言目录页大小) or (not 1 <= len(项目) <= 页大小) or (偏移 + len(项目) > 本页总数) or (页结束 != (偏移 + len(项目) == 本页总数)) or (not 页结束 and len(项目) != 页大小):
-            raise _知乎下载__盐言查询错误('catalog_incomplete')
-        if 偏移 == 0:
-            总章节数 = 本页总数
-            专栏信息 = 数据.get('parent')
-            if not isinstance(专栏信息, dict):
-                专栏信息 = {}
-            书籍 = {'title': _知乎下载_清理正文(专栏信息.get('title')) or '盐言专栏', 'author': _知乎下载__解析盐言作者(数据.get('author')) or '未知', 'intro': _知乎下载_清理正文(专栏信息.get('introduction')), 'status': '完结', 'column_id': 专栏编号}
-        elif 本页总数 != 总章节数:
-            raise _知乎下载__盐言查询错误('catalog_incomplete')
-        for 章节 in 项目:
-            if not isinstance(章节, dict):
-                raise _知乎下载__盐言查询错误('catalog_invalid')
-            章节编号 = str(章节.get('section_id') or '')
-            序号 = 章节.get('idx')
-            标题 = _知乎下载_清理正文(章节.get('title')) if isinstance(章节.get('title'), str) else ''
-            if not _知乎下载_re.fullmatch('[0-9]{8,30}', 章节编号) or 章节编号 in 已见章节 or str(章节.get('business_id') or '') != 专栏编号 or (type(序号) is not int) or (序号 != len(目录)) or (not 标题):
-                raise _知乎下载__盐言查询错误('catalog_invalid')
-            已见章节.add(章节编号)
-            目录.append({'id': 章节编号, 'title': 标题})
-        if 页结束:
-            return {**书籍, 'chapters': 目录}
 
-async def _知乎下载__下载盐言专栏(session: _知乎下载_aiohttp.ClientSession, 来源: str, 书籍: dict[str, _知乎下载_Any]) -> dict[str, _知乎下载_Any]:
+async def _知乎下载__下载盐言专栏(
+    session: _知乎下载_aiohttp.ClientSession, 书籍: dict[str, _知乎下载_Any], *,
+    无账号绑定: dict, 配置: _知乎下载_Any,
+) -> dict[str, _知乎下载_Any]:
     async def 读取章节(目录章节):
         try:
-            章节 = await _知乎下载__获取单章正文(session, 来源, 书籍['column_id'], 目录章节)
+            章节 = await _知乎下载__获取单章正文(
+                session, 书籍['column_id'], 目录章节, 无账号绑定=无账号绑定, 配置=配置)
         except _知乎下载__盐言正文未就绪:
             return None
         正文 = 章节.get('content', '')
@@ -10393,45 +10495,13 @@ async def _知乎下载__下载盐言专栏(session: _知乎下载_aiohttp.Clien
         raise _知乎下载__盐言正文未就绪('知乎章节正文尚未就绪')
     return {**书籍, 'chapters': 正文章节, 'pending_chapter_count': 跳过章数}
 
-async def _知乎下载__准备盐言分享章节书籍(session: _知乎下载_aiohttp.ClientSession, 来源: str) -> dict[str, _知乎下载_Any]:
-    if _知乎下载__知乎分享提取来源(来源):
-        return await _知乎下载__请求知乎分享提取书籍(session, 来源)
-    文章编号 = _知乎下载_解析知乎文章编号(来源)
-    if 文章编号:
-        return await _知乎下载__请求知乎专栏文章(session, 文章编号)
-    业务编号, 起始章节编号 = _知乎下载_解析盐言编号(来源)
-    if not 业务编号 or not 起始章节编号:
-        raise RuntimeError('盐言链接参数不完整')
-    详情 = await _知乎下载__请求盐言章节详情(session, 业务编号, 起始章节编号)
-    if 详情.get('is_long') is True:
-        知乎小说 = __import__('sys').modules[__name__]
-        return await 知乎小说.获取知乎长篇目录范围(业务编号, 起始章节编号, 章节资料={**详情, 'book_id': 业务编号})
-    分享章节标题 = _知乎下载_清理正文(详情.get('title')) or '知乎章节'
-    return {'title': 分享章节标题, 'author': 详情.get('author') or '未知', 'intro': '', 'status': 详情.get('status') or '未知', 'word_count': 详情.get('word_count'), 'chapters': [{'id': 起始章节编号, 'title': 分享章节标题}], 'column_id': 业务编号, 'section_id': 起始章节编号}
-
-async def _知乎下载__下载盐言分享章节(session: _知乎下载_aiohttp.ClientSession, 来源: str, 书籍: dict[str, _知乎下载_Any]) -> dict[str, _知乎下载_Any]:
-    章节列表 = list(书籍.get('chapters') or [])
-    if len(章节列表) != 1:
-        raise RuntimeError('盐言分享章节数量异常')
-    if _知乎下载__知乎分享提取来源(来源):
-        if 书籍.get('share_source_hash') != _知乎下载__知乎分享来源摘要(来源) or not 章节列表[0].get('content'):
-            raise RuntimeError('知乎章节正文不完整')
-        return 书籍
-    if _知乎下载_解析知乎文章编号(来源):
-        if 书籍.get('article_id') != _知乎下载_解析知乎文章编号(来源) or not 章节列表[0].get('content'):
-            raise RuntimeError('知乎章节正文不完整')
-        return 书籍
-    章节 = await _知乎下载__获取单章正文(session, 来源, str(书籍.get('column_id') or ''), 章节列表[0])
-    if not str(章节.get('content') or '').strip():
-        raise RuntimeError('盐言分享章节正文为空')
-    书籍['title'] = str(章节.get('title') or 书籍.get('title') or '知乎章节')
-    书籍['chapters'] = [章节]
-    return 书籍
 
 def _知乎下载__创建盐言会话() -> _知乎下载_aiohttp.ClientSession:
     timeout = _知乎下载_aiohttp.ClientTimeout(total=_知乎下载_请求超时秒数, sock_connect=8, sock_read=15)
     connector = _知乎下载_aiohttp.TCPConnector(limit=100, limit_per_host=100, ttl_dns_cache=300)
-    session = _知乎下载_aiohttp.ClientSession(timeout=timeout, connector=connector)
+    session = _知乎下载_aiohttp.ClientSession(
+        timeout=timeout, connector=connector, cookie_jar=_知乎下载_aiohttp.DummyCookieJar(),
+        trust_env=False)
     if hasattr(session, '_retry_connection'):
         session._retry_connection = False
     return session
@@ -10447,58 +10517,41 @@ def _知乎下载__知乎App链接来源(来源: str) -> str:
     return 内链
 
 async def _知乎下载__解析盐言下载来源(来源: str) -> tuple[str, _知乎下载_Any]:
-    知乎小说 = __import__('sys').modules[__name__]
     原分享 = _知乎下载__知乎App链接来源(来源)
-    来源 = 知乎小说.解包知乎公开链接(原分享) or 原分享
-    已解析结果 = None
-    if 知乎小说.提取知乎小说来源(来源):
-        已解析结果 = await 知乎小说.转换知乎小说链接(来源)
-        if getattr(已解析结果, 'ok', None) is True and getattr(已解析结果, 'resource_type', None) == 'paid_content':
-            书号 = getattr(已解析结果, 'book_id', None)
-            章节号 = getattr(已解析结果, 'section_id', None)
-            if not isinstance(书号, str) or not _知乎下载_re.fullmatch('[0-9]{1,32}', 书号) or (章节号 is not None and (not isinstance(章节号, str) or not _知乎下载_re.fullmatch('[0-9]{1,32}', 章节号))):
-                raise 知乎小说.知乎小说错误('link', 'invalid_response')
-            来源 = f'https://story.zhihu.com/manuscript/paid_column/{书号}/{章节号}' if 章节号 else f'https://www.zhihu.com/xen/market/remix/paid_column/{书号}'
-        else:
-            实际来源 = getattr(已解析结果, '_resolved_source', None)
-            if isinstance(实际来源, str) and 知乎小说.解包知乎公开链接(实际来源) == 实际来源:
-                来源 = 实际来源
-    return (来源, 已解析结果)
+    原分享 = 解包知乎公开链接(原分享) or 原分享
+    已解析结果 = await 转换知乎小说链接(原分享)
+    书号, 章节号 = _校验知乎书籍转换(已解析结果)
+    实际来源 = (f'https://story.zhihu.com/manuscript/paid_column/{书号}/{章节号}'
+                if 章节号 else f'https://www.zhihu.com/xen/market/remix/paid_column/{书号}')
+    return 实际来源, 已解析结果
 
-async def _知乎下载__准备盐言下载来源(
-    来源: str, 配置: _知乎下载_Any=None, *, _账号绑定: dict | None = None,
-) -> tuple[str, _知乎下载_Any, bool]:
-    """无可用VIP的原始分享直接进入旧流程，其他来源保留原校验。"""
-    知乎小说 = __import__('sys').modules[__name__]
-    原分享 = _知乎下载__知乎App链接来源(来源)
-    原分享 = 知乎小说.解包知乎公开链接(原分享) or 原分享
-    if 知乎小说.提取知乎小说来源(原分享):
-        snapshot = await 知乎小说.获取知乎VIP登录态(配置, _严格=True)
-        if _账号绑定 is not None:
-            _账号绑定.update(snapshot=snapshot, checked=True)
-        if _知乎下载__是知乎原始分享链接(原分享) and snapshot is None:
-            return (原分享, None, True)
-    实际来源, 已解析结果 = await _知乎下载__解析盐言下载来源(来源)
-    return (实际来源, 已解析结果, False)
 
-async def 获取知乎正文(来源: str, 配置: _知乎下载_Any=None) -> dict[str, _知乎下载_Any]:
-    知乎小说 = __import__('sys').modules[__name__]
-    账号绑定 = {}
-    来源, 已解析结果, 跳过App = await _知乎下载__准备盐言下载来源(来源, 配置, _账号绑定=账号绑定)
-    App书籍 = None if 跳过App else await 知乎小说.获取知乎VIP书籍(
-        来源, 配置, 已解析结果=已解析结果,
-        _固定快照=账号绑定.get("snapshot", _知乎未固定快照))
-    if App书籍 is not None:
-        return App书籍
+async def 获取知乎正文(来源: str, 配置: _知乎下载_Any=None, *,
+                 _交付校验: list | None=None) -> dict[str, _知乎下载_Any]:
+    # 先固定账号或确证无账号；慢速转换期间不允许静默更换正文通道。
+    无账号绑定 = {}
+    snapshot = await 获取知乎VIP登录态(配置, _严格=True, _无账号绑定=无账号绑定)
+    if _交付校验 is not None:
+        async def 校验交付():
+            try:
+                if snapshot is not None:
+                    await _校验快照(snapshot, 配置)
+                else:
+                    await _校验知乎无账号(无账号绑定, 配置)
+            except Exception as error:
+                raise _固定错误("scope", error) from None
+        # 只留在本次调用栈，不放入书籍、缓存或续传元数据。
+        _交付校验.append(校验交付)
+    _, 已解析结果 = await _知乎下载__解析盐言下载来源(来源)
+    书籍 = await 获取知乎公开书籍(已解析结果)
+    if snapshot is not None:
+        return await _读取知乎VIP书籍(书籍, snapshot, 配置)
+    await _校验知乎无账号(无账号绑定, 配置)
     async with _知乎下载__创建盐言会话() as session:
-        专栏编号 = _知乎下载__解析知乎盐言专栏编号(来源)
-        if 专栏编号:
-            书籍 = await _知乎下载__读取盐言专栏目录(session, 专栏编号)
-            return await _知乎下载__下载盐言专栏(session, 来源, 书籍)
-        书籍 = await _知乎下载__准备盐言分享章节书籍(session, 来源)
-        if 书籍.get('download_scope') == 'long':
-            return await _知乎下载__下载盐言专栏(session, 来源, 书籍)
-        return await _知乎下载__下载盐言分享章节(session, 来源, 书籍)
+        结果 = await _知乎下载__下载盐言专栏(
+            session, 书籍, 无账号绑定=无账号绑定, 配置=配置)
+    await _校验知乎无账号(无账号绑定, 配置)
+    return 结果
 
 def 获取知乎小说回复流(event: _知乎下载_Any, 命令文本: str, 配置: _知乎下载_Any=None) -> _知乎下载_AsyncIterator[str] | None:
     来源 = _知乎下载_提取直接盐言来源(命令文本) or _知乎下载_提取事件盐言来源(event)
@@ -10506,20 +10559,33 @@ def 获取知乎小说回复流(event: _知乎下载_Any, 命令文本: str, 配
         return None
     return 生成下载回复流(event, 来源, 配置)
 
-async def _知乎下载__交付盐言书籍(event: _知乎下载_Any, 书籍: dict[str, _知乎下载_Any], 配置: _知乎下载_Any=None) -> _知乎下载_AsyncIterator[str]:
+async def _知乎下载__交付盐言书籍(event: _知乎下载_Any, 书籍: dict[str, _知乎下载_Any], 配置: _知乎下载_Any=None, *,
+                           _交付前检查=None) -> _知乎下载_AsyncIterator[str]:
     章节 = list(书籍.get('chapters') or [])
     跳过章数 = 书籍.get('pending_chapter_count', 0)
     预期章数 = len(章节) + 跳过章数
+    if _交付前检查 is not None:
+        await _交付前检查()
     yield _知乎下载_格式化下载提示(书籍)
     文件名, 文件内容 = await _知乎下载__平台同步调用(_知乎下载_生成小说文件内容, 书籍)
+    if _交付前检查 is not None:
+        await _交付前检查()
     _知乎下载_logger.info(f"知乎小说章节下载完成：业务编号={书籍.get('column_id')}, 成功={len(章节)}, 补录跳过={跳过章数}, 总数={预期章数}, 字数={书籍.get('word_count')}, 文件大小={len(文件内容)}")
-    发送结果 = await _知乎下载_准备发送文本文件(event, 文件名, 文件内容, 配置, 书名=书籍.get('title'), 作者=书籍.get('author'))
+    发送结果 = await _知乎下载_准备发送文本文件(
+        event, 文件名, 文件内容, 配置, 书名=书籍.get('title'), 作者=书籍.get('author'),
+        _交付前检查=_交付前检查)
     源缓存路径 = 发送结果.get('source_cache_path')
     if 发送结果.get('sent'):
         _知乎下载_启动百度后台上传并清理(配置, 源缓存路径, 文件名)
         return
     降级文本 = str(发送结果.get('fallback_text') or '')
     if 降级文本:
+        try:
+            if _交付前检查 is not None:
+                await _交付前检查()
+        except BaseException:
+            _知乎下载_删除缓存(源缓存路径)
+            raise
         try:
             yield 降级文本
         finally:
@@ -10529,47 +10595,15 @@ async def _知乎下载__交付盐言书籍(event: _知乎下载_Any, 书籍: di
 
 async def 生成下载回复流(event: _知乎下载_Any, 来源: str, 配置: _知乎下载_Any=None) -> _知乎下载_AsyncIterator[str]:
     开始 = _知乎下载_time.monotonic()
-    专栏编号 = _知乎下载__解析知乎盐言专栏编号(来源)
     阶段 = 'app_request'
+    知乎小说 = __import__('sys').modules[__name__]
     try:
-        知乎小说 = __import__('sys').modules[__name__]
-        阶段 = 'link'
-        账号绑定 = {}
-        来源, 已解析结果, 跳过App = await _知乎下载__准备盐言下载来源(来源, 配置, _账号绑定=账号绑定)
-        专栏编号 = _知乎下载__解析知乎盐言专栏编号(来源)
-        阶段 = 'app_request'
-        App书籍 = None if 跳过App else await 知乎小说.获取知乎VIP书籍(
-            来源, 配置, 已解析结果=已解析结果,
-            _固定快照=账号绑定.get("snapshot", _知乎未固定快照))
-        if App书籍 is not None:
-            阶段 = 'app_delivery'
-            async for 回复 in _知乎下载__交付盐言书籍(event, App书籍, 配置):
-                yield 回复
-            return
-        阶段 = 'create_session'
-        async with _知乎下载__创建盐言会话() as session:
-            if 专栏编号:
-                阶段 = 'column_catalog'
-                书籍 = await _知乎下载__读取盐言专栏目录(session, 专栏编号)
-            else:
-                阶段 = 'share_fetch' if _知乎下载__知乎分享提取来源(来源) else 'article_fetch' if _知乎下载_解析知乎文章编号(来源) else 'chapter_header'
-                书籍 = await _知乎下载__准备盐言分享章节书籍(session, 来源)
-            整本 = bool(专栏编号) or 书籍.get('download_scope') == 'long'
-            预期章数 = len(书籍['chapters']) if 整本 else 1
-            _知乎下载_logger.info(f"知乎小说开始下载：业务编号={书籍.get('column_id')}, 书名={书籍.get('title')}, 作者={书籍.get('author')}, 章节数={预期章数}")
-            阶段 = 'body_extract'
-            if 整本:
-                书籍 = await _知乎下载__下载盐言专栏(session, 来源, 书籍)
-            else:
-                书籍 = await _知乎下载__下载盐言分享章节(session, 来源, 书籍)
-            阶段 = 'body_validate'
-            章节 = list(书籍.get('chapters') or [])
-            跳过章数 = 书籍.get('pending_chapter_count', 0) if 整本 else 0
-            if not 章节 or len(章节) + 跳过章数 != 预期章数 or any((not 项.get('content') for 项 in 章节)):
-                raise RuntimeError('知乎章节正文不完整')
-            阶段 = 'delivery'
-            async for 回复 in _知乎下载__交付盐言书籍(event, 书籍, 配置):
-                yield 回复
+        交付校验 = []
+        书籍 = await 获取知乎正文(来源, 配置, _交付校验=交付校验)
+        阶段 = 'delivery'
+        async for 回复 in _知乎下载__交付盐言书籍(
+                event, 书籍, 配置, _交付前检查=交付校验[0]):
+            yield 回复
     except _知乎下载__盐言正文未就绪:
         _知乎下载_logger.info('知乎小说正文正在补录中，请次日查看：状态=body_pending')
         yield '正文正在补录中，请次日查看'
@@ -10583,6 +10617,15 @@ async def 生成下载回复流(event: _知乎下载_Any, 来源: str, 配置: _
         诊断 = 获取诊断(exc, fallback_stage=阶段) if callable(获取诊断) else {}
         日志阶段 = 诊断.get('stage')
         日志分类 = 诊断.get('category')
+        if 诊断.get('http_status') in {403, 429}:
+            来源 = 诊断.get('source', 'remote')
+            写日志 = _知乎下载_logger.warning if 来源 == 'remote' else _知乎下载_logger.debug
+            写日志(
+                '知乎小说请求暂缓：stage=%s, category=%s, http_status=%d, code=%s, source=%s, retry_after=%s',
+                日志阶段, 日志分类, 诊断['http_status'], 诊断.get('code'),
+                来源, 诊断.get('retry_after'))
+            yield ('当前访问受限，请稍后再试' if 诊断['http_status'] == 403 else '请求较多，请稍后再试')
+            return
         _知乎下载_logger.warning(
             '知乎小说下载失败：阶段=%s, 请求阶段=%s, 错误类型=%s, 底层错误类型=%s, 错误分类=%s, 身份原因=%s, HTTP状态=%s, 业务码=%s, 业务状态=%s, 耗时毫秒=%d',
             日志阶段 if 日志阶段 and 日志阶段 != 'unknown' else 阶段,
@@ -10594,8 +10637,15 @@ async def 生成下载回复流(event: _知乎下载_Any, 来源: str, 配置: _
             诊断.get('code') if 诊断.get('code') is not None else 'none',
             诊断.get('business_status') if 诊断.get('business_status') is not None else 'none',
             max(0, int((_知乎下载_time.monotonic() - 开始) * 1000)))
-        yield ('知乎账号会员状态暂时无法核验，请稍后重试'
-               if 日志阶段 == 'vip_check' else '下载失败 请重试')
+        提示 = {
+            'account_disabled': '知乎账号已停用，请先在后台启用',
+            'vip_required': '当前知乎账号未通过会员校验，无法下载正文',
+            'unsupported_resource': '转换结果不是受支持的知乎书籍链接，未取得有效书号',
+            'account_changed': '知乎账号状态已变化，请重新发送链接',
+            'service_stopped': '知乎服务正在停止，请稍后重试',
+        }
+        yield 提示.get(日志分类, '知乎账号会员状态暂时无法核验，请稍后重试'
+                      if 日志阶段 == 'vip_check' else '下载失败 请重试')
 
 def _知乎下载_生成小说文件内容(书籍: dict[str, _知乎下载_Any]) -> tuple[str, bytes]:
     书名 = str(书籍.get('title') or '知乎文章').strip()
@@ -10633,17 +10683,22 @@ def _知乎下载_格式化字数(值: _知乎下载_Any) -> str:
     显示值 = _知乎下载_格式化小说字数(值)
     return 显示值 if 显示值 != '未知' else _知乎下载_格式化小说字数(_知乎下载_解析字数(值))
 
-async def _知乎下载_准备发送文本文件(event: _知乎下载_Any, 文件名: str, 文件内容: bytes, 配置: _知乎下载_Any=None, *, 书名: _知乎下载_Any='', 作者: _知乎下载_Any='') -> dict[str, _知乎下载_Any]:
+async def _知乎下载_准备发送文本文件(event: _知乎下载_Any, 文件名: str, 文件内容: bytes, 配置: _知乎下载_Any=None, *,
+                          书名: _知乎下载_Any='', 作者: _知乎下载_Any='', _交付前检查=None) -> dict[str, _知乎下载_Any]:
     缓存路径 = await _知乎下载__平台缓存调用(_知乎下载_写入缓存, 文件名, 文件内容)
     if _知乎下载_小说网盘 is None:
         _知乎下载_删除缓存(缓存路径)
         return {'sent': False, 'fallback_text': '', 'source_cache_path': None, 'error': '网盘模块未加载'}
     try:
+        if _交付前检查 is not None:
+            await _交付前检查()
         上传结果 = await _知乎下载_小说网盘.上传小说并获取分享链接(配置, 缓存路径, 文件名)
         if not 上传结果.get('success'):
             _知乎下载_logger.warning(f"知乎小说主网盘上传失败：文件={文件名}, 错误={type(上传结果.get('error')).__name__}")
             _知乎下载_删除缓存(缓存路径)
             return {'sent': False, 'fallback_text': '', 'source_cache_path': None, 'error': '上传失败'}
+        if _交付前检查 is not None:
+            await _交付前检查()
         完成结果 = await _知乎下载_小说网盘.发送小说下载结果(event, 书名, 作者, 上传结果)
         if 完成结果.get('sent'):
             return {'sent': True, 'fallback_text': '', 'source_cache_path': 缓存路径, 'error': ''}
@@ -10652,6 +10707,9 @@ async def _知乎下载_准备发送文本文件(event: _知乎下载_Any, 文�
             return {'sent': False, 'fallback_text': 降级文本, 'source_cache_path': 缓存路径, 'error': ''}
         _知乎下载_删除缓存(缓存路径)
         return {'sent': False, 'fallback_text': '', 'source_cache_path': None, 'error': '发送失败'}
+    except (_知乎下载_asyncio.CancelledError, 知乎小说错误):
+        _知乎下载_删除缓存(缓存路径)
+        raise
     except Exception as exc:
         _知乎下载_logger.warning(f'知乎小说主网盘上传异常：文件={文件名}, 错误={type(exc).__name__}')
         _知乎下载_删除缓存(缓存路径)
@@ -10712,17 +10770,6 @@ def _知乎下载_解析知乎文章编号(来源: str) -> str:
         pass
     return ''
 
-async def _知乎下载__请求知乎专栏文章(session: _知乎下载_aiohttp.ClientSession, 文章编号: str) -> dict[str, _知乎下载_Any]:
-    原始 = await _知乎下载__盐言低频读取(session, f'https://www.zhihu.com/api/v4/articles/{文章编号}', ('article', 文章编号), 'zhihu', headers=_知乎下载_盐言网页请求头)
-    文章 = _知乎下载_json.loads(原始)
-    if not isinstance(文章, dict) or str(文章.get('id') or '') != 文章编号:
-        raise RuntimeError('知乎文章编号不匹配')
-    标题 = _知乎下载_清理正文(文章.get('title'))
-    正文 = _知乎下载_清理正文(文章.get('content'))
-    if not 标题 or not 正文:
-        raise RuntimeError('知乎章节正文为空')
-    作者 = 文章.get('author')
-    return {'title': 标题, 'author': _知乎下载_清理正文(作者.get('name')) if isinstance(作者, dict) else '未知', 'status': '完结', 'word_count': len(_知乎下载_re.sub('\\s+', '', 正文)), 'article_id': 文章编号, 'column_id': 文章编号, 'chapters': [{'id': 文章编号, 'title': 标题, 'content': 正文}]}
 
 def _知乎下载_解析盐言编号(来源: str) -> tuple[str, str]:
     try:
@@ -10800,34 +10847,6 @@ def _知乎下载__知乎分享提取来源(来源: str) -> str:
         return 包装地址 if _知乎下载__是知乎分享提取链接(包装地址) else ''
     return ''
 
-def _知乎下载__知乎分享来源摘要(来源: str) -> str:
-    return _知乎下载_hashlib.sha256((_知乎下载__知乎分享提取来源(来源) or 来源).encode('utf-8')).hexdigest()
-
-async def _知乎下载__请求知乎分享提取书籍(session: _知乎下载_aiohttp.ClientSession, 来源: str) -> dict[str, _知乎下载_Any]:
-    请求地址 = _知乎下载__知乎分享提取来源(来源)
-    if not 请求地址:
-        raise _知乎下载__盐言查询错误('link_fields_missing')
-    摘要 = _知乎下载__知乎分享来源摘要(来源)
-    原始 = await _知乎下载__盐言低频读取(session, _知乎下载_URL(请求地址, encoded=True), ('share_fetch', 摘要), 'share_fetch', headers={'Accept': 'application/json', 'User-Agent': 'mantoubot/yanyan'}, timeout=_知乎下载_aiohttp.ClientTimeout(total=_知乎下载_正文提取总超时秒数, connect=10, sock_connect=8, sock_read=_知乎下载_正文提取读取超时秒数))
-    数据 = _知乎下载__解析响应对象(原始)
-    if not isinstance(数据, dict):
-        raise _知乎下载__盐言查询错误('share_response_invalid')
-    if 数据.get('ok') is not True:
-        raise _知乎下载__盐言查询错误('provider_rejected')
-    项目列表 = 数据.get('items')
-    if not isinstance(项目列表, list) or len(项目列表) != 1:
-        raise _知乎下载__盐言查询错误('share_item_count')
-    项目 = 项目列表[0]
-    if not isinstance(项目, dict) or 项目.get('ok') is not True:
-        raise _知乎下载__盐言查询错误('provider_rejected')
-    标题 = _知乎下载_清理正文(项目.get('title')) if isinstance(项目.get('title'), str) else ''
-    书号 = str(项目.get('book_id') or '')
-    if not 标题 or not isinstance(项目.get('content'), str) or (not _知乎下载_re.fullmatch('[1-9][0-9]{0,29}', 书号)):
-        raise _知乎下载__盐言查询错误('share_fields_missing')
-    章节 = _知乎下载_解析盐言章节正文(_知乎下载_json.dumps({'title': 标题, 'content': 项目['content']}, ensure_ascii=False).encode('utf-8'), 标题)
-    章节.pop('source_title', None)
-    章节['id'] = 书号
-    return {'title': 标题, 'author': _知乎下载_清理正文(项目.get('author')) if isinstance(项目.get('author'), str) and 项目['author'].strip() else '未知', 'intro': '', 'status': '完结', 'word_count': len(_知乎下载_re.sub('\\s+', '', 章节['content'])), 'column_id': 书号, 'chapters': [章节], 'share_source_hash': 摘要}
 
 def _知乎下载_提取盐言链接(值: _知乎下载_Any) -> str:
     if 值 is None:
@@ -10904,3 +10923,17 @@ def _知乎下载_提取事件盐言来源(event: _知乎下载_Any) -> str | No
             if 链接:
                 return 链接
     return None
+
+# 旧分享服务只保留输入链接识别，热重载后也不得再调用第三方转换/详情。
+for _旧下载入口 in (
+    "获取知乎VIP书籍", "_知乎下载_解析盐言章节详情", "_知乎下载__请求盐言章节详情",
+    "_知乎下载__读取盐言专栏目录", "_知乎下载__准备盐言分享章节书籍",
+    "_知乎下载__下载盐言分享章节", "_知乎下载__请求知乎分享提取书籍",
+    "_知乎下载__请求知乎专栏文章", "_知乎下载__知乎分享来源摘要",
+    "_知乎下载__准备盐言下载来源", "_知乎未固定快照",
+    "_知乎下载_章节详情地址模板", "_知乎下载_盐言目录地址模板",
+    "_知乎下载_盐言目录页大小", "_知乎下载_盐言目录章节上限",
+    "_知乎下载_盐言网页请求头", "_知乎下载__解析盐言作者",
+):
+    globals().pop(_旧下载入口, None)
+del _旧下载入口
