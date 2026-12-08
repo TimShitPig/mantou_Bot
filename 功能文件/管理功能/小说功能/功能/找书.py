@@ -1240,6 +1240,28 @@ def 排序找书结果(
         项["_match_coverage"] = float(主匹配["coverage"])
         项["_match_score"] = float(主匹配["score"])
         筛选后.append(项)
+    if (
+        not 筛选后 and 组合 is None and 搜索类型 in {"auto", "title"}
+        and len(_拆分查询词(关键词)) == 1
+        and len(规范标题(关键词)) >= 3
+    ):
+        # 改名等情况可能仅由官方“猜你想找”召回；这不是书名精确命中。
+        # 仅接收本次完整原词的明确标记，补搜、作者及多词约束不借此放宽。
+        查询身份 = 清理搜索关键词(关键词).casefold()
+        for 原项 in 结果:
+            推荐 = 原项.get("_番茄原词推荐")
+            if (
+                原项.get("platform") != "番茄" or not isinstance(推荐, dict)
+                or 推荐.get("query") != 查询身份
+                or 推荐.get("book_id") != 原项.get("book_id")
+            ):
+                continue
+            项 = dict(原项)
+            项.update(
+                _match_type="official_suggestion", _match_tier=0,
+                _match_chars=0, _match_coverage=0.0, _match_score=0.0,
+            )
+            筛选后.append(项)
     if not 筛选后:
         return []
     if any(项["_match_tier"] >= 3 for 项 in 筛选后):
@@ -1358,7 +1380,7 @@ def 规范化找书状态(value: Any, *, platform: str = "", field: str = "") ->
     return "未知"
 
 
-def 提取番茄搜索书(row: Any) -> dict[str, Any] | None:
+def 提取番茄搜索书(row: Any, *, 原词推荐: str = "") -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
     books = row.get("books")
@@ -1395,7 +1417,7 @@ def 提取番茄搜索书(row: Any) -> dict[str, Any] | None:
     )
     热度值 = 计算热度排序值(阅读量=阅读量, 评分=评分, 字数=字数)
     状态 = 规范化找书状态(book, platform="番茄")
-    return {
+    项 = {
         "status": 状态,
         "_番茄末章待核验": str(book.get("genre_type")) == "1" and 状态 == "连载",
         "platform": "番茄",
@@ -1409,6 +1431,17 @@ def 提取番茄搜索书(row: Any) -> dict[str, Any] | None:
         "read_count": 阅读量,
         "word_count": 下载候选字数,
     }
+    推荐信息 = book.get("secondary_info_list")
+    if 原词推荐 and isinstance(推荐信息, list) and any(
+        isinstance(信息, dict)
+        and type(信息.get("data_type")) is int and 信息["data_type"] == 39
+        and 信息.get("content") == "猜你想找"
+        for 信息 in 推荐信息
+    ):
+        项["_番茄原词推荐"] = {
+            "query": 清理搜索关键词(原词推荐).casefold(), "book_id": book_id,
+        }
+    return 项
 
 
 async def _请求番茄搜索页(
@@ -1489,6 +1522,11 @@ async def 搜索番茄(
     if 截止时间 is not None:
         搜索截止 = min(搜索截止, 截止时间)
     原始关键词 = 原始关键词 or 关键词
+    原词推荐 = (
+        原始关键词
+        if 清理搜索关键词(关键词).casefold() == 清理搜索关键词(原始关键词).casefold()
+        else ""
+    )
     while len(结果) < 需要数量 and 偏移 < 60:
         try:
             data = await _请求番茄搜索页(session, 关键词, 偏移, 每批, 搜索截止)
@@ -1512,7 +1550,9 @@ async def 搜索番茄(
         for row in rows:
             # 作者卡片和系列书单可能把多本书放在同一个 books 数组中。
             for book in 番茄小说.提取番茄搜索书籍行(row):
-                item = 提取番茄搜索书({**row, "books": None, "book": book})
+                item = 提取番茄搜索书(
+                    {**row, "books": None, "book": book}, 原词推荐=原词推荐,
+                )
                 if item:
                     item["_platform_rank"] = 偏移 + len(本页结果)
                     本页结果.append(item)
@@ -2536,6 +2576,16 @@ def 去重合并(结果列表: list[list[dict[str, Any]]]) -> list[dict[str, Any
                 )
                 胜出项 = 项 if _书籍优劣键(项) > _书籍优劣键(旧项) else 旧项
                 胜出项 = dict(胜出项)
+                if (
+                    胜出项.get("platform") == "番茄"
+                    and 旧项.get("platform") == 项.get("platform")
+                    and 旧项.get("book_id") == 项.get("book_id")
+                    and "_番茄原词推荐" not in 胜出项
+                ):
+                    推荐 = 旧项.get("_番茄原词推荐") or 项.get("_番茄原词推荐")
+                    if isinstance(推荐, dict) and 推荐.get("book_id") == 胜出项.get("book_id"):
+                        # 同书后续页可能省略展示标记；不传给同名的另一书号或平台。
+                        胜出项["_番茄原词推荐"] = dict(推荐)
                 胜出项["_source_platforms"] = sorted(
                     平台名 for 平台名 in 共识平台 if 平台名
                 )
@@ -2941,7 +2991,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v34-no-zhihu", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v35-fanqie-official-suggestion", 书耽账号,
     )
 
     现在 = time.monotonic()
@@ -3172,6 +3222,8 @@ def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str, str]:
     状态 = 规范化找书状态(项, platform=平台)
     if 平台 == "STV":
         平台 = STV小说.获取STV书源名称(项.get("book_id")) if STV小说 is not None else "未知书源"
+    if 平台 == "番茄" and 项.get("_match_type") == "official_suggestion":
+        书名 += "（猜你想找）"
     return 书名, 作者, 平台, 状态
 
 
