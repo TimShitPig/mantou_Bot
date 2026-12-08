@@ -95,7 +95,7 @@ At消息规则 = re.compile(
 广告联动撤回上限 = 30
 QQ官方撤回请求间隔秒 = 0.125
 QQ官方撤回调度 = globals().get("QQ官方撤回调度", {})
-群管功能模块版本 = "1.27.0"
+群管功能模块版本 = "1.27.1"
 QQ群管理角色集合 = {"owner", "admin", "群主", "管理员"}
 QQ官方机器人权限缓存秒数 = 30.0
 QQ官方机器人权限缓存: dict[tuple[int, str], tuple[float, bool]] = {}
@@ -1373,9 +1373,13 @@ def 是否白名单消息(event: AstrMessageEvent, 消息文本: str = "") -> bo
 
 
 def 是否群名片消息(event: AstrMessageEvent) -> bool:
+    """识别当前消息的群/好友名片，保留旧入口名供消息分发调用。"""
     消息对象 = getattr(event, "message_obj", None)
     已记录诊断 = False
     for 对象 in (消息对象, event):
+        for 原始候选 in (对象, 读取字段(对象, "raw_message")):
+            if 包含QQ官方名片消息(原始候选):
+                return True
         消息 = 读取字段(对象, "message")
         if 包含群名片消息段(消息):
             return True
@@ -1386,6 +1390,36 @@ def 是否群名片消息(event: AstrMessageEvent) -> bool:
                     logger.debug("群名片识别跳过：category=unconfirmed_card, segment_index=%s", 索引)
                     已记录诊断 = True
                     break
+    return False
+
+
+def 包含QQ官方名片消息(对象: Any) -> bool:
+    """只沿同条官方原文及当前消息元素读取明确的 contact_card。"""
+    待检查 = [对象]
+    已检查: set[int] = set()
+    while 待检查 and len(已检查) < 128:
+        当前对象 = 待检查.pop()
+        if 当前对象 is None or id(当前对象) in 已检查:
+            continue
+        已检查.add(id(当前对象))
+        if isinstance(当前对象, (list, tuple)):
+            待检查.extend(当前对象[:128])
+            continue
+        消息类型 = 读取字段(当前对象, "message_type")
+        if (type(消息类型) is int and 消息类型 == 103) or (
+            isinstance(消息类型, str) and 消息类型.strip() == "103"
+        ):
+            continue
+        if (type(消息类型) is int and 消息类型 == 3) or (
+            isinstance(消息类型, str) and 消息类型.strip() == "3"
+        ):
+            卡片 = 读取字段(当前对象, "ark_data")
+            if isinstance(卡片, dict) and 卡片.get("ark_type") == "contact_card":
+                return True
+        for 字段名 in ("raw_data", "msg_elements"):
+            子对象 = 读取字段(当前对象, 字段名)
+            if 子对象 is not None:
+                待检查.append(子对象)
     return False
 
 
@@ -1421,7 +1455,7 @@ def 是否闪传消息(event: AstrMessageEvent) -> bool:
 
 def 获取卡片撤回类型(event: AstrMessageEvent) -> str:
     if 是否群名片消息(event):
-        return "群名片"
+        return "名片"
     if 是否合并转发消息(event):
         return "合并转发"
     if 是否闪传消息(event):
@@ -1661,11 +1695,8 @@ def 获取群管消息段类型(消息段: Any) -> str:
 
 
 def 是否群名片消息段(消息段: Any) -> bool:
-    if 获取群管消息段类型(消息段) != "contact":
-        return False
-    数据 = 读取字段(消息段, "data")
-    群类型 = 数据.get("type") if isinstance(数据, dict) else 读取字段(消息段, "_type")
-    return isinstance(群类型, str) and 群类型.strip().lower() in {"group", "qq_group"}
+    # Contact 组件本身已明确为名片，群名片与推荐好友都进入同一撤回流程。
+    return 获取群管消息段类型(消息段) == "contact"
 
 
 def 获取消息文本(event: AstrMessageEvent) -> str:
