@@ -3232,6 +3232,8 @@ def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str, str]:
     作者 = 清理文本(项.get("author") or "未知") or "未知"
     平台 = 清理文本(项.get("platform") or "未知") or "未知"
     状态 = 规范化找书状态(项, platform=平台)
+    if 平台 == "番茄畅听":
+        平台 = "番茄小说"
     if 平台 == "STV":
         平台 = STV小说.获取STV书源名称(项.get("book_id")) if STV小说 is not None else "未知书源"
     if 平台 == "番茄" and 项.get("_match_type") == "official_suggestion":
