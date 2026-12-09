@@ -2180,11 +2180,9 @@ async def _取得番茄阅读游客(session: Any, 截止时间: float) -> dict[s
         if 旧循环.is_closed():
             _番茄阅读搜索状态.pop(旧循环, None)
     状态 = _番茄阅读搜索状态.setdefault(循环, {
-        "lock": asyncio.Lock(), "search_lock": asyncio.Lock(),
+        "lock": asyncio.Lock(),
         "device": None, "cooldown": 0.0,
     })
-    if "search_lock" not in 状态:
-        状态["search_lock"] = asyncio.Lock()
     # 不启动后台注册任务：等待者取消不影响持锁者，持锁者取消不会迟到发布身份。
     async with asyncio.timeout_at(截止时间):
         async with 状态["lock"]:
@@ -2312,13 +2310,6 @@ async def 异步获取番茄小说搜索页(
     session: Any, 关键词: str, 偏移: int, 每批: int, 截止时间: float,
 ) -> dict[str, Any]:
     设备 = await _取得番茄阅读游客(session, 截止时间)
-    循环 = asyncio.get_running_loop()
-    状态 = _番茄阅读搜索状态.get(循环)
-    if not isinstance(状态, dict):
-        raise 番茄小说搜索错误("guest_state_missing", stage="search", reason="guest_state_missing")
-    if "search_lock" not in 状态:
-        状态["search_lock"] = asyncio.Lock()
-    搜索锁 = 状态["search_lock"]
     参数 = {
         "iid": 设备["install_id"], "device_id": 设备["device_id"], "cdid": 设备["cdid"],
         "ac": "wifi", "channel": _番茄阅读渠道, "aid": "1967", "app_name": "novelapp",
@@ -2330,15 +2321,12 @@ async def 异步获取番茄小说搜索页(
         "pv_player": _番茄阅读版本, "query": 关键词, "offset": str(偏移),
         "count": str(每批), "tab_type": "1", "search_source": "1",
         "bookshelf_search_plan": "4", "bookstore_tab": "2", "tab_name": "store",
-        "user_is_login": "0", "use_correct": "false",
     }
     url = "https://reading.snssdk.com/reading/bookapi/search/tab/v?" + urllib.parse.urlencode(参数)
     响应诊断 = {}
-    async with asyncio.timeout_at(截止时间):
-        async with 搜索锁:
-            data = await _番茄阅读搜索JSON(
-                session, url, _番茄阅读搜索请求头(url), 截止时间, 响应诊断=响应诊断,
-            )
+    data = await _番茄阅读搜索JSON(
+        session, url, _番茄阅读搜索请求头(url), 截止时间, 响应诊断=响应诊断,
+    )
     return _解析番茄阅读搜索页(data, 偏移, 响应字节数=响应诊断.get("response_bytes"))
 
 
