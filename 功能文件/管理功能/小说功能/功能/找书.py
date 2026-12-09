@@ -1447,64 +1447,30 @@ def 提取番茄搜索书(row: Any, *, 原词推荐: str = "") -> dict[str, Any]
 async def _请求番茄搜索页(
     session: aiohttp.ClientSession, 关键词: str, 偏移: int, 每批: int, 截止时间: float,
 ) -> dict[str, Any]:
-    """搜索GET至多三次，共享总预算；不重放认证拒绝、限流或未知业务码。"""
+    """小说 App 搜索；仅同页瞬时失败有界补试，注册 POST 不重放。"""
     for 尝试 in range(3):
-        剩余 = 截止时间 - asyncio.get_running_loop().time()
-        if 剩余 <= 0:
+        if 截止时间 <= asyncio.get_running_loop().time():
             raise _找书平台查询错误("search_timeout")
-        状态 = 0
-        分类 = "network_error"
-        data = None
         try:
-            url = 番茄小说.make_url(
-                "/novelfm/bookmall/search/page/v1/",
-                {"query": 关键词, "offset": str(偏移), "limit": str(每批)},
+            return await 番茄小说.异步获取番茄小说搜索页(
+                session, 关键词, 偏移, 每批, 截止时间,
             )
-            headers = 番茄小说.make_app_headers(url)
-            async with session.get(
-                URL(url, encoded=True), headers=headers, allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=min(4.0, 剩余)),
-            ) as 响应:
-                状态 = 响应.status
-                if 状态 != 200:
-                    分类 = "http_error"
-                    可重试 = 状态 in {408, 500, 502, 503, 504}
-                else:
-                    原文 = bytearray()
-                    async for 块 in 响应.content.iter_chunked(16384):
-                        原文.extend(块)
-                        if len(原文) > 2 * 1024 * 1024:
-                            raise _找书平台查询错误("response_too_large")
-                    try:
-                        data = json.loads(原文)
-                    except (ValueError, UnicodeError):
-                        raise _找书平台查询错误("invalid_response") from None
-                    if not isinstance(data, dict):
-                        raise _找书平台查询错误("invalid_response")
-                    # 5000只作有界同页验证，不据此判断限流、账号或书籍状态。
-                    if data.get("code") not in (5000, "5000"):
-                        return data
-                    分类 = "business_error"
-                    可重试 = True
         except asyncio.TimeoutError:
-            分类 = "timeout"
-            可重试 = True
-        except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError):
-            可重试 = True
-        if not 可重试 or 尝试 == 2:
-            if data is not None:
-                return data
-            logger.warning(
-                "找书番茄搜索失败：category=%s, http_status=%d, offset=%d, attempts=%d",
-                分类, 状态, 偏移, 尝试 + 1,
+            raise _找书平台查询错误("search_timeout") from None
+        except 番茄小说.番茄小说搜索错误 as 异常:
+            if not 异常.retryable or 尝试 == 2:
+                logger.warning(
+                    "找书番茄搜索失败：stage=%s, category=%s, http_status=%d, code=%s, offset=%d, attempts=%d",
+                    异常.stage, 异常.category, 异常.http_status, 异常.code, 偏移, 尝试 + 1,
+                )
+                raise _找书平台查询错误(异常.category) from None
+            延迟 = 0.2 * (尝试 + 1)
+            if 截止时间 - asyncio.get_running_loop().time() <= 延迟:
+                raise _找书平台查询错误("search_timeout") from None
+            logger.debug(
+                "找书番茄搜索重试：stage=%s, category=%s, http_status=%d, offset=%d, attempt=%d",
+                异常.stage, 异常.category, 异常.http_status, 偏移, 尝试 + 1,
             )
-            raise _找书平台查询错误("search_unavailable")
-        延迟 = 0.2 * (尝试 + 1)
-        if 截止时间 - asyncio.get_running_loop().time() <= 延迟:
-            if data is not None:
-                return data
-            raise _找书平台查询错误("search_timeout")
-        logger.debug("找书番茄搜索重试：category=%s, http_status=%d, offset=%d, attempt=%d", 分类, 状态, 偏移, 尝试 + 1)
         await asyncio.sleep(延迟)
     raise _找书平台查询错误("search_unavailable")
 
@@ -1544,7 +1510,7 @@ async def 搜索番茄(
                 raise
             _标记找书平台失败()
             break
-        if not rows:
+        if not rows and not 页数据.get("has_more"):
             break
         本页结果 = []
         for row in rows:
@@ -2991,7 +2957,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v35-fanqie-official-suggestion", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v36-fanqie-reader-app", 书耽账号,
     )
 
     现在 = time.monotonic()

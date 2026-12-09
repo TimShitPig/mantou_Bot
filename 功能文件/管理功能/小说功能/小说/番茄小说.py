@@ -1,7 +1,7 @@
 """番茄小说下载功能。
 
 仅保留番茄小说 TXT 下载和 QQ 文件发送，正文下载使用番茄畅听接口。
-不包含音频、媒体、搜索、命令行调试和抓包请求逻辑。
+公开搜索使用独立番茄小说 App 游客接口；不包含音频、媒体、命令行调试和抓包请求逻辑。
 """
 
 from __future__ import annotations
@@ -1887,6 +1887,378 @@ def http_json_bytes(
         if orjson is not None
         else json.loads(raw.decode("utf-8", "replace"))
     )
+
+
+# ===== 番茄小说 App 公开搜索（1967；与畅听 3040 身份和签名隔离）=====
+# 签名/TTEncrypt 适配自用户提供的 fanqie_standalone.py；
+# Jees996/fanqie-novel-downloader，MIT，Copyright (c) 2026 xian lee。
+# 完整许可见 LICENSE；只移植搜索闭包，不读取参考项目的设备/账号缓存。
+_番茄阅读版本 = "74132"
+_番茄阅读版本名 = "7.4.1.32"
+_番茄阅读渠道 = "xiaomi_1967_64"
+_番茄阅读签名密钥 = bytes.fromhex(
+    "ac1adaae95a7af94a5114ab3b3a97dd80050aa0a39314c40528caec95256c28c"
+)
+_番茄阅读TT盐 = base64.b64decode(
+    "TdTC5rgxYgkOUrPHpnM7pByyRiuCmrWKGWs521cXdST0m69/COjWjSanLjfBqVovHwWlGJKu8pSXMrYqOKrdWA=="
+)
+_番茄阅读搜索状态 = globals().get("_番茄阅读搜索状态", {})
+
+
+class 番茄小说搜索错误(RuntimeError):
+    def __init__(
+        self, category: str, *, stage: str = "search", http_status: int = 0,
+        code: int | None = None, retryable: bool = False,
+    ):
+        super().__init__(category)
+        self.category = category
+        self.stage = stage
+        self.http_status = http_status
+        self.code = code
+        self.retryable = retryable
+
+
+def _番茄阅读数字(值: Any) -> int | None:
+    if type(值) is int:
+        return 值
+    if isinstance(值, str) and re.fullmatch(r"-?[0-9]{1,12}", 值):
+        return int(值)
+    return None
+
+
+_番茄阅读MASK64 = (1 << 64) - 1
+
+
+def _番茄阅读_rol64(value: int, shift: int) -> int:
+    return ((value << shift) | (value >> (64 - shift))) & _番茄阅读MASK64
+
+
+def _番茄阅读_ror64(value: int, shift: int) -> int:
+    return ((value << (64 - shift)) | (value >> shift)) & _番茄阅读MASK64
+
+
+def _番茄阅读_simon_key_expand(key: tuple[int, int, int, int]) -> list[int]:
+    z4 = 0x3DC94C3A046D678B
+    expanded = list(key)
+    for index in range(4, 72):
+        value = _番茄阅读_ror64(expanded[index - 1], 3)
+        value ^= expanded[index - 3]
+        value ^= _番茄阅读_ror64(value, 1)
+        bit = (z4 >> ((index - 4) % 62)) & 1
+        expanded.append((~expanded[index - 4] & _番茄阅读MASK64) ^ value ^ bit ^ 3)
+    return expanded
+
+
+def _番茄阅读_simon_encrypt(plaintext: tuple[int, int], key: tuple[int, int, int, int]) -> tuple[int, int]:
+    round_keys = _番茄阅读_simon_key_expand(key)
+    x, y = plaintext[0] & _番茄阅读MASK64, plaintext[1] & _番茄阅读MASK64
+    for round_key in round_keys:
+        previous_y = y
+        f_value = _番茄阅读_rol64(y, 1) & _番茄阅读_rol64(y, 8)
+        y = (x ^ f_value ^ _番茄阅读_rol64(y, 2) ^ round_key) & _番茄阅读MASK64
+        x = previous_y
+    return x, y
+
+
+def _番茄阅读_speck_key_schedule(key: bytes) -> list[int]:
+    keys = [int.from_bytes(key[0:8], "little")]
+    values = [
+        int.from_bytes(key[index * 8:(index + 1) * 8], "little")
+        for index in range(1, len(key) // 8)
+    ]
+    for index in range(33):
+        rotated = ((values[index] << 56) | (values[index] >> 8)) & _番茄阅读MASK64
+        new_value = (index ^ ((rotated + keys[index]) & _番茄阅读MASK64)) & _番茄阅读MASK64
+        key_rotated = ((keys[index] >> 61) | (keys[index] << 3)) & _番茄阅读MASK64
+        values.append(new_value)
+        keys.append((new_value ^ key_rotated) & _番茄阅读MASK64)
+    return keys
+
+
+def _番茄阅读_speck_encrypt(key: bytes, plaintext: bytes) -> bytes:
+    pad = 16 - len(plaintext) % 16
+    padded = plaintext + bytes([pad]) * pad
+    round_keys = _番茄阅读_speck_key_schedule(key)
+    result = bytearray()
+    for offset in range(0, len(padded), 16):
+        y = int.from_bytes(padded[offset:offset + 8], "little")
+        x = int.from_bytes(padded[offset + 8:offset + 16], "little")
+        for round_key in round_keys:
+            x = (round_key ^ ((((x << 56) | (x >> 8)) & _番茄阅读MASK64) + y) & _番茄阅读MASK64) & _番茄阅读MASK64
+            y = (x ^ (((y >> 61) | (y << 3)) & _番茄阅读MASK64)) & _番茄阅读MASK64
+        result += y.to_bytes(8, "little") + x.to_bytes(8, "little")
+    return bytes(result)
+
+
+def _番茄阅读Argus(查询: str, 时间戳: int) -> str:
+    参数 = dict(urllib.parse.parse_qsl(查询, keep_blank_values=True))
+    低随机, 高随机 = bytes.fromhex("f281"), bytes.fromhex("616f")
+    报文 = b"".join((
+        proto_field_varint(1, 0x20200929 * 2),
+        proto_field_varint(2, 2), proto_field_varint(3, secrets.randbits(31)),
+        proto_field_bytes(4, "1967"),
+        proto_field_bytes(5, 参数.get("device_id", "")),
+        proto_field_bytes(6, "1611921764"),
+        proto_field_bytes(7, 参数.get("version_name", "")),
+        proto_field_bytes(8, "v04.04.05-ov-android"),
+        proto_field_varint(9, 134744640), proto_field_bytes(10, bytes(8)),
+        proto_field_varint(11, 0), proto_field_varint(12, 时间戳 * 2),
+        proto_field_bytes(13, sm3(bytes(16))[:6]),
+        proto_field_bytes(14, sm3(查询.encode("utf-8") if 查询 else bytes(16))[:6]),
+        proto_field_bytes(15, b"".join((
+            proto_field_varint(1, 1), proto_field_varint(2, 1),
+            proto_field_varint(3, 1), proto_field_varint(7, 3348294860),
+        ))),
+        proto_field_bytes(16, ""), proto_field_bytes(20, "none"),
+        proto_field_varint(21, 738),
+        proto_field_bytes(23, b"".join((
+            proto_field_bytes(1, "NX551J"), proto_field_varint(2, 8196),
+            proto_field_varint(4, 2162219008),
+        ))),
+        proto_field_varint(25, 2),
+    ))
+    报文 = _pkcs7_pad(报文)
+    摘要 = sm3(_番茄阅读签名密钥 + 低随机 + 高随机 + _番茄阅读签名密钥)
+    密钥 = tuple(int.from_bytes(摘要[i:i + 8], "little") for i in range(0, 32, 8))
+    密文 = bytearray()
+    for i in range(0, len(报文), 16):
+        低, 高 = _番茄阅读_simon_encrypt((
+            int.from_bytes(报文[i:i + 8], "little"),
+            int.from_bytes(报文[i + 8:i + 16], "little"),
+        ), 密钥)
+        密文.extend(低.to_bytes(8, "little") + 高.to_bytes(8, "little"))
+    数据 = bytearray(bytes.fromhex("f2f7fcfff2f7fcff") + 密文)
+    for i in range(8, len(数据)):
+        数据[i] ^= 数据[i % 8]
+    数据.reverse()
+    数据 = bytes.fromhex("a66ead9f7701d00c18") + 数据 + 高随机
+    return b64(低随机 + aes_cbc_encrypt(
+        数据, hashlib.md5(_番茄阅读签名密钥[:16]).digest(),
+        hashlib.md5(_番茄阅读签名密钥[16:]).digest(),
+    ))
+
+
+def _番茄阅读搜索请求头(url: str) -> dict[str, str]:
+    毫秒 = int(time.time() * 1000)
+    时间戳 = 毫秒 // 1000
+    随机 = secrets.token_bytes(4)
+    密钥 = hashlib.md5(随机 + b"1967").hexdigest().encode("ascii")
+    return {
+        "User-Agent": "com.dragon.read", "Accept": "*/*", "Accept-Encoding": "gzip",
+        "x-argus": _番茄阅读Argus(urllib.parse.urlsplit(url).query, 时间戳),
+        "x-ladon": b64(随机 + _番茄阅读_speck_encrypt(
+            密钥, f"{时间戳}-1611921764-1967".encode("ascii"),
+        )),
+        "x-khronos": str(时间戳), "x-ss-req-ticket": str(毫秒),
+    }
+
+
+def _番茄阅读注册正文() -> dict[str, Any]:
+    # 独立匿名客户端模板，不采集宿主信息或读取模拟器/参考项目的设备身份。
+    return {
+        "magic_tag": "ss_app_log",
+        "header": {
+            "display_name": "番茄免费小说", "aid": 1967,
+            "channel": _番茄阅读渠道, "package": "com.dragon.read",
+            "sdk_version": "3.7.0-rc.25-fanqie-xiaoshuo", "sdk_target_version": 29,
+            "git_hash": "711d1a7", "density_dpi": 240, "display_density": "hdpi",
+            "resolution": "720x1280", "language": "zh", "timezone": 8,
+            "access": "wifi", "not_request_sender": 0, "region": "CN",
+            "tz_name": "Asia/Shanghai", "tz_offset": 28800, "sim_region": "cn",
+            "sim_serial_number": [], "oaid_may_support": False,
+            "device_platform": "android",
+            "custom": {"host_bit": 64, "dragon_device_type": 0},
+            "pre_installed_channel": "", "is_system_app": 0,
+            "sdk_flavor": "china", "guest_mode": 0, "os": "Android",
+            "os_version": "12", "os_api": 31,
+            "device_model": "Pixel 6", "device_brand": "google",
+            "device_manufacturer": "google", "cpu_abi": "arm64-v8a",
+            "release_build": secrets.token_hex(4),
+            "cdid": _番茄阅读UUID(), "sig_hash": "a4a27c2633195374c15651ffc3c4a497",
+            "openudid": secrets.token_hex(10), "clientudid": _番茄阅读UUID(),
+            "req_id": _番茄阅读UUID(), "rom": secrets.token_hex(7).upper(),
+        },
+        "_gen_time": int(time.time() * 1000),
+    }
+
+
+def _番茄阅读UUID() -> str:
+    import uuid
+    return str(uuid.uuid4())
+
+
+async def _番茄阅读搜索JSON(
+    session: Any, url: str, headers: dict[str, str], 截止时间: float,
+    *, 注册正文: bytes | None = None,
+) -> dict[str, Any]:
+    阶段 = "guest_register" if 注册正文 is not None else "search"
+    剩余 = 截止时间 - asyncio.get_running_loop().time()
+    if 剩余 <= 0:
+        raise 番茄小说搜索错误("search_timeout", stage=阶段)
+    方法 = session.post if 注册正文 is not None else session.get
+    参数 = {"data": 注册正文} if 注册正文 is not None else {}
+    from yarl import URL
+    try:
+        async with 方法(
+            URL(url, encoded=True), headers=headers, allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=min(4.0, 剩余)), **参数,
+        ) as 响应:
+            状态 = 响应.status
+            if 状态 != 200:
+                raise 番茄小说搜索错误(
+                    "http_error", stage=阶段, http_status=状态,
+                    retryable=阶段 == "search" and 状态 in {408, 500, 502, 503, 504},
+                )
+            原文 = bytearray()
+            async for 块 in 响应.content.iter_chunked(16384):
+                原文.extend(块)
+                if len(原文) > 2 * 1024 * 1024:
+                    raise 番茄小说搜索错误("response_too_large", stage=阶段, http_status=状态)
+            try:
+                data = json.loads(原文)
+            except (ValueError, UnicodeError):
+                raise 番茄小说搜索错误("invalid_response", stage=阶段, http_status=状态) from None
+            if not isinstance(data, dict):
+                raise 番茄小说搜索错误("invalid_response", stage=阶段, http_status=状态)
+            return data
+    except asyncio.TimeoutError:
+        raise 番茄小说搜索错误(
+            "timeout", stage=阶段, retryable=阶段 == "search",
+        ) from None
+    except aiohttp.ClientSSLError:
+        raise 番茄小说搜索错误("tls_error", stage=阶段) from None
+    except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError):
+        raise 番茄小说搜索错误(
+            "network_error", stage=阶段, retryable=阶段 == "search",
+        ) from None
+
+
+async def _取得番茄阅读游客(session: Any, 截止时间: float) -> dict[str, str]:
+    循环 = asyncio.get_running_loop()
+    for 旧循环 in list(_番茄阅读搜索状态):
+        if 旧循环.is_closed():
+            _番茄阅读搜索状态.pop(旧循环, None)
+    状态 = _番茄阅读搜索状态.setdefault(循环, {
+        "lock": asyncio.Lock(), "device": None, "cooldown": 0.0,
+    })
+    # 不启动后台注册任务：等待者取消不影响持锁者，持锁者取消不会迟到发布身份。
+    async with asyncio.timeout_at(截止时间):
+        async with 状态["lock"]:
+            if 状态["device"] is not None:
+                return dict(状态["device"])
+            if 循环.time() < 状态["cooldown"]:
+                raise 番茄小说搜索错误("guest_cooldown", stage="guest_register")
+            状态["cooldown"] = 循环.time() + 60.0
+            正文 = _番茄阅读注册正文()
+            原文 = json.dumps(正文, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            随机 = secrets.token_bytes(32)
+            摘要 = hashlib.sha512(hashlib.sha512(随机).digest() + _番茄阅读TT盐).digest()
+            压缩 = gzip.compress(原文, mtime=0)
+            密文 = b"tc\x05\x10\x00\x00" + 随机 + aes_cbc_encrypt(
+                hashlib.sha512(压缩).digest() + 压缩, 摘要[:16], 摘要[16:32],
+            )
+            data = await _番茄阅读搜索JSON(
+                session, "https://i.snssdk.com/service/2/device_register/?tt_data=a",
+                {"User-Agent": "okhttp/4.10.0", "Accept-Encoding": "gzip",
+                 "Content-Type": "application/octet-stream; tt-data=a"},
+                截止时间, 注册正文=密文,
+            )
+            设备 = {}
+            for 字段 in ("device_id", "install_id"):
+                值 = data.get(字段 + "_str")
+                if not isinstance(值, str) or not re.fullmatch(r"[1-9][0-9]{0,24}", 值):
+                    raise 番茄小说搜索错误("invalid_response", stage="guest_register", http_status=200)
+                设备[字段] = 值
+            for 字段 in ("cdid", "device_model", "device_brand", "os_version", "os_api"):
+                设备[字段] = str(正文["header"][字段])
+            状态["device"] = dict(设备)
+            状态["cooldown"] = 0.0
+            return 设备
+
+
+def _解析番茄阅读搜索页(data: Any, 偏移: int) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise 番茄小说搜索错误("invalid_response", http_status=200)
+    code = _番茄阅读数字(data.get("code"))
+    if code != 0:
+        raise 番茄小说搜索错误(
+            "search_rejected", http_status=200, code=code, retryable=code == 5000,
+        )
+    tabs = data.get("search_tabs")
+    if not isinstance(tabs, list):
+        raise 番茄小说搜索错误("invalid_response", http_status=200)
+    当前页 = [
+        tab for tab in tabs if isinstance(tab, dict)
+        and _番茄阅读数字(tab.get("tab_type")) == 1
+    ]
+    if len(当前页) != 1 or not isinstance(当前页[0].get("data"), list):
+        raise 番茄小说搜索错误("invalid_response", http_status=200)
+    tab = 当前页[0]
+    还有 = tab.get("has_more")
+    下一偏移 = _番茄阅读数字(tab.get("next_offset"))
+    if type(还有) is not bool or (还有 and (下一偏移 is None or 下一偏移 <= 偏移)):
+        raise 番茄小说搜索错误("invalid_response", http_status=200)
+    if tab["data"] and not any(isinstance(卡片, dict) and 卡片 for 卡片 in tab["data"]):
+        raise 番茄小说搜索错误("invalid_response", http_status=200)
+    书籍 = []
+    无效书目 = False
+    for 卡片 in tab["data"]:
+        if not isinstance(卡片, dict):
+            continue
+        明细 = 卡片.get("book_data")
+        if 明细 is None:
+            continue
+        if isinstance(明细, dict):
+            明细 = [明细]
+        if not isinstance(明细, list):
+            无效书目 = True
+            continue
+        for 项 in 明细:
+            if not isinstance(项, dict):
+                无效书目 = True
+                continue
+            if 项.get("post_data"):
+                continue
+            编号 = 项.get("book_id")
+            if type(编号) is int:
+                编号 = str(编号)
+            if not isinstance(编号, str) or not re.fullmatch(r"[1-9][0-9]{7,31}", 编号):
+                无效书目 = True
+                continue
+            # book_data 是逐书数据；外层可能是作者/系列卡，不能用其泛 ID 覆盖书号。
+            书名 = 项.get("book_name") or 项.get("title")
+            if not isinstance(书名, str) or not 书名.strip():
+                无效书目 = True
+                continue
+            书籍.append({"book": {**项, "book_id": 编号}})
+    if not 书籍 and 无效书目:
+        raise 番茄小说搜索错误("invalid_response", http_status=200)
+    return {"code": 0, "data": {
+        "search_data": 书籍, "has_more": 还有, "next_offset": 下一偏移,
+    }}
+
+
+async def 异步获取番茄小说搜索页(
+    session: Any, 关键词: str, 偏移: int, 每批: int, 截止时间: float,
+) -> dict[str, Any]:
+    设备 = await _取得番茄阅读游客(session, 截止时间)
+    参数 = {
+        "iid": 设备["install_id"], "device_id": 设备["device_id"], "cdid": 设备["cdid"],
+        "ac": "wifi", "channel": _番茄阅读渠道, "aid": "1967", "app_name": "novelapp",
+        "version_code": _番茄阅读版本, "version_name": _番茄阅读版本名,
+        "device_platform": "android", "os": "android", "ssmix": "a",
+        "os_version": 设备["os_version"], "device_type": 设备["device_model"],
+        "device_brand": 设备["device_brand"],
+        "update_version_code": _番茄阅读版本, "manifest_version_code": _番茄阅读版本,
+        "pv_player": _番茄阅读版本, "query": 关键词, "offset": str(偏移),
+        "count": str(每批), "tab_type": "1", "search_source": "1",
+        "bookshelf_search_plan": "4", "bookstore_tab": "2", "tab_name": "store",
+    }
+    url = "https://reading.snssdk.com/reading/bookapi/search/tab/v?" + urllib.parse.urlencode(参数)
+    data = await _番茄阅读搜索JSON(
+        session, url, _番茄阅读搜索请求头(url), 截止时间,
+    )
+    return _解析番茄阅读搜索页(data, 偏移)
 
 
 def make_url(path: str, query: Dict[str, str], *, host: str = API_HOST) -> str:
