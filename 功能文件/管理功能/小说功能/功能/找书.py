@@ -237,7 +237,7 @@ _找书平台调用状态: ContextVar[dict[str, bool] | None] = ContextVar("找�
 查询书名模式正则 = re.compile(r"^(?:书名|小说名)\s*[:：]?\s*(.+)$")
 查询作者模式正则 = re.compile(r"^(?:作者|作家)\s*[:：]?\s*(.+)$")
 找书指定平台 = (
-    "番茄", "七猫", "书旗", "QQ阅读", "QQ浏览器", "得间", "点众", "塔读",
+    "番茄", "番茄畅听", "七猫", "书旗", "QQ阅读", "QQ浏览器", "得间", "点众", "塔读",
     "百度", "小米", "宜搜", "米读", "猫眼", "酷我", "酷匠", "连城", "菠萝包",
     "晋江", "话本", "疯狂追书", "梧桐", "书耽", "追书", "西瓜免费小说", "ZLibrary", "疯读", "少年梦", "STV",
 )
@@ -288,9 +288,19 @@ for _旧搜索名称 in ("知乎小说", "搜索知乎", "_盐言单章去重身
 del _旧搜索名称
 
 
+def _找书平台开关键(平台: str) -> str:
+    """两个搜索来源共用原有番茄开关，不新增运行状态。"""
+    return "番茄" if 平台 == "番茄畅听" else 平台
+
+
+def _按开关展开找书平台(可用平台: Iterable[str]) -> frozenset[str]:
+    可用开关 = frozenset(可用平台)
+    return frozenset(平台 for 平台 in 找书指定平台 if _找书平台开关键(平台) in 可用开关)
+
+
 def _规范化允许平台(允许平台: Any = None) -> frozenset[str]:
     """只搜索仍受支持且当前允许的平台；下载开关不代表支持找书。"""
-    支持平台 = frozenset(找书指定平台) & frozenset(小说功能开关.默认状态)
+    支持平台 = _按开关展开找书平台(小说功能开关.默认状态)
     if 允许平台 is None:
         return 支持平台
     if isinstance(允许平台, str):
@@ -1308,6 +1318,8 @@ def 排序找书结果(
 
 def 规范化找书状态(value: Any, *, platform: str = "", field: str = "") -> str:
     """只采用当前书籍的明确状态；未知字段或缺失值不猜测为连载。"""
+    if platform == "番茄畅听":
+        platform = "番茄"
     if isinstance(value, dict):
         字段 = (
             "status", "status_text", "statusText", "bookStatusText", "book_status_text",
@@ -1380,7 +1392,7 @@ def 规范化找书状态(value: Any, *, platform: str = "", field: str = "") ->
     return "未知"
 
 
-def 提取番茄搜索书(row: Any, *, 原词推荐: str = "") -> dict[str, Any] | None:
+def 提取番茄搜索书(row: Any, *, 原词推荐: str = "", 平台: str = "番茄") -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
     books = row.get("books")
@@ -1420,7 +1432,7 @@ def 提取番茄搜索书(row: Any, *, 原词推荐: str = "") -> dict[str, Any]
     项 = {
         "status": 状态,
         "_番茄末章待核验": str(book.get("genre_type")) == "1" and 状态 == "连载",
-        "platform": "番茄",
+        "platform": 平台,
         "book_id": book_id,
         "title": title,
         "author": author,
@@ -1432,7 +1444,7 @@ def 提取番茄搜索书(row: Any, *, 原词推荐: str = "") -> dict[str, Any]
         "word_count": 下载候选字数,
     }
     推荐信息 = book.get("secondary_info_list")
-    if 原词推荐 and isinstance(推荐信息, list) and any(
+    if 平台 == "番茄" and 原词推荐 and isinstance(推荐信息, list) and any(
         isinstance(信息, dict)
         and type(信息.get("data_type")) is int and 信息["data_type"] == 39
         and 信息.get("content") == "猜你想找"
@@ -1480,12 +1492,15 @@ async def _请求番茄搜索页(
 async def 搜索番茄(
     session: aiohttp.ClientSession, 关键词: str, *, 需要数量: int = 30,
     原始关键词: str = "", 搜索类型: str = "auto", 截止时间: float | None = None,
+    搜索平台: str = "番茄",
 ) -> list[dict[str, Any]]:
+    if 搜索平台 not in {"番茄", "番茄畅听"}:
+        raise _找书平台查询错误("platform_unavailable")
     if 番茄小说 is None:
         raise _找书平台查询错误("platform_unavailable")
     结果: list[dict[str, Any]] = []
     偏移 = 0
-    每批 = 30
+    每批 = 20 if 搜索平台 == "番茄畅听" else 30
     搜索截止 = asyncio.get_running_loop().time() + 10.0
     if 截止时间 is not None:
         搜索截止 = min(搜索截止, 截止时间)
@@ -1497,11 +1512,26 @@ async def 搜索番茄(
     )
     while len(结果) < 需要数量 and 偏移 < 60:
         try:
-            data = await _请求番茄搜索页(session, 关键词, 偏移, 每批, 搜索截止)
+            if 搜索平台 == "番茄畅听":
+                try:
+                    data = await 番茄小说.搜索番茄畅听小说(
+                        session, 关键词, 偏移=偏移, 每批=每批, 截止时间=搜索截止,
+                    )
+                except 番茄小说.番茄畅听搜索错误 as 异常:
+                    logger.warning(
+                        "找书番茄畅听搜索失败：stage=%s, category=%s, reason=%s, http_status=%d, code=%s, response_bytes=%s, offset=%d",
+                        异常.stage, 异常.category, 异常.reason, 异常.http_status,
+                        异常.code, 异常.response_bytes, 偏移,
+                    )
+                    raise _找书平台查询错误(异常.category) from None
+                except asyncio.TimeoutError:
+                    raise _找书平台查询错误("search_timeout") from None
+            else:
+                data = await _请求番茄搜索页(session, 关键词, 偏移, 每批, 搜索截止)
             if not isinstance(data, dict) or data.get("code") not in (0, "0"):
                 code = data.get("code") if isinstance(data, dict) else None
                 数字码 = int(code) if str(code).lstrip("-").isdigit() else None
-                logger.warning("找书番茄搜索失败：category=business_error, code=%s, offset=%s", 数字码, 偏移)
+                logger.warning("找书%s搜索失败：category=business_error, code=%s, offset=%s", 搜索平台, 数字码, 偏移)
                 raise _找书平台查询错误("search_rejected")
             页数据 = data.get("data")
             rows = 页数据.get("search_data") if isinstance(页数据, dict) else None
@@ -1519,7 +1549,7 @@ async def 搜索番茄(
             # 作者卡片和系列书单可能把多本书放在同一个 books 数组中。
             for book in 番茄小说.提取番茄搜索书籍行(row):
                 item = 提取番茄搜索书(
-                    {**row, "books": None, "book": book}, 原词推荐=原词推荐,
+                    {**row, "books": None, "book": book}, 原词推荐=原词推荐, 平台=搜索平台,
                 )
                 if item:
                     item["_platform_rank"] = 偏移 + len(本页结果)
@@ -1533,6 +1563,16 @@ async def 搜索番茄(
             break
         偏移 = 下一偏移
     return 结果[:需要数量]
+
+
+async def 搜索番茄畅听(
+    session: aiohttp.ClientSession, 关键词: str, *, 需要数量: int = 30,
+    原始关键词: str = "", 搜索类型: str = "auto", 截止时间: float | None = None,
+) -> list[dict[str, Any]]:
+    return await 搜索番茄(
+        session, 关键词, 需要数量=需要数量, 原始关键词=原始关键词,
+        搜索类型=搜索类型, 截止时间=截止时间, 搜索平台="番茄畅听",
+    )
 
 
 async def 预检番茄目录(书籍编号: str) -> bool | None:
@@ -2457,7 +2497,8 @@ async def 过滤章节单独付费QQ阅读搜索结果(
 def _平台优先级值(平台: Any) -> int:
     """平台展示和同书择优顺序；QQ阅读在QQ浏览器之前。"""
     return {
-        "番茄": 11,
+        "番茄": 12,
+        "番茄畅听": 11,
         "七猫": 10,
         "书旗": 9,
         "塔读": 8,
@@ -2513,7 +2554,7 @@ def _书籍优劣键(项: dict[str, Any]) -> tuple:
 
 
 def 去重合并(结果列表: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
-    """按显示书名与作者合并同一本书的搜索结果。"""
+    """按显示书名与作者合并；畅听保留独立来源，不与小说搜索合并。"""
     合并: list[dict[str, Any]] = []
     书名作者位置: dict[tuple[str, ...], int] = {}
     for 列表 in 结果列表:
@@ -2532,7 +2573,7 @@ def 去重合并(结果列表: list[list[dict[str, Any]]]) -> list[dict[str, Any
             位次 = 位次 if type(位次) is int and 位次 >= 0 else 排名
             项["_platform_rank"] = 位次
             项["_source_ranks"] = {平台: 位次} if 平台 else {}
-            书名键 = (标题, 作者)
+            书名键 = (标题, 作者, "番茄畅听" if 平台 == "番茄畅听" else "")
             if 书名键 in 书名作者位置:
                 旧位 = 书名作者位置[书名键]
                 旧项 = 合并[旧位]
@@ -2700,6 +2741,9 @@ async def _聚合搜索未缓存(
                 ("番茄", lambda: 搜索番茄(
                     session, 词, 需要数量=数量, 原始关键词=匹配关键词, 搜索类型=搜索类型, 截止时间=截止,
                 )),
+                ("番茄畅听", lambda: 搜索番茄畅听(
+                    session, 词, 需要数量=数量, 原始关键词=匹配关键词, 搜索类型=搜索类型, 截止时间=截止,
+                )),
                 ("七猫", lambda: 搜索七猫(session, 词, 需要数量=数量)),
                 ("QQ阅读", lambda: 搜索QQ阅读(词, 需要数量=数量)),
                 ("QQ浏览器", lambda: 搜索QQ浏览器(词, 需要数量=数量)),
@@ -2737,14 +2781,14 @@ async def _聚合搜索未缓存(
             结果 = [项 for 项 in 结果 if isinstance(项, dict)]
             for 排名, 项 in enumerate(结果):
                 项.setdefault("_platform_rank", 排名)
-            if not 结果 or 平台 not in {"番茄", "QQ阅读"}:
+            if not 结果 or 平台 not in {"番茄", "番茄畅听", "QQ阅读"}:
                 return 结果
             状态: dict[str, bool] = {}
             标记 = _找书平台调用状态.set(状态)
             # 在平台任务的截止时间前汇总已完成的章检，给清理和合并留出时间。
             超时 = None if 截止 is None else max(0, 截止 - asyncio.get_running_loop().time() - 0.05)
             try:
-                if 平台 == "番茄":
+                if 平台 in {"番茄", "番茄畅听"}:
                     return await 过滤无目录番茄搜索结果(
                         结果, 匹配关键词, 搜索类型=搜索类型,
                         最大数量=5 if 阶段 == "补搜" else 番茄目录预检最大候选数,
@@ -2884,7 +2928,7 @@ async def _聚合搜索未缓存(
                             平台, 工厂表[平台], f"{平台}补搜", 补搜=True,
                             补搜超时=min(找书联想超时秒数, 剩余时间),
                         )
-                    if 结果 and 平台 in {"番茄", "QQ阅读"}:
+                    if 结果 and 平台 in {"番茄", "番茄畅听", "QQ阅读"}:
                         # 预检重新排队，让已排队的其他平台先获得搜索名额。
                         平台阶段[平台] = "precheck_queue"
                         async with 补搜并发:
@@ -2959,7 +3003,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v36-fanqie-reader-app", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v37-fanqie-listen-independent", 书耽账号,
     )
 
     现在 = time.monotonic()
@@ -3026,7 +3070,7 @@ async def _补全本页番茄状态(会话: dict[str, Any]) -> None:
     当前页, _, _ = _获取找书分页(会话)
     待补项 = [
         项 for 项 in 当前页
-        if 项 and 项["platform"] == "番茄"
+        if 项 and 项["platform"] in {"番茄", "番茄畅听"}
         and (
             项.get("status") == "未知" or 项.get("_番茄末章待核验")
             or not 项.get("word_count")
@@ -3331,7 +3375,7 @@ async def 获取找书下载回复流(
     if not isinstance(选中, dict) or 选中.get("platform") not in 找书指定平台:
         return "该书目已不可用，请重新找书" if 显式选书 else None
     平台 = str(选中.get("platform") or "")
-    可下载 = await 小说功能开关.异步当前事件可使用小说功能(event, 平台, 配置)
+    可下载 = await 小说功能开关.异步当前事件可使用小说功能(event, _找书平台开关键(平台), 配置)
     if 找书会话.get(会话键) is not 会话:
         return None
     if not 可下载:
@@ -3340,7 +3384,7 @@ async def 获取找书下载回复流(
     书籍编号 = str(选中.get("book_id") or "").strip()
     标题 = 选中.get("title") or ""
     logger.info(f"找书选择下载：平台={平台}, 书名={标题}, 书籍编号={书籍编号}")
-    if 平台 == "番茄" and 番茄小说 is not None:
+    if 平台 in {"番茄", "番茄畅听"} and 番茄小说 is not None:
         # 找书结果只在内部把已校验的书籍 ID 交给下载器，不开放裸 ID 消息入口。
         if not re.fullmatch(r"\d{15,25}", 书籍编号):
             return "下载失败 请重试"
@@ -3440,7 +3484,7 @@ async def _开始找书(
         if not 总开关开启:
             return 小说功能开关.获取小说功能关闭回复("", 配置)
 
-        允许平台 = _规范化允许平台(
+        允许平台 = _按开关展开找书平台(
             await 小说功能开关.异步获取当前事件可用小说平台(event, 配置)
         )
         if 正在处理的找书.get(会话键) is not 查询标记:
@@ -3512,7 +3556,7 @@ async def _翻阅找书结果(
         return None
     if not 总开关开启:
         return 小说功能开关.获取小说功能关闭回复("", 配置)
-    允许平台 = _规范化允许平台(
+    允许平台 = _按开关展开找书平台(
         await 小说功能开关.异步获取当前事件可用小说平台(event, 配置)
     )
     if 找书会话.get(会话键) is not 会话:
