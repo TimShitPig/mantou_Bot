@@ -1909,6 +1909,7 @@ class 番茄小说搜索错误(RuntimeError):
     def __init__(
         self, category: str, *, stage: str = "search", http_status: int = 0,
         code: int | None = None, retryable: bool = False,
+        reason: str = "unknown", response_bytes: int | None = None,
     ):
         super().__init__(category)
         self.category = category
@@ -1916,6 +1917,18 @@ class 番茄小说搜索错误(RuntimeError):
         self.http_status = http_status
         self.code = code
         self.retryable = retryable
+        self.reason = reason if reason in {
+            "empty_body", "json_decode", "invalid_encoding", "root_type",
+            "json_depth_invalid", "code_missing", "code_type_invalid", "business_code",
+            "tabs_type", "target_tab_missing", "target_tab_duplicate", "tab_data_type",
+            "has_more_type", "next_offset_type", "next_offset_not_advanced",
+            "book_items_invalid", "guest_identity_invalid", "response_too_large",
+            "http_error", "timeout", "tls_error", "network_error",
+            "deadline_exceeded", "guest_cooldown",
+        } else "unknown"
+        self.response_bytes = (
+            response_bytes if type(response_bytes) is int and response_bytes >= 0 else None
+        )
 
 
 def _番茄阅读数字(值: Any) -> int | None:
@@ -2089,14 +2102,15 @@ def _番茄阅读UUID() -> str:
 
 async def _番茄阅读搜索JSON(
     session: Any, url: str, headers: dict[str, str], 截止时间: float,
-    *, 注册正文: bytes | None = None,
+    *, 注册正文: bytes | None = None, 响应诊断: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     阶段 = "guest_register" if 注册正文 is not None else "search"
     剩余 = 截止时间 - asyncio.get_running_loop().time()
     if 剩余 <= 0:
-        raise 番茄小说搜索错误("search_timeout", stage=阶段)
+        raise 番茄小说搜索错误("search_timeout", stage=阶段, reason="deadline_exceeded")
     方法 = session.post if 注册正文 is not None else session.get
     参数 = {"data": 注册正文} if 注册正文 is not None else {}
+    状态, 字节数 = 0, 0
     from yarl import URL
     try:
         async with 方法(
@@ -2106,30 +2120,57 @@ async def _番茄阅读搜索JSON(
             状态 = 响应.status
             if 状态 != 200:
                 raise 番茄小说搜索错误(
-                    "http_error", stage=阶段, http_status=状态,
+                    "http_error", stage=阶段, http_status=状态, reason="http_error",
+                    response_bytes=字节数,
                     retryable=阶段 == "search" and 状态 in {408, 500, 502, 503, 504},
                 )
             原文 = bytearray()
             async for 块 in 响应.content.iter_chunked(16384):
                 原文.extend(块)
-                if len(原文) > 2 * 1024 * 1024:
-                    raise 番茄小说搜索错误("response_too_large", stage=阶段, http_status=状态)
+                字节数 = len(原文)
+                if 字节数 > 2 * 1024 * 1024:
+                    raise 番茄小说搜索错误(
+                        "response_too_large", stage=阶段, http_status=状态,
+                        reason="response_too_large", response_bytes=字节数,
+                    )
+            if not 原文:
+                raise 番茄小说搜索错误(
+                    "invalid_response", stage=阶段, http_status=状态,
+                    reason="empty_body", response_bytes=字节数,
+                )
             try:
                 data = json.loads(原文)
-            except (ValueError, UnicodeError):
-                raise 番茄小说搜索错误("invalid_response", stage=阶段, http_status=状态) from None
+            except (ValueError, UnicodeError, RecursionError) as 异常:
+                原因 = (
+                    "invalid_encoding" if isinstance(异常, UnicodeError) else
+                    "json_depth_invalid" if isinstance(异常, RecursionError) else "json_decode"
+                )
+                raise 番茄小说搜索错误(
+                    "invalid_response", stage=阶段, http_status=状态,
+                    reason=原因, response_bytes=字节数,
+                ) from None
             if not isinstance(data, dict):
-                raise 番茄小说搜索错误("invalid_response", stage=阶段, http_status=状态)
+                raise 番茄小说搜索错误(
+                    "invalid_response", stage=阶段, http_status=状态,
+                    reason="root_type", response_bytes=字节数,
+                )
+            if 响应诊断 is not None:
+                响应诊断["response_bytes"] = 字节数
             return data
     except asyncio.TimeoutError:
         raise 番茄小说搜索错误(
-            "timeout", stage=阶段, retryable=阶段 == "search",
+            "timeout", stage=阶段, http_status=状态, reason="timeout",
+            response_bytes=字节数, retryable=阶段 == "search",
         ) from None
     except aiohttp.ClientSSLError:
-        raise 番茄小说搜索错误("tls_error", stage=阶段) from None
+        raise 番茄小说搜索错误(
+            "tls_error", stage=阶段, http_status=状态,
+            reason="tls_error", response_bytes=字节数,
+        ) from None
     except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError):
         raise 番茄小说搜索错误(
-            "network_error", stage=阶段, retryable=阶段 == "search",
+            "network_error", stage=阶段, http_status=状态, reason="network_error",
+            response_bytes=字节数, retryable=阶段 == "search",
         ) from None
 
 
@@ -2147,7 +2188,7 @@ async def _取得番茄阅读游客(session: Any, 截止时间: float) -> dict[s
             if 状态["device"] is not None:
                 return dict(状态["device"])
             if 循环.time() < 状态["cooldown"]:
-                raise 番茄小说搜索错误("guest_cooldown", stage="guest_register")
+                raise 番茄小说搜索错误("guest_cooldown", stage="guest_register", reason="guest_cooldown")
             状态["cooldown"] = 循环.time() + 60.0
             正文 = _番茄阅读注册正文()
             原文 = json.dumps(正文, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -2157,17 +2198,22 @@ async def _取得番茄阅读游客(session: Any, 截止时间: float) -> dict[s
             密文 = b"tc\x05\x10\x00\x00" + 随机 + aes_cbc_encrypt(
                 hashlib.sha512(压缩).digest() + 压缩, 摘要[:16], 摘要[16:32],
             )
+            响应诊断 = {}
             data = await _番茄阅读搜索JSON(
                 session, "https://i.snssdk.com/service/2/device_register/?tt_data=a",
                 {"User-Agent": "okhttp/4.10.0", "Accept-Encoding": "gzip",
                  "Content-Type": "application/octet-stream; tt-data=a"},
-                截止时间, 注册正文=密文,
+                截止时间, 注册正文=密文, 响应诊断=响应诊断,
             )
             设备 = {}
             for 字段 in ("device_id", "install_id"):
                 值 = data.get(字段 + "_str")
                 if not isinstance(值, str) or not re.fullmatch(r"[1-9][0-9]{0,24}", 值):
-                    raise 番茄小说搜索错误("invalid_response", stage="guest_register", http_status=200)
+                    raise 番茄小说搜索错误(
+                        "invalid_response", stage="guest_register", http_status=200,
+                        code=_番茄阅读数字(data.get("code")), reason="guest_identity_invalid",
+                        response_bytes=响应诊断.get("response_bytes"),
+                    )
                 设备[字段] = 值
             for 字段 in ("cdid", "device_model", "device_brand", "os_version", "os_api"):
                 设备[字段] = str(正文["header"][字段])
@@ -2176,30 +2222,51 @@ async def _取得番茄阅读游客(session: Any, 截止时间: float) -> dict[s
             return 设备
 
 
-def _解析番茄阅读搜索页(data: Any, 偏移: int) -> dict[str, Any]:
+def _解析番茄阅读搜索页(
+    data: Any, 偏移: int, *, 响应字节数: int | None = None,
+) -> dict[str, Any]:
+    code = None
+
+    def 无效响应(原因: str) -> 番茄小说搜索错误:
+        return 番茄小说搜索错误(
+            "invalid_response", http_status=200, code=code,
+            reason=原因, response_bytes=响应字节数,
+        )
+
     if not isinstance(data, dict):
-        raise 番茄小说搜索错误("invalid_response", http_status=200)
+        raise 无效响应("root_type")
     code = _番茄阅读数字(data.get("code"))
+    if code is None:
+        raise 无效响应("code_missing" if "code" not in data else "code_type_invalid")
     if code != 0:
         raise 番茄小说搜索错误(
             "search_rejected", http_status=200, code=code, retryable=code == 5000,
+            reason="business_code", response_bytes=响应字节数,
         )
     tabs = data.get("search_tabs")
     if not isinstance(tabs, list):
-        raise 番茄小说搜索错误("invalid_response", http_status=200)
+        raise 无效响应("tabs_type")
     当前页 = [
         tab for tab in tabs if isinstance(tab, dict)
         and _番茄阅读数字(tab.get("tab_type")) == 1
     ]
-    if len(当前页) != 1 or not isinstance(当前页[0].get("data"), list):
-        raise 番茄小说搜索错误("invalid_response", http_status=200)
+    if not 当前页:
+        raise 无效响应("target_tab_missing")
+    if len(当前页) != 1:
+        raise 无效响应("target_tab_duplicate")
     tab = 当前页[0]
+    if not isinstance(tab.get("data"), list):
+        raise 无效响应("tab_data_type")
     还有 = tab.get("has_more")
     下一偏移 = _番茄阅读数字(tab.get("next_offset"))
-    if type(还有) is not bool or (还有 and (下一偏移 is None or 下一偏移 <= 偏移)):
-        raise 番茄小说搜索错误("invalid_response", http_status=200)
+    if type(还有) is not bool:
+        raise 无效响应("has_more_type")
+    if 还有 and 下一偏移 is None:
+        raise 无效响应("next_offset_type")
+    if 还有 and 下一偏移 <= 偏移:
+        raise 无效响应("next_offset_not_advanced")
     if tab["data"] and not any(isinstance(卡片, dict) and 卡片 for 卡片 in tab["data"]):
-        raise 番茄小说搜索错误("invalid_response", http_status=200)
+        raise 无效响应("book_items_invalid")
     书籍 = []
     无效书目 = False
     for 卡片 in tab["data"]:
@@ -2232,7 +2299,7 @@ def _解析番茄阅读搜索页(data: Any, 偏移: int) -> dict[str, Any]:
                 continue
             书籍.append({"book": {**项, "book_id": 编号}})
     if not 书籍 and 无效书目:
-        raise 番茄小说搜索错误("invalid_response", http_status=200)
+        raise 无效响应("book_items_invalid")
     return {"code": 0, "data": {
         "search_data": 书籍, "has_more": 还有, "next_offset": 下一偏移,
     }}
@@ -2255,10 +2322,11 @@ async def 异步获取番茄小说搜索页(
         "bookshelf_search_plan": "4", "bookstore_tab": "2", "tab_name": "store",
     }
     url = "https://reading.snssdk.com/reading/bookapi/search/tab/v?" + urllib.parse.urlencode(参数)
+    响应诊断 = {}
     data = await _番茄阅读搜索JSON(
-        session, url, _番茄阅读搜索请求头(url), 截止时间,
+        session, url, _番茄阅读搜索请求头(url), 截止时间, 响应诊断=响应诊断,
     )
-    return _解析番茄阅读搜索页(data, 偏移)
+    return _解析番茄阅读搜索页(data, 偏移, 响应字节数=响应诊断.get("response_bytes"))
 
 
 def make_url(path: str, query: Dict[str, str], *, host: str = API_HOST) -> str:

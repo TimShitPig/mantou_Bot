@@ -1460,16 +1460,18 @@ async def _请求番茄搜索页(
         except 番茄小说.番茄小说搜索错误 as 异常:
             if not 异常.retryable or 尝试 == 2:
                 logger.warning(
-                    "找书番茄搜索失败：stage=%s, category=%s, http_status=%d, code=%s, offset=%d, attempts=%d",
-                    异常.stage, 异常.category, 异常.http_status, 异常.code, 偏移, 尝试 + 1,
+                    "找书番茄搜索失败：stage=%s, category=%s, reason=%s, http_status=%d, code=%s, response_bytes=%s, offset=%d, attempts=%d",
+                    异常.stage, 异常.category, 异常.reason, 异常.http_status, 异常.code,
+                    异常.response_bytes, 偏移, 尝试 + 1,
                 )
                 raise _找书平台查询错误(异常.category) from None
             延迟 = 0.2 * (尝试 + 1)
             if 截止时间 - asyncio.get_running_loop().time() <= 延迟:
                 raise _找书平台查询错误("search_timeout") from None
             logger.debug(
-                "找书番茄搜索重试：stage=%s, category=%s, http_status=%d, offset=%d, attempt=%d",
-                异常.stage, 异常.category, 异常.http_status, 偏移, 尝试 + 1,
+                "找书番茄搜索重试：stage=%s, category=%s, reason=%s, http_status=%d, code=%s, response_bytes=%s, offset=%d, attempt=%d",
+                异常.stage, 异常.category, 异常.reason, 异常.http_status, 异常.code,
+                异常.response_bytes, 偏移, 尝试 + 1,
             )
         await asyncio.sleep(延迟)
     raise _找书平台查询错误("search_unavailable")
