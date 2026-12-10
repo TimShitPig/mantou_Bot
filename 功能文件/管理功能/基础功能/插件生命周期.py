@@ -11,7 +11,7 @@ from typing import Any
 from astrbot.api import logger
 
 from . import QQ官方频率限制, QQ官方交互桥, 文件缓存, 权限工具, 消息日志防护, 消息记录, 机器人作用域, 图床媒体归档
-from 功能文件.页面功能 import 帮助网页
+from 功能文件.页面功能 import Bridge控制台, 帮助网页
 from 功能文件.管理功能.网盘功能 import 小说网盘
 from 功能文件.管理功能.小说功能.功能 import 小说下载任务, 小说功能开关, 平台隔离执行
 from 功能文件.管理功能.小说功能.小说 import QQ阅读, 得间小说, 塔读小说, STV小说, 书耽小说, 知乎小说
@@ -202,17 +202,26 @@ async def 同步STV后台任务(句柄: dict[str, Any] | None) -> None:
         句柄["background"] = [task for task in 句柄["background"] if task not in tasks]
 
 
-async def 启动插件(上下文: Any, 配置: Any, 版本: str, 源码目录: Any) -> dict[str, Any]:
+async def 启动插件(
+    上下文: Any,
+    配置: Any,
+    版本: str,
+    源码目录: Any,
+    插件实例: Any = None,
+) -> dict[str, Any]:
     global _当前句柄
     if _当前句柄:
         if (not _当前句柄["stopped"] and _当前句柄["context"] is 上下文 and _当前句柄["config"] is 配置
                 and _当前句柄.get("version") == 版本):
+            Bridge控制台.绑定插件存储(插件实例)
+            if 插件实例 is not None:
+                _当前句柄["plugin"] = 插件实例
             return _当前句柄
         await 停止插件(_当前句柄)
     from . import 帮助功能
 
     开始 = time.monotonic()
-    句柄 = {"context": 上下文, "config": 配置, "version": 版本, "stopped": False,
+    句柄 = {"context": 上下文, "config": 配置, "version": 版本, "plugin": 插件实例, "stopped": False,
           "help": 帮助功能, "web": None, "cache_daily": None, "background": [], "log_filter": None}
     _当前句柄 = 句柄
     try:
@@ -228,6 +237,7 @@ async def 启动插件(上下文: Any, 配置: Any, 版本: str, 源码目录: A
         文件缓存.重置进程上传占用()
         小说下载任务.保护中断小说缓存()
         图床媒体归档.启动媒体归档任务(配置)
+        Bridge控制台.注册(上下文, 插件实例)
         句柄["web"] = await 帮助网页.启动帮助网页服务(配置, 插件版本=版本)
         句柄["background"] = [
             asyncio.create_task(_后台恢复(句柄), name="插件后台恢复"),
@@ -287,6 +297,7 @@ async def _完成停止插件(句柄: dict[str, Any]) -> None:
     await _停止("zhihu", 知乎小说.停止知乎账号服务)
     await _停止("legacy_chat_media", _停止旧聊天媒体归档)
     await _停止("imgbed_media", 图床媒体归档.停止媒体归档任务)
+    await _停止("bridge", Bridge控制台.停止)
     await _停止("web", 帮助网页.停止帮助网页服务, 句柄["web"], 保留会话=True)
     await _停止("shubl", 书耽小说.关闭书耽资源)
     await _停止("cache_daily", 文件缓存.停止每日文件缓存任务, 句柄["cache_daily"])

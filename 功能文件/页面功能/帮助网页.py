@@ -76,17 +76,15 @@ def 获取帮助网页地址(配置: Any = None) -> str:
     return 后端.获取帮助网页地址(配置)
 
 
-async def _处理帮助网页(request: web.Request) -> web.Response:
-    页面内容 = (
-        页面.渲染控制台页面()
-        if 后端._请求已授权(request)
-        else 登录页面.渲染登录页面()
-    )
-    return web.Response(
-        text=页面内容,
-        content_type="text/html",
-        charset="utf-8",
-        headers={"Cache-Control": "no-store"},
+async def _处理插件视图媒体令牌(request: web.Request) -> web.Response:
+    if not 后端._请求已授权(request):
+        return 后端._控制台错误(401, "请先登录控制台")
+    token = 后端.创建插件视图媒体令牌(request)
+    if not token:
+        return 后端._控制台错误(401, "请先登录控制台")
+    return web.json_response(
+        {"ok": True, "view_token": token},
+        headers={"Cache-Control": "private, no-store"},
     )
 
 
@@ -94,8 +92,8 @@ def _注册路由(app: web.Application) -> None:
     QQ阅读开放接口.注册路由(app, lambda: 后端.当前帮助网页配置)
     知乎账号后台.注册路由(app, 后端)
     路由 = (
-        ("get", "/", _处理帮助网页),
         ("get", "/tutorial-images/{filename}", 后端._处理教程图片),
+        ("get", "/api/plugin-view/media-token", _处理插件视图媒体令牌),
         ("post", "/api/login", 后端._处理控制台登录),
         ("post", "/api/logout", 后端._处理控制台退出),
         ("get", "/api/dashboard", 后端._处理控制台数据),
@@ -161,7 +159,6 @@ def _注册路由(app: web.Application) -> None:
         ("get", "/api/message/local-media/{filename}", 后端._处理本地发送媒体),
         ("get", "/api/message/layout", 后端._处理消息布局),
         ("post", "/api/message/layout", 后端._处理消息布局),
-        ("get", "/api/message/ws", 后端._处理消息WebSocket),
         ("get", "/api/message/events", 后端._处理消息事件),
         ("post", "/api/message/send", 后端._处理消息发送),
         ("post", "/api/message/recall", 后端._处理消息撤回),
@@ -181,7 +178,6 @@ def _注册路由(app: web.Application) -> None:
         ("post", "/api/message/group-blacklist/update", 后端._处理群黑名单操作),
         ("post", "/api/message/group-ad", 后端._处理群广告开关),
         ("post", "/api/message/group-pan", 后端._处理群网盘选择),
-        ("get", "/{tail:.*}", _处理帮助网页),
     )
     for 方法, 路径, 处理器 in 路由:
         getattr(app.router, f"add_{方法}")(路径, 处理器)
@@ -221,6 +217,17 @@ async def _压缩控制台响应(request: web.Request, handler: Any) -> web.Stre
         响应.enable_compression()
     except Exception as exc:
         logger.debug("帮助控制台响应压缩跳过：错误类型=%s", type(exc).__name__)
+    return 响应
+
+
+@web.middleware
+async def _媒体代理跨域(request: web.Request, handler: Any) -> web.StreamResponse:
+    响应 = await handler(request)
+    if request.path == "/api/message/media" or request.path.startswith(
+        "/api/message/local-media/"
+    ) or request.path.startswith("/tutorial-images/"):
+        响应.headers.setdefault("Access-Control-Allow-Origin", "*")
+        响应.headers.setdefault("Cross-Origin-Resource-Policy", "cross-origin")
     return 响应
 
 
@@ -277,7 +284,7 @@ async def 启动帮助网页服务(配置: Any = None, *, 插件版本: str = ""
     host, port = 后端._读取监听配置(配置)
     app = web.Application(
         client_max_size=300 * 1024 * 1024,
-        middlewares=[_等待控制台会话恢复, _限制保存密码请求, 后端.机器人作用域中间件, _压缩控制台响应],
+        middlewares=[_等待控制台会话恢复, _限制保存密码请求, 后端.机器人作用域中间件, _压缩控制台响应, _媒体代理跨域],
     )
     _注册路由(app)
     runner = web.AppRunner(app, access_log=None, shutdown_timeout=2.0)

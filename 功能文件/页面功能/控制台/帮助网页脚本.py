@@ -3,11 +3,22 @@
 控制台脚本 = r"""
     (() => {
       const initialParams = new URLSearchParams(location.search);
+      const pageOrigin = window.__MANTOU_PAGE_ORIGIN__ || new URL(location.href).origin;
       if (initialParams.has('token')) { initialParams.delete('token'); const cleanQuery = initialParams.toString(); history.replaceState({}, '', `${location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${location.hash}`); }
       const $ = (id) => document.getElementById(id);
       const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-      const themeStorageKey = 'mantou-theme';
-      const readThemePreference = () => { try { return localStorage.getItem(themeStorageKey) === 'dark' ? 'dark' : 'light'; } catch (_) { return 'light'; } };
+      const readThemePreference = () => {
+        const bridgeStored = window.__MANTOU_THEME_PREFERENCE__;
+        if (bridgeStored === 'dark' || bridgeStored === 'light') return bridgeStored;
+        return window.__MANTOU_HOST_THEME__ === 'dark' ? 'dark' : 'light';
+      };
+      let themeSaveQueue = Promise.resolve();
+      const saveThemePreference = (theme) => {
+        window.__MANTOU_THEME_PREFERENCE__ = theme;
+        if (typeof window.__MANTOU_SAVE_THEME__ === 'function') {
+          themeSaveQueue = themeSaveQueue.catch(() => {}).then(() => window.__MANTOU_SAVE_THEME__(theme)).catch(() => {});
+        }
+      };
       const updateThemeMeta = (theme) => { const meta = document.querySelector('meta[name="theme-color"]'); const color = theme === 'dark' ? '#141310' : '#f4efe4'; if (meta && meta.getAttribute('content') !== color) meta.setAttribute('content', color); };
       const updateThemeControl = (theme) => {
         const dark = theme === 'dark';
@@ -97,18 +108,17 @@
         requestedTheme = next;
         if (document.documentElement.dataset.themePreference !== next) document.documentElement.dataset.themePreference = next;
         updateThemeControl(next);
-        if (persist) {
-          try { if (localStorage.getItem(themeStorageKey) !== next) localStorage.setItem(themeStorageKey, next); } catch (_) {}
-        }
+        if (persist) saveThemePreference(next);
         if (!persist) { commitTheme(next); clearThemeUpdate(); return; }
         if (document.hidden || themeMotion?.matches) { stopThemeUpdate(); return; }
         animateTheme();
       };
+      window.addEventListener('mantou-host-theme-change', () => applyTheme(readThemePreference(), false));
       document.addEventListener('visibilitychange', () => { if (document.hidden) stopThemeUpdate(); });
       window.addEventListener('pagehide', stopThemeUpdate);
       themeMotion?.addEventListener?.('change', (event) => { if (event.matches) stopThemeUpdate(); });
       applyTheme(readThemePreference(), false);
-      $('theme-toggle')?.addEventListener('click', () => applyTheme(requestedTheme === 'dark' ? 'light' : 'dark'));
+      $('theme-toggle')?.addEventListener('click', () => { window.__MANTOU_THEME_OVERRIDE__ = true; applyTheme(requestedTheme === 'dark' ? 'light' : 'dark'); });
       const views = {
         dashboard: ['工作台总览', '查看当前机器人的业务和服务器状态'],
         bot: ['机器人与账号', '集中管理机器人身份、权限和阅读账号'],
@@ -127,9 +137,18 @@
       const consoleRequests = new Set();
       const botStorageKey = (key) => `${key}:${consoleAppid}`;
       const botApiUrl = (path, appid = consoleAppid) => {
-        const url = new URL(`/api/${path}`, location.origin);
-        if (appid) url.searchParams.set('appid', String(appid));
-        return url.pathname + url.search;
+        const raw = String(path || '');
+        const isTutorial = raw.startsWith('/tutorial-images/');
+        const url = new URL(isTutorial ? raw : `/api/${raw}`, pageOrigin);
+        if (!isTutorial && appid) url.searchParams.set('appid', String(appid));
+        const isMedia = isTutorial || url.pathname === '/api/message/media'
+          || url.pathname.startsWith('/api/message/local-media/');
+        if (!isMedia) return url.pathname + url.search;
+        const base = String(window.__MANTOU_MEDIA_BASE__ || '').trim();
+        const token = String(window.__MANTOU_MEDIA_TOKEN__ || '').trim();
+        const mediaUrl = new URL(url.pathname + url.search, base || pageOrigin);
+        if (!isTutorial && token) mediaUrl.searchParams.set('view_token', token);
+        return mediaUrl.href;
       };
       let activePanTab = null;
       let activePanObject = null;
@@ -248,7 +267,7 @@
         };
         const {botAppid, scopeCleanup, ...fetchOptions} = options;
         const requestOptions = { cache:'no-store', credentials:'same-origin', ...fetchOptions };
-        const url = new URL(`/api/${path}`, location.origin);
+        const url = new URL(`/api/${path}`, pageOrigin);
         const endpoint = url.pathname.slice('/api/'.length);
         const scoped = !['bot-profile','login','logout'].includes(endpoint);
         const requestGeneration = consoleGeneration;
@@ -3255,7 +3274,7 @@
         source = source.replace(/<@all>/gi, () => mentionToken('全体成员'));
         source = source.replace(/<@!?([A-Za-z0-9_-]{5,128})>/g, (_, id) => mentionToken(resolveMentionName(id, profiles)));
         source = source.replace(/@全体成员/g, () => mentionToken('全体成员'));
-        source = source.replace(/!\[[^\]\n]*\]\((\/tutorial-images\/(?:share-link\.jpg|search-command\.png|select-result\.png|open-book\.jpg))\)/g, (_, target) => commandToken('image', target, '图片'));
+        source = source.replace(/!\[[^\]\n]*\]\((\/tutorial-images\/(?:share-link\.jpg|search-command\.png|select-result\.png|open-book\.jpg))\)/g, (_, target) => commandToken('image', botApiUrl(target), '图片'));
         source = source.replace(/!\[[^\]\n]*\]\((https?:\/\/[^\s)]+)\)/gi, (_, target) => commandToken('image', target, '图片'));
         source = source.replace(/<qqbot-cmd-(input|enter)\b([^>]*)\/?\s*>/gi, (_, kind, attributes) => {
           const command = decodeMsgToken(msgTagAttribute(attributes, 'text'));
@@ -5410,47 +5429,60 @@
         }, 3000);
       };
       const connectMsgSse = () => {
-        if (!consoleAppid || msgState.eventSource || msgState.eventSocket || !window.EventSource || $('page-messages')?.hidden) return;
+        if (!consoleAppid || msgState.eventSource || msgState.eventSocket || $('page-messages')?.hidden) return;
+        const bridge = window.__MANTOU_PLUGIN_BRIDGE__;
+        if (!bridge || typeof bridge.subscribeSSE !== 'function') { scheduleMsgRealtimeReconnect(); return; }
         const appid = consoleAppid, generation = consoleGeneration;
-        let source;
-        try { source = new EventSource(botApiUrl('message/events', appid)); }
-        catch (_) { scheduleMsgRealtimeReconnect(); return; }
+        const source = {
+          active: true,
+          subscriptionId: '',
+          close() {
+            if (!this.active) return;
+            this.active = false;
+            if (this.subscriptionId) void bridge.unsubscribeSSE(this.subscriptionId).catch(() => {});
+          },
+        };
         msgState.eventSource = source;
         msgState.eventTransport = '';
-        source.onopen = () => {
-          if (msgState.eventSource === source) msgState.eventTransport = 'sse';
-        };
-        source.onmessage = (event) => { if (appid === consoleAppid && generation === consoleGeneration && msgState.eventSource === source) handleMsgRealtimeData(event.data); };
-        source.onerror = () => {
-          if (msgState.eventSource !== source) return;
-          source.onopen = null; source.onmessage = null; source.onerror = null;
-          try { source.close(); } catch (_) {}
+        bridge.subscribeSSE('console/events', {
+          onOpen: () => {
+            if (!source.active || msgState.eventSource !== source) return;
+            msgState.eventTransport = 'sse';
+          },
+          onMessage: (event) => {
+            if (source.active && appid === consoleAppid && generation === consoleGeneration
+              && msgState.eventSource === source) handleMsgRealtimeData(event?.parsed ?? event?.raw ?? event);
+          },
+          onClose: () => {
+            if (!source.active) return;
+            source.close();
+            if (msgState.eventSource !== source) return;
+            msgState.eventSource = null; msgState.eventTransport = '';
+            scheduleMsgRealtimeReconnect();
+          },
+          onError: () => {
+            if (!source.active) return;
+            source.close();
+            if (msgState.eventSource !== source) return;
+            msgState.eventSource = null; msgState.eventTransport = '';
+            scheduleMsgRealtimeReconnect();
+          },
+        }, {appid}).then((subscriptionId) => {
+          if (!source.active || msgState.eventSource !== source) {
+            if (subscriptionId) void bridge.unsubscribeSSE(subscriptionId).catch(() => {});
+            return;
+          }
+          source.subscriptionId = subscriptionId;
+          msgState.eventTransport = 'sse';
+        }).catch(() => {
+          if (!source.active || msgState.eventSource !== source) return;
+          source.close();
           msgState.eventSource = null; msgState.eventTransport = '';
           scheduleMsgRealtimeReconnect();
-        };
+        });
       };
       const connectMsgEvents = () => {
-        if (!consoleAppid || msgState.eventSocket || msgState.eventSource || $('page-messages')?.hidden) return;
-        const appid = consoleAppid, generation = consoleGeneration;
-        if (!window.WebSocket) { connectMsgSse(); return; }
-        const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        let socket;
-        try { socket = new WebSocket(`${wsProtocol}//${location.host}${botApiUrl('message/ws', appid)}`); }
-        catch (_) { connectMsgSse(); return; }
-        msgState.eventSocket = socket;
-        msgState.eventTransport = '';
-        socket.onopen = () => { if (msgState.eventSocket === socket) msgState.eventTransport = 'websocket'; };
-        socket.onmessage = (event) => { if (appid === consoleAppid && generation === consoleGeneration && msgState.eventSocket === socket) handleMsgRealtimeData(event.data); };
-        socket.onerror = () => {
-          // onclose 负责统一清理并切换 SSE，避免同时保持两条实时连接。
-          try { socket.close(); } catch (_) {}
-        };
-        socket.onclose = () => {
-          if (msgState.eventSocket !== socket) return;
-          msgState.eventSocket = null; msgState.eventTransport = '';
-          connectMsgSse();
-          if (!msgState.eventSource) scheduleMsgRealtimeReconnect();
-        };
+        connectMsgSse();
       };
       const fmtDayLabel = (ts) => {
         const s = String(ts || '').trim();
@@ -6980,7 +7012,7 @@
         if (!raw) return '';
         try {
           const url = new URL(raw, location.href);
-          return url.origin === location.origin && browserMediaMarkerPattern.test(url.pathname) ? url.pathname : '';
+          return url.origin === pageOrigin && browserMediaMarkerPattern.test(url.pathname) ? url.pathname : '';
         } catch (_) { return ''; }
       };
       const browserMediaDbName = 'mantou-message-media-v1';
@@ -7252,7 +7284,7 @@
           ['https://mantou-imgbed.pages.dev/file/mantou-bot/tutorial/1795514829399_open-book.jpg', 'open-book.jpg'],
         ]);
         const tutorialImage = tutorialImageUrls.get(src);
-        if (tutorialImage) return `/tutorial-images/${tutorialImage}`;
+        if (tutorialImage) return botApiUrl(`/tutorial-images/${tutorialImage}`, appid);
         try {
           const imgbedUrl = msgImgbedUrl(direct);
           if (imgbedUrl && ['image', 'avatar'].includes(mode)) return imgbedUrl;
@@ -7265,7 +7297,7 @@
           // 新版本绕过浏览器中旧版 200 占位响应，仍由服务端按 src 统一处理失败冷却。
           query.set('v', messageMediaProxyRevision);
           if (name) query.set('name', name);
-          return `/api/message/media?${query.toString()}`;
+          return botApiUrl(`message/media?${query.toString()}`, appid);
         } catch (_) { return direct; }
       };
       const mediaFileName = (media, src) => {

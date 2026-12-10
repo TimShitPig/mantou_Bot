@@ -32,21 +32,12 @@ QQ官方提及Markdown开头规则 = re.compile(r"^\s*<@[A-Za-z0-9_-]{5,128}>(?:
 
 
 def 获取帮助网页地址(配置: Any = None) -> str:
-    """延迟读取帮助网页地址，避免帮助菜单与网页模块循环导入。"""
-    try:
-        from 功能文件.页面功能 import 帮助网页
-
-        return 帮助网页.获取帮助网页地址(配置)
-    except Exception as exc:
-        logger.debug("帮助网页地址读取失败：错误类型=%s", type(exc).__name__)
-        return ""
+    """控制台现在由 AstrBot 插件页面承载，不再生成独立网页地址。"""
+    return ""
 
 
 def 附加帮助网页地址(文本: str, 配置: Any = None) -> str:
-    地址 = 获取帮助网页地址(配置)
-    if not 地址:
-        return 文本
-    return f"{文本}\n\n网页版帮助：{地址}"
+    return 文本
 
 帮助大类 = [
     {
@@ -753,19 +744,7 @@ def 按钮分行带返回(
 
 
 def 生成帮助网页按钮(配置: Any = None) -> dict[str, Any] | None:
-    地址 = 获取帮助网页地址(配置)
-    if not 地址:
-        return None
-    return {
-        "id": "help_web",
-        "render_data": {"label": "打开网页版帮助", "visited_label": "打开网页版帮助"},
-        "action": {
-            "type": 0,
-            "permission": {"type": 2},
-            "data": 地址,
-            "unsupport_tips": "请复制网页版帮助地址打开",
-        },
-    }
+    return None
 
 
 def 生成帮助大类键盘(

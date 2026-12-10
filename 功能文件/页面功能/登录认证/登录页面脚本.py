@@ -2,8 +2,18 @@
 
 登录页脚本 = r"""
     (() => {
-      const themeStorageKey = 'mantou-theme';
-      const readThemePreference = () => { try { return localStorage.getItem(themeStorageKey) === 'dark' ? 'dark' : 'light'; } catch (_) { return 'light'; } };
+      const readThemePreference = () => {
+        const bridgeStored = window.__MANTOU_THEME_PREFERENCE__;
+        if (bridgeStored === 'dark' || bridgeStored === 'light') return bridgeStored;
+        return window.__MANTOU_HOST_THEME__ === 'dark' ? 'dark' : 'light';
+      };
+      let themeSaveQueue = Promise.resolve();
+      const saveThemePreference = (theme) => {
+        window.__MANTOU_THEME_PREFERENCE__ = theme;
+        if (typeof window.__MANTOU_SAVE_THEME__ === 'function') {
+          themeSaveQueue = themeSaveQueue.catch(() => {}).then(() => window.__MANTOU_SAVE_THEME__(theme)).catch(() => {});
+        }
+      };
       const updateThemeControl = (next) => {
         const select = document.getElementById('login-theme-select');
         if (select && select.value !== next) select.value = next;
@@ -84,18 +94,17 @@
         requestedTheme = next;
         if (document.documentElement.dataset.themePreference !== next) document.documentElement.dataset.themePreference = next;
         updateThemeControl(next);
-        if (persist) {
-          try { if (localStorage.getItem(themeStorageKey) !== next) localStorage.setItem(themeStorageKey, next); } catch (_) {}
-        }
+        if (persist) saveThemePreference(next);
         if (!persist) { commitTheme(next); clearThemeUpdate(); return; }
         if (document.hidden || themeMotion?.matches) { stopThemeUpdate(); return; }
         animateTheme();
       };
+      window.addEventListener('mantou-host-theme-change', () => applyTheme(readThemePreference(), false));
       document.addEventListener('visibilitychange', () => { if (document.hidden) stopThemeUpdate(); });
       window.addEventListener('pagehide', stopThemeUpdate);
       themeMotion?.addEventListener?.('change', (event) => { if (event.matches) stopThemeUpdate(); });
       applyTheme(readThemePreference(), false);
-      document.getElementById('login-theme-select')?.addEventListener('change', (event) => applyTheme(event.target.value));
+      document.getElementById('login-theme-select')?.addEventListener('change', (event) => { window.__MANTOU_THEME_OVERRIDE__ = true; applyTheme(event.target.value); });
       const form = document.getElementById('login-form');
       const username = document.getElementById('login-username');
       const password = document.getElementById('login-password');

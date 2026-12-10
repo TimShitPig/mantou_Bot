@@ -84,6 +84,7 @@ class 帮助网页服务:
 控制台会话身份: dict[str, str] = globals().get("控制台会话身份") or {}
 控制台会话最后持久化: dict[str, float] = globals().get("控制台会话最后持久化") or {}
 控制台会话恢复排除: set[str] = globals().get("控制台会话恢复排除") or set()
+插件视图媒体令牌: dict[str, tuple[str, float]] = globals().get("插件视图媒体令牌") or {}
 控制台会话恢复任务: asyncio.Task[Any] | None = globals().get("控制台会话恢复任务")
 控制台会话认证指纹: str = globals().get("控制台会话认证指纹", "")
 _控制台会话存储锁 = globals().get("_控制台会话存储锁") or threading.RLock()
@@ -181,6 +182,11 @@ async def 机器人作用域中间件(request: web.Request, handler: Any) -> web
     if 路径 in {"/api/zlibrary-accounts/manage", "/api/zlibrary-accounts/import"}:
         request = request.clone(client_max_size=128 * 1024)
     if not 路径.startswith("/api/") or 路径 in {"/api/login", "/api/logout", "/api/bot-profile"}:
+        with 绑定机器人作用域(""):
+            return await handler(request)
+    if 路径 == "/api/plugin-view/media-token":
+        if not _请求已授权(request):
+            return _控制台错误(401, "请先登录控制台")
         with 绑定机器人作用域(""):
             return await handler(request)
     if not _请求已授权(request):
@@ -392,31 +398,31 @@ async def _后台刷新消息列表(
     },
     "help_web_domain": {
         "category": "help_web_settings",
-        "label": "帮助网页外网地址",
+        "label": "公开资源/API地址",
         "kind": "text",
         "secret": False,
     },
     "help_web_host": {
         "category": "help_web_settings",
-        "label": "帮助网页监听地址",
+        "label": "API 服务监听地址",
         "kind": "text",
         "secret": False,
     },
     "help_web_port": {
         "category": "help_web_settings",
-        "label": "帮助网页监听端口",
+        "label": "API 服务端口",
         "kind": "number",
         "secret": False,
     },
     "help_web_admin_username": {
         "category": "help_web_settings",
-        "label": "帮助网页登录账号",
+        "label": "馒头控制台登录账号",
         "kind": "text",
         "secret": False,
     },
     "help_web_admin_password": {
         "category": "help_web_settings",
-        "label": "帮助网页登录密码",
+        "label": "馒头控制台登录密码",
         "kind": "secret",
         "secret": True,
     },
@@ -1231,13 +1237,49 @@ def _取得请求会话(request: web.Request) -> str:
     return str(request.cookies.get(控制台会话Cookie名) or "").strip()
 
 
+def 创建插件视图媒体令牌(request: web.Request) -> str:
+    """为原生插件页生成短期媒体能力令牌，不授予控制台 API 权限。"""
+    会话值 = _取得请求会话(request)
+    到期时间 = 控制台会话.get(会话值)
+    if not 会话值 or 到期时间 is None or 到期时间 <= time.time():
+        return ""
+    for 令牌, (_, 令牌到期) in tuple(插件视图媒体令牌.items()):
+        if 令牌到期 <= time.time():
+            插件视图媒体令牌.pop(令牌, None)
+    令牌 = secrets.token_urlsafe(32)
+    插件视图媒体令牌[令牌] = (会话值, min(到期时间, time.time() + 8 * 60 * 60))
+    return 令牌
+
+
+def _取得插件视图媒体会话(request: web.Request) -> str:
+    """媒体资源 URL 只凭绑定到有效控制台登录态的令牌授权。"""
+    if request.method not in {"GET", "HEAD"}:
+        return ""
+    if request.path != "/api/message/media" and not request.path.startswith(
+        "/api/message/local-media/"
+    ):
+        return ""
+    令牌 = str(request.query.get("view_token") or "").strip()
+    if not 令牌:
+        return ""
+    记录 = 插件视图媒体令牌.get(令牌)
+    if not 记录:
+        return ""
+    会话值, 到期时间 = 记录
+    现在 = time.time()
+    if 到期时间 <= 现在 or 控制台会话.get(会话值, 0.0) <= 现在:
+        插件视图媒体令牌.pop(令牌, None)
+        return ""
+    return 会话值
+
+
 def _请求已授权(request: web.Request) -> bool:
     if not 控制台会话认证指纹 or not hmac.compare_digest(
         控制台会话认证指纹, 获取控制台认证指纹(_当前作用域配置())
     ):
         同步控制台会话认证(_当前作用域配置())
         return False
-    会话值 = _取得请求会话(request)
+    会话值 = _取得请求会话(request) or _取得插件视图媒体会话(request)
     if not 会话值:
         return False
     到期时间 = 控制台会话.get(会话值)
@@ -1265,7 +1307,7 @@ def _请求已授权(request: web.Request) -> bool:
 
 
 def _请求来自同源(request: web.Request) -> bool:
-    """WebSocket 只接受当前控制台页面发起的同源连接。"""
+    """浏览器写操作和实时连接只接受当前控制台页面的同源请求。"""
     来源 = str(request.headers.get("Origin") or "").strip()
     主机头 = str(request.headers.get("Host") or "").strip()
     if not 来源 or not 主机头:

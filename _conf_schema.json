@@ -30,35 +30,35 @@
         "invisible": true
       },
       "help_web_domain": {
-        "description": "帮助网页外网地址",
+        "description": "公开资源/API地址",
         "type": "string",
-        "hint": "可选。留空时插件自动使用服务器 IPv4 和监听端口生成地址；如使用域名或反向代理，可填写浏览器可访问的完整地址，例如 https://help.example.com/。",
+        "hint": "可选。馒头控制台只在 AstrBot 插件页内打开；此地址仅用于浏览器访问媒体、教程图片及 QQ 阅读开放接口。留空时自动使用服务器 IPv4 和 API 端口；使用域名或反向代理时填写浏览器可访问的完整地址。",
         "default": "",
         "invisible": true
       },
       "help_web_host": {
-        "description": "帮助网页监听地址",
+        "description": "API 服务监听地址",
         "type": "string",
         "hint": "通常保持 0.0.0.0；如果由反向代理转发到本机，请确保代理目标端口可访问。",
         "default": "0.0.0.0",
         "invisible": true
       },
       "help_web_port": {
-        "description": "帮助网页监听端口",
+        "description": "API 服务端口",
         "type": "string",
-        "hint": "默认 8090；留空域名时帮助菜单会使用 http://服务器IP:8090。",
+        "hint": "默认 8090。该端口提供 API、媒体和教程资源，不提供独立控制台页面。",
         "default": "8090"
       },
       "help_web_admin_username": {
-        "description": "帮助控制台登录账号",
+        "description": "馒头控制台登录账号",
         "type": "string",
-        "hint": "网页打开后使用此账号登录；建议只使用管理员专用账号。修改后重载插件生效。",
+        "hint": "在 AstrBot 馒头控制台插件页中使用此账号登录；建议只使用管理员专用账号。修改后重载插件生效。",
         "default": "admin"
       },
       "help_web_admin_password": {
-        "description": "帮助控制台登录密码",
+        "description": "馒头控制台登录密码",
         "type": "string",
-        "hint": "必填。网页不会回显或返回密码；请使用较长的随机密码，修改后重载插件生效。",
+        "hint": "在 AstrBot 馒头控制台插件页中使用；不会回显或返回密码，请使用较长的随机密码，修改后重载插件生效。",
         "default": ""
       }
     }
