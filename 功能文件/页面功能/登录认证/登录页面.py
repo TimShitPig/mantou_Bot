@@ -13,12 +13,14 @@ from .登录页面脚本 import 登录页脚本
   <title>管理员登录 · 馒头工作台</title>
   <script>
     (() => {
-      try {
-        const preference = localStorage.getItem('mantou-theme') === 'dark' ? 'dark' : 'light';
-        document.documentElement.dataset.themePreference = preference;
-        document.documentElement.dataset.theme = preference;
-        if (preference === 'dark') document.querySelector('meta[name="theme-color"]').content = '#141310';
-      } catch (_) { document.documentElement.dataset.theme = 'light'; }
+      const saved = window.__MANTOU_THEME_PREFERENCE__;
+      const host = window.__MANTOU_HOST_THEME__;
+      const preference = saved === 'dark' || saved === 'light'
+        ? saved : (host === 'dark' ? 'dark' : 'light');
+      document.documentElement.dataset.themePreference = preference;
+      document.documentElement.dataset.theme = preference;
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.content = preference === 'dark' ? '#141310' : '#f4efe4';
     })();
   </script>
   <style>"""

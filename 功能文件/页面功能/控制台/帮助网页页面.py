@@ -24,12 +24,14 @@ from .帮助网页脚本 import 控制台脚本
   <title>馒头控制台</title>
   <script>
     (() => {
-      try {
-        const preference = localStorage.getItem('mantou-theme') === 'dark' ? 'dark' : 'light';
-        const dark = preference === 'dark';
-        document.documentElement.dataset.themePreference = preference;
-        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-      } catch (_) {}
+      const saved = window.__MANTOU_THEME_PREFERENCE__;
+      const host = window.__MANTOU_HOST_THEME__;
+      const preference = saved === 'dark' || saved === 'light'
+        ? saved : (host === 'dark' ? 'dark' : 'light');
+      document.documentElement.dataset.themePreference = preference;
+      document.documentElement.dataset.theme = preference;
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.content = preference === 'dark' ? '#141310' : '#f4efe4';
     })();
   </script>
   <style>"""
