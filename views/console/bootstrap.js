@@ -1,8 +1,59 @@
 const bridge = window.AstrBotPluginView;
 const mount = document.getElementById('mantou-plugin-page');
 
+const copyAttributes = (target, source) => {
+  for (const attribute of [...target.attributes]) target.removeAttribute(attribute.name);
+  for (const attribute of [...source.attributes]) target.setAttribute(attribute.name, attribute.value);
+};
+
+const executeScript = async (source, parent) => {
+  const script = document.createElement('script');
+  for (const attribute of [...source.attributes]) script.setAttribute(attribute.name, attribute.value);
+  if (source.src || source.getAttribute('src')) {
+    await new Promise((resolve, reject) => {
+      script.addEventListener('load', resolve, {once:true});
+      script.addEventListener('error', () => reject(new Error('console_script_load_failed')), {once:true});
+      parent.appendChild(script);
+    });
+    return;
+  }
+  script.textContent = source.textContent || '';
+  parent.appendChild(script);
+};
+
+const mountPage = async (html) => {
+  const parsed = new DOMParser().parseFromString(html, 'text/html');
+  if (!parsed?.documentElement || !parsed.head || !parsed.body) throw new Error('page_markup_invalid');
+
+  copyAttributes(document.documentElement, parsed.documentElement);
+  if (parsed.title) document.title = parsed.title;
+
+  const headScripts = [...parsed.head.querySelectorAll('script')];
+  const bodyScripts = [...parsed.body.querySelectorAll('script')];
+  const head = parsed.head.cloneNode(true);
+  const body = parsed.body.cloneNode(true);
+  head.querySelectorAll('script').forEach((script) => script.remove());
+  body.querySelectorAll('script').forEach((script) => script.remove());
+  document.head.replaceChildren(...[...head.childNodes]);
+  copyAttributes(document.body, parsed.body);
+  document.body.replaceChildren(...[...body.childNodes]);
+
+  for (const script of [...headScripts, ...bodyScripts]) {
+    await executeScript(script, script.parentElement?.tagName === 'HEAD' ? document.head : document.body);
+  }
+};
+
+const showLoadError = (text) => {
+  const message = document.createElement('main');
+  message.id = 'mantou-plugin-page';
+  message.setAttribute('aria-live', 'polite');
+  message.style.cssText = 'font:16px system-ui;padding:2rem;color:#34413b';
+  message.textContent = text;
+  document.body.replaceChildren(message);
+};
+
 if (!bridge) {
-  mount.textContent = '当前 AstrBot 版本未提供插件页 Bridge，请升级 AstrBot 后重试。';
+  showLoadError('当前 AstrBot 版本未提供插件页 Bridge，请升级 AstrBot 后重试。');
 } else {
   try {
     const context = await bridge.ready();
@@ -37,10 +88,8 @@ if (!bridge) {
     if (!page || typeof page.html !== 'string' || !page.html) throw new Error('page_unavailable');
     window.__MANTOU_MEDIA_BASE__ = String(page.media_base || '').replace(/\/$/, '');
     window.__MANTOU_MEDIA_TOKEN__ = String(page.media_token || '');
-    document.open();
-    document.write(page.html);
-    document.close();
+    await mountPage(page.html);
   } catch (_) {
-    mount.textContent = '控制台暂时无法加载，请刷新 AstrBot 插件页。';
+    showLoadError('控制台暂时无法加载，请刷新 AstrBot 插件页。');
   }
 }
