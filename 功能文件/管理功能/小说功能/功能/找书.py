@@ -1472,9 +1472,10 @@ async def _请求番茄搜索页(
         except 番茄小说.番茄小说搜索错误 as 异常:
             if not 异常.retryable or 尝试 == 2:
                 logger.warning(
-                    "找书番茄搜索失败：stage=%s, category=%s, reason=%s, http_status=%d, code=%s, response_bytes=%s, offset=%d, attempts=%d",
+                    "找书番茄搜索失败：stage=%s, category=%s, reason=%s, http_status=%d, code=%s, response_bytes=%s, offset=%d, attempts=%d, protocol=%s, source=%s",
                     异常.stage, 异常.category, 异常.reason, 异常.http_status, 异常.code,
-                    异常.response_bytes, 偏移, 尝试 + 1,
+                    异常.response_bytes, 偏移, 尝试 + 1, 异常.protocol,
+                    getattr(番茄小说, "__file__", "unknown"),
                 )
                 raise _找书平台查询错误(异常.category) from None
             延迟 = 0.2 * (尝试 + 1)
@@ -3009,7 +3010,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v41-fanqie-novel-search-only", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v42-fanqie-book-tab-signature", 书耽账号,
     )
 
     现在 = time.monotonic()

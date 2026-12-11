@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，控制台集成在 AstrBot 工作台插件页中，并提供 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.616-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.617-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.616 |
+| 版本 | v6.1.617 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -20,7 +20,7 @@
 
 番茄小说与番茄畅听分别参加聚合找书，结果不互相合并；共用原有“番茄”开关，不增加新开关。`番茄找关键词` 只搜索小说 App，`番茄畅听找关键词` 只搜索畅听 App。畅听复用原有 App 搜索签名和分页，并接续同书目录预检与选书下载；一个来源失败仍保留另一个来源已取得的有效结果。
 
-番茄小说找书使用已实测可用的小说 App 搜索 GET（`aid=1967`），读取 `data.ret_data` 并按返回偏移分页；搜索不依赖游客注册、设备标识、Cookie 或签名。请求、排队和分页共用十秒预算，结果按真实书号接续原目录预检与下载；详情和正文仍沿用原有下载流程。搜索失败日志用固定 `reason` 区分空响应、JSON、书卡与分页异常，并保留已收到的 HTTP 状态、业务码和响应字节数；不输出响应原文或设备票据。
+番茄小说找书使用小说 App 的“书籍”页 GET（`aid=1967`、`tab_type=1`），读取唯一书籍标签中的 `book_data` 并按 `passback` 分页，不使用频道推荐搜索代替。独立游客初始化只保留进程内由服务端返回的身份，不复制参考脚本的设备编号或登录凭据；GET 签名按空正文的 MD5 摘要继续计算，不把零字节数组当成摘要。请求、排队和分页共用十秒预算，结果按真实书号接续原目录预检与下载；详情和正文仍沿用原有下载流程。搜索失败日志保留固定 `reason`、HTTP 状态、业务码、字节数及协议修订 `1967-book-tab-v2`，并在后端记录实际模块路径，方便区分旧部署；不输出响应原文或设备票据。
 
 ## QQ 官方接口频率
 
