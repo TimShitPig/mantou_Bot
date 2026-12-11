@@ -1907,6 +1907,7 @@ _番茄阅读搜索状态 = globals().get("_番茄阅读搜索状态", {})
 
 class 番茄小说搜索错误(RuntimeError):
     protocol = "1967-common-tab-v3"
+    空响应诊断 = ""
 
     def __init__(
         self, category: str, *, stage: str = "search", http_status: int = 0,
@@ -1932,6 +1933,34 @@ class 番茄小说搜索错误(RuntimeError):
         self.response_bytes = (
             response_bytes if type(response_bytes) is int and response_bytes >= 0 else None
         )
+
+    @classmethod
+    def 空响应(cls, 阶段: str, 响应: Any) -> 番茄小说搜索错误:
+        # iter_chunked 结束后才调用；不再读流，不把响应对象或原始头带出本次请求。
+        错误 = cls(
+            "invalid_response", stage=阶段, http_status=响应.status,
+            reason="empty_body", response_bytes=0,
+        )
+        头 = getattr(响应, "headers", {})
+        长度 = 头.get("Content-Length", "")
+        声明长度 = int(长度) if re.fullmatch(r"[0-9]{1,19}", 长度) else None
+        编码 = 头.get("Content-Encoding", "identity").strip().lower()
+        if 编码 not in {"identity", "gzip", "deflate", "br", "zstd"}:
+            编码 = "other"
+        传输 = 头.get("Transfer-Encoding", "").strip().lower()
+        if 传输:
+            传输 = "chunked" if 传输 == "chunked" else "other"
+        else:
+            传输 = "length" if 声明长度 is not None else "unspecified"
+        # 旧版 aiohttp 不提供解压前计数。不能拿解压后的 0 或声明长度代替实测值。
+        原始字节数 = getattr(响应.content, "total_raw_bytes", None)
+        if type(原始字节数) is not int or 原始字节数 < 0:
+            原始字节数 = None
+        错误.空响应诊断 = (
+            f", raw_bytes={原始字节数}, content_length={声明长度}"
+            f", content_encoding={编码}, transfer={传输}"
+        )
+        return 错误
 
 
 def _番茄阅读数字(值: Any) -> int | None:
@@ -2138,10 +2167,7 @@ async def _番茄阅读搜索JSON(
                         reason="response_too_large", response_bytes=字节数,
                     )
             if not 原文:
-                raise 番茄小说搜索错误(
-                    "invalid_response", stage=阶段, http_status=状态,
-                    reason="empty_body", response_bytes=字节数,
-                )
+                raise 番茄小说搜索错误.空响应(阶段, 响应)
             try:
                 data = json.loads(原文)
             except (ValueError, UnicodeError, RecursionError) as 异常:
