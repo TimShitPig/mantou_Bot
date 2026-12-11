@@ -1510,18 +1510,20 @@ async def 搜索番茄(
         if 清理搜索关键词(关键词).casefold() == 清理搜索关键词(原始关键词).casefold()
         else ""
     )
+    畅听搜索ID = ""
     while len(结果) < 需要数量 and 偏移 < 60:
         try:
             if 搜索平台 == "番茄畅听":
                 try:
                     data = await 番茄小说.搜索番茄畅听小说(
-                        session, 关键词, 偏移=偏移, 每批=每批, 截止时间=搜索截止,
+                        session, 关键词, 偏移=偏移, 每批=每批,
+                        截止时间=搜索截止, 搜索ID=畅听搜索ID,
                     )
                 except 番茄小说.番茄畅听搜索错误 as 异常:
                     logger.warning(
-                        "找书番茄畅听搜索失败：stage=%s, category=%s, reason=%s, http_status=%d, code=%s, response_bytes=%s, offset=%d",
+                        "找书番茄畅听搜索失败：stage=%s, category=%s, reason=%s, http_status=%d, code=%s, response_bytes=%s, offset=%d, attempts=%d",
                         异常.stage, 异常.category, 异常.reason, 异常.http_status,
-                        异常.code, 异常.response_bytes, 偏移,
+                        异常.code, 异常.response_bytes, 偏移, 异常.attempts,
                     )
                     raise _找书平台查询错误(异常.category) from None
                 except asyncio.TimeoutError:
@@ -1537,6 +1539,10 @@ async def 搜索番茄(
             rows = 页数据.get("search_data") if isinstance(页数据, dict) else None
             if not isinstance(rows, list):
                 raise _找书平台查询错误("invalid_response")
+            if 搜索平台 == "番茄畅听":
+                新搜索ID = 页数据.get("search_id")
+                if isinstance(新搜索ID, str) and 新搜索ID:
+                    畅听搜索ID = 新搜索ID
         except _找书平台查询错误:
             if not 结果:
                 raise
@@ -3003,7 +3009,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v37-fanqie-listen-independent", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v40-fanqie-app-search-endpoint", 书耽账号,
     )
 
     现在 = time.monotonic()
