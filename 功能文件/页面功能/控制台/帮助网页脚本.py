@@ -4162,8 +4162,21 @@
         if (Date.now() - botProfileLoadedAt < 60000) return;
         botProfileDetailsController?.abort();
         botProfileRequest = (async () => {
+          const controller = new AbortController();
+          let timeoutId = null;
           try {
-            const data = await api('bot-profile?summary=1');
+            const timeout = new Promise((_, reject) => {
+              timeoutId = setTimeout(() => {
+                controller.abort();
+                const error = new Error('机器人列表读取超时，请点击刷新列表重试。');
+                error.name = 'TimeoutError';
+                reject(error);
+              }, 15000);
+            });
+            const data = await Promise.race([
+              api('bot-profile?summary=1', {signal:controller.signal}),
+              timeout,
+            ]);
             applyBotProfiles(normalizedBotProfiles(data), true);
             botProfileLoadedAt = Date.now();
             if (data.version) $('console-version').textContent = `v${data.version}`;
@@ -4171,7 +4184,10 @@
             if (window.msgBotProfiles?.length) void loadBotProfileDetails();
           } catch (error) {
             if (error.status === 401) showAuthError(error);
-            else if (!consoleAppid) showBotPicker('机器人列表读取失败，请点击刷新列表重试。');
+            else if (!consoleAppid) showBotPicker(error.name === 'TimeoutError'
+              ? error.message : '机器人列表读取失败，请点击刷新列表重试。');
+          } finally {
+            if (timeoutId !== null) clearTimeout(timeoutId);
           }
         })().finally(() => { botProfileRequest = null; });
         return botProfileRequest;
