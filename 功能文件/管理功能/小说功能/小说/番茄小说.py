@@ -1893,9 +1893,9 @@ def http_json_bytes(
 # 签名/TTEncrypt 适配自用户提供的 fanqie_standalone.py；
 # Jees996/fanqie-novel-downloader，MIT，Copyright (c) 2026 xian lee。
 # 完整许可见 LICENSE；只移植搜索闭包，不读取参考项目的设备/账号缓存。
-_番茄阅读版本 = "74132"
-_番茄阅读版本名 = "7.4.1.32"
-_番茄阅读渠道 = "xiaomi_1967_64"
+_番茄阅读版本 = "70132"
+_番茄阅读版本名 = "7.0.1.32"
+_番茄阅读渠道 = "43536163a"
 _番茄阅读签名密钥 = bytes.fromhex(
     "ac1adaae95a7af94a5114ab3b3a97dd80050aa0a39314c40528caec95256c28c"
 )
@@ -2258,18 +2258,21 @@ def _解析番茄阅读搜索页(
     if not isinstance(tab.get("data"), list):
         raise 无效响应("tab_data_type")
     还有 = tab.get("has_more")
-    下一偏移 = _番茄阅读数字(tab.get("next_offset"))
+    下一偏移 = _番茄阅读数字(tab.get("passback"))
     if type(还有) is not bool:
         raise 无效响应("has_more_type")
-    if 还有 and 下一偏移 is None:
-        raise 无效响应("next_offset_type")
-    if 还有 and 下一偏移 <= 偏移:
-        raise 无效响应("next_offset_not_advanced")
     if tab["data"] and not any(isinstance(卡片, dict) and 卡片 for 卡片 in tab["data"]):
         raise 无效响应("book_items_invalid")
+    数据块 = tab["data"]
+    书籍数据块 = [
+        卡片 for 卡片 in 数据块
+        if isinstance(卡片, dict) and 卡片.get("show_type") == 110
+    ]
+    if 书籍数据块:
+        数据块 = 书籍数据块
     书籍 = []
     无效书目 = False
-    for 卡片 in tab["data"]:
+    for 卡片 in 数据块:
         if not isinstance(卡片, dict):
             continue
         明细 = 卡片.get("book_data")
@@ -2293,11 +2296,15 @@ def _解析番茄阅读搜索页(
                 无效书目 = True
                 continue
             # book_data 是逐书数据；外层可能是作者/系列卡，不能用其泛 ID 覆盖书号。
-            书名 = 项.get("book_name") or 项.get("title")
+            书名 = 项.get("book_name") or 项.get("original_book_name") or 项.get("title")
             if not isinstance(书名, str) or not 书名.strip():
                 无效书目 = True
                 continue
             书籍.append({"book": {**项, "book_id": 编号}})
+    if 还有 and 下一偏移 is None:
+        下一偏移 = 偏移 + max(len(书籍), 1)
+    if 还有 and 下一偏移 <= 偏移:
+        raise 无效响应("next_offset_not_advanced")
     if not 书籍 and 无效书目:
         raise 无效响应("book_items_invalid")
     return {"code": 0, "data": {
@@ -2317,9 +2324,8 @@ async def 异步获取番茄小说搜索页(
         "os_version": 设备["os_version"], "device_type": 设备["device_model"],
         "device_brand": 设备["device_brand"],
         "update_version_code": _番茄阅读版本, "manifest_version_code": _番茄阅读版本,
-        "pv_player": _番茄阅读版本, "query": 关键词, "offset": str(偏移),
-        "count": str(每批), "tab_type": "1", "search_source": "1",
-        "bookshelf_search_plan": "4", "bookstore_tab": "2", "tab_name": "store",
+        "pv_player": _番茄阅读版本, "query": 关键词, "passback": str(偏移),
+        "selected_items": "", "tab_type": "1",
     }
     url = "https://reading.snssdk.com/reading/bookapi/search/tab/v?" + urllib.parse.urlencode(参数)
     响应诊断 = {}
