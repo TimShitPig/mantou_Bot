@@ -3714,32 +3714,18 @@ def 读取全部群信息(appid: str = "") -> list[dict[str, Any]]:
         _关闭连接(连接)
 
 
+# 与历史查询及会话摘要的前 20 列同序，所有行共用，不为每次取值重建映射。
+_消息基础列名 = (
+    "id", "会话标识", "消息类型", "appid", "message_id", "user_id", "nickname",
+    "content", "timestamp", "ts", "is_self", "source", "recalled", "media",
+    "reference_id", "refidx", "avatar", "raw_message", "member_role", "msg_seq",
+)
+
+
 def _行转记录(行: Any) -> dict[str, Any]:
     """MySQL 行转消息记录；兼容元组游标（默认）与字典游标。列顺序见建表语句。"""
     def 取值(索引: int, 默认值: str = "") -> str:
-        字段映射 = {
-            0: ("id",),
-            1: ("会话标识",),
-            2: ("消息类型",),
-            3: ("appid",),
-            4: ("message_id",),
-            5: ("user_id",),
-            6: ("nickname",),
-            7: ("content",),
-            8: ("timestamp",),
-            9: ("ts",),
-            10: ("is_self",),
-            11: ("source",),
-            12: ("recalled",),
-            13: ("media",),
-            14: ("reference_id",),
-            15: ("refidx",),
-            16: ("avatar",),
-            17: ("raw_message",),
-            18: ("member_role",),
-            19: ("msg_seq",),
-        }
-        值 = _行字段(行, 索引, *字段映射.get(索引, ()), 默认值=None)
+        值 = _行字段(行, 索引, _消息基础列名[索引], 默认值=None)
         return str(值 if 值 is not None else 默认值)
 
     try:

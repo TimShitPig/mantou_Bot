@@ -4,6 +4,7 @@ import asyncio
 import base64
 import copy
 import contextvars
+from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import hashlib
@@ -105,9 +106,13 @@ _控制台执行器锁 = globals().get("_控制台执行器锁") or threading.Lo
 控制台执行器最大并发数 = 4
 消息列表缓存秒数 = 3.0
 消息列表缓存最大条目 = 64
-消息列表缓存: dict[tuple[str, str, int, int, str | None], tuple[float, dict[str, Any]]] = globals().get("消息列表缓存") or {}
-消息列表缓存锁: dict[tuple[str, str, int, int, str | None], asyncio.Lock] = globals().get("消息列表缓存锁") or {}
-消息列表后台刷新: set[tuple[str, str, int, int, str | None]] = globals().get("消息列表后台刷新") or set()
+消息列表缓存字节上限 = 16 * 1024 * 1024
+_列表键 = tuple[str, str, int, int, str]
+# 重载时丢弃旧版可变字典及旧作用域快照，只缓存已编码的列表正文。
+消息列表缓存: dict[_列表键, tuple[float, bytes]] = {}
+消息查询任务: dict[tuple[Any, ...], asyncio.Task[bytes | None]] = {}
+
+
 def _清理旧消息列表昵称任务() -> None:
     """停用旧版补名任务，等旧协程及完成回调退出后移除兼容引用。"""
     模块状态 = globals()
@@ -146,9 +151,6 @@ def _清理旧消息列表昵称任务() -> None:
 
 _清理旧消息列表昵称任务()
 消息列表缓存版本 = int(globals().get("消息列表缓存版本", 0) or 0) + 1
-消息历史查询任务: dict[tuple[Any, ...], asyncio.Task[Any]] = (
-    globals().get("消息历史查询任务") or {}
-)
 实时连接任务: set[asyncio.Task[Any]] = globals().get("实时连接任务") or set()
 _媒体代理会话: ClientSession | None = globals().get("_媒体代理会话")
 群状态刷新任务: dict[tuple[str, str, str], asyncio.Task[Any]] = globals().get("群状态刷新任务") or {}
@@ -215,6 +217,9 @@ async def 机器人作用域中间件(request: web.Request, handler: Any) -> web
     request["机器人AppID"] = appid
     with 绑定机器人作用域(appid):
         响应 = await handler(request)
+    # 仅跳过已在工作线程核对作用域并编码的成功响应；错误及其他接口照常补 AppID。
+    if isinstance(响应, web.Response) and 响应.get("_消息响应AppID") == appid:
+        return 响应
     if isinstance(响应, web.Response) and 响应.content_type == "application/json" and 响应.body:
         try:
             内容 = json.loads(响应.body)
@@ -248,6 +253,7 @@ async def _控制台线程执行(函数: Any, *参数: Any, **关键字参数: A
 def 关闭控制台执行器() -> None:
     """停止网页服务时释放独立执行器，重载后重新建立。"""
     global _控制台执行器
+    清理消息列表缓存()
     with _控制台执行器锁:
         执行器 = _控制台执行器
         _控制台执行器 = None
@@ -283,6 +289,7 @@ async def 关闭媒体代理会话() -> None:
 
 async def 停止实时连接() -> None:
     """在插件重载前主动关闭 SSE/WebSocket，避免 runner.cleanup 等待长连接超时。"""
+    清理消息列表缓存()
     当前任务 = asyncio.current_task()
     待取消 = [
         任务
@@ -313,57 +320,73 @@ def 清理消息列表缓存() -> None:
     global 消息列表缓存版本
     消息列表缓存版本 += 1
     消息列表缓存.clear()
-    _清理消息列表缓存锁()
 
 
-def _清理消息列表缓存锁() -> None:
-    """回收已失效请求的空闲锁，避免不同搜索条件长期累积。"""
-    有效缓存键 = set(消息列表缓存)
-    for 缓存键, 锁 in list(消息列表缓存锁.items()):
-        if 缓存键 in 有效缓存键 or 缓存键 in 消息列表后台刷新:
-            continue
-        try:
-            被占用 = bool(锁.locked())
-        except Exception:
-            被占用 = False
-        if not 被占用:
-            消息列表缓存锁.pop(缓存键, None)
+def _编码消息响应(结果: dict[str, Any], appid: str) -> bytes:
+    if not appid or 结果.get("appid") != appid:
+        raise ValueError("消息查询作用域不一致")
+    内容 = {"ok": True, **结果}
+    try:
+        return json.dumps(内容, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        # 兼容历史预览中的孤立代理字符，沿用 JSON 转义，不丢弃字符。
+        return json.dumps(内容).encode("ascii")
 
 
-def _写入消息列表缓存(
-    缓存键: tuple[str, str, int, int, str | None], 结果: dict[str, Any], 缓存版本: int
-) -> None:
-    if 缓存版本 != 消息列表缓存版本:
-        return
-    if 缓存键 not in 消息列表缓存 and len(消息列表缓存) >= 消息列表缓存最大条目:
-        最旧键 = min(消息列表缓存, key=lambda key: 消息列表缓存[key][0])
-        消息列表缓存.pop(最旧键, None)
-    消息列表缓存[缓存键] = (time.monotonic(), copy.deepcopy(结果))
-    _清理消息列表缓存锁()
+def _消息响应(正文: bytes, appid: str) -> web.Response:
+    # 共享不可变正文，不共享请求头、压缩状态和连接。
+    响应 = web.Response(
+        body=正文, content_type="application/json", charset="utf-8",
+        headers={"Cache-Control": "no-store"},
+        zlib_executor_size=256 * 1024, zlib_executor=_获取控制台执行器(),
+    )
+    响应["_消息响应AppID"] = appid
+    return 响应
 
 
-async def _构建消息列表(
-    过滤: str, 搜索: str, 页码: int, 每页: int, appid: str | None = None
-) -> dict[str, Any]:
+def _合并消息查询(
+    键: tuple[Any, ...], 查询: Callable[[], Coroutine[Any, Any, bytes | None]],
+) -> asyncio.Task[bytes | None]:
+    """只合并同一代、同一作用域的在途查询；取消单个请求不影响其他等待者。"""
+    任务 = 消息查询任务.get(键)
+    if 任务 is not None and not 任务.done():
+        return 任务
+    任务 = asyncio.create_task(查询(), name="控制台消息查询")
+    消息查询任务[键] = 任务
+    控制台后台任务.add(任务)
+
+    def 查询结束(已完成: asyncio.Task[Any]) -> None:
+        if 消息查询任务.get(键) is 已完成:
+            消息查询任务.pop(键, None)
+        控制台后台任务.discard(已完成)
+        if not 已完成.cancelled() and (错误 := 已完成.exception()) is not None:
+            logger.debug("控制台消息查询失败：错误类型=%s", type(错误).__name__)
+
+    任务.add_done_callback(查询结束)
+    return 任务
+
+
+async def _刷新消息列表(键: _列表键, 版本: int) -> bytes:
     from 功能文件.管理功能.基础功能 import 消息记录
 
-    结果 = await _控制台线程执行(
-        消息记录.获取聊天列表, 过滤, 搜索, 页码, 每页, appid
-    )
-    return 结果
+    def 查询() -> bytes:
+        return _编码消息响应(消息记录.获取聊天列表(*键), 键[-1])
 
+    正文 = await _控制台线程执行(查询)
+    if 版本 != 消息列表缓存版本:
+        return 正文
+    # 按写入顺序淘汰。超大列表仍完整返回，但不挤掉其他机器人的缓存。
+    消息列表缓存.pop(键, None)
+    if len(正文) <= 消息列表缓存字节上限:
+        总大小 = len(正文) + sum(len(数据) for _, 数据 in 消息列表缓存.values())
+        while 消息列表缓存 and (
+            len(消息列表缓存) >= 消息列表缓存最大条目 or 总大小 > 消息列表缓存字节上限
+        ):
+            _, 旧正文 = 消息列表缓存.pop(next(iter(消息列表缓存)))
+            总大小 -= len(旧正文)
+        消息列表缓存[键] = (time.monotonic(), 正文)
+    return 正文
 
-async def _后台刷新消息列表(
-    缓存键: tuple[str, str, int, int, str | None], 过滤: str, 搜索: str, 页码: int, 每页: int,
-    缓存版本: int, appid: str | None = None,
-) -> None:
-    try:
-        结果 = await _构建消息列表(过滤, 搜索, 页码, 每页, appid)
-        _写入消息列表缓存(缓存键, 结果, 缓存版本)
-    except Exception as exc:
-        logger.debug("帮助控制台消息列表后台刷新失败：错误类型=%s", type(exc).__name__)
-    finally:
-        消息列表后台刷新.discard(缓存键)
 
 插件配置字段定义: dict[str, dict[str, Any]] = {
     "image_host_token": {
@@ -4482,6 +4505,8 @@ async def _处理消息聊天列表(request: web.Request) -> web.Response:
     if not _请求已授权(request):
         return _控制台错误(401, "请先登录控制台")
     数据 = await _读取请求JSON(request)
+    if 网页服务启动状态 is False:
+        return _控制台错误(503, "控制台服务暂不可用")
     过滤 = str((数据 or {}).get("filter") or "all")
     搜索 = str((数据 or {}).get("search") or "")
     try:
@@ -4493,80 +4518,57 @@ async def _处理消息聊天列表(request: web.Request) -> web.Response:
         每页 = 0 if 原始每页 <= 0 else min(100, 原始每页)
     except (TypeError, ValueError):
         每页 = 50
-    appid = str((数据 or {}).get("appid") or "").strip() if "appid" in (数据 or {}) else None
-    if appid is not None and appid and not re.fullmatch(r"[0-9]{4,32}", appid):
+    appid = str((数据 or {}).get("appid") or "").strip()
+    if not re.fullmatch(r"[0-9]{4,32}", appid):
         return _控制台错误(400, "会话参数无效")
-    页码 = max(1, 页码)
-    缓存键 = (过滤, 搜索, 页码, 每页, appid)
-    当前时间 = time.monotonic()
+    缓存键 = (过滤, 搜索, max(1, 页码), 每页, appid)
     缓存项 = 消息列表缓存.get(缓存键)
-    if 缓存项:
-        缓存时间, 缓存结果 = 缓存项
-        if 当前时间 - 缓存时间 >= 消息列表缓存秒数 and 缓存键 not in 消息列表后台刷新:
-            消息列表后台刷新.add(缓存键)
-            asyncio.create_task(_后台刷新消息列表(缓存键, 过滤, 搜索, 页码, 每页, 消息列表缓存版本, appid))
-        return web.json_response(
-            {"ok": True, **缓存结果},
-            headers={"Cache-Control": "no-store"},
-        )
+    if 缓存项 and time.monotonic() - 缓存项[0] < 消息列表缓存秒数:
+        return _消息响应(缓存项[1], appid)
     try:
-        锁 = 消息列表缓存锁.setdefault(缓存键, asyncio.Lock())
-        async with 锁:
-            缓存项 = 消息列表缓存.get(缓存键)
-            if 缓存项:
-                结果 = 缓存项[1]
-            else:
-                缓存版本 = 消息列表缓存版本
-                结果 = await _构建消息列表(过滤, 搜索, 页码, 每页, appid)
-                _写入消息列表缓存(缓存键, 结果, 缓存版本)
-        return web.json_response({"ok": True, **结果}, headers={"Cache-Control": "no-store"})
+        版本 = 消息列表缓存版本
+        任务 = _合并消息查询(("列表", 版本, 缓存键), lambda: _刷新消息列表(缓存键, 版本))
+        # 已有列表先响应，过期只发起一次后台刷新；首次读取才等待。
+        正文 = 缓存项[1] if 缓存项 else await asyncio.shield(任务)
+        if 正文 is None:
+            return _控制台错误(500, "消息列表暂时不可用")
+        return _消息响应(正文, appid)
     except Exception as exc:
         logger.warning("帮助控制台消息列表读取失败：错误类型=%s", type(exc).__name__)
         return _控制台错误(500, "消息列表暂时不可用")
-    finally:
-        _清理消息列表缓存锁()
 
 
 async def _合并查询消息历史(
     会话标识: str, 类型: str, before_date: str, limit: int, before_id: int,
     appid: str = "", 引用标识: str = "", after_id: int = 0, 历史窗口: bool = False,
     *, before_message_id: str = "", after_message_id: str = "", 仅撤回: bool = False,
-) -> dict[str, Any] | None:
-    """相同历史请求共享正在执行的查询，完成后立即释放，不缓存历史结果。"""
+) -> bytes | None:
+    """查询、媒体脱敏及编码只做一次；完成后不缓存历史。"""
     from 功能文件.管理功能.基础功能 import 消息记录
 
-    # 网页发送/撤回等写操作会推进版本，新请求不能加入写操作前的查询。
     键 = (
-        会话标识, 类型, before_date, limit, before_id, appid, 引用标识, after_id, 历史窗口,
-        before_message_id, after_message_id, 仅撤回, 消息列表缓存版本,
+        "历史", 消息列表缓存版本, 会话标识, 类型, before_date, limit, before_id, appid,
+        引用标识, after_id, 历史窗口, before_message_id, after_message_id, 仅撤回,
     )
-    任务 = 消息历史查询任务.get(键)
-    if 任务 is None or 任务.done():
-        查询 = (
-            _控制台线程执行(
-                消息记录.获取引用定位历史, 会话标识, 类型, appid, limit, 引用标识, before_id, after_id,
+
+    def 查询() -> bytes | None:
+        if 历史窗口 or 仅撤回:
+            结果 = 消息记录.获取引用定位历史(
+                会话标识, 类型, appid, limit, 引用标识, before_id, after_id,
                 before_message_id, after_message_id, **({"仅撤回": True} if 仅撤回 else {}),
             )
-            if 历史窗口 or 仅撤回 else
-            _控制台线程执行(消息记录.获取消息历史, 会话标识, 类型, before_date, limit, before_id, appid)
-        )
-        任务 = asyncio.create_task(
-            查询,
-            name="控制台历史查询",
-        )
-        消息历史查询任务[键] = 任务
-        控制台后台任务.add(任务)
+        else:
+            结果 = 消息记录.获取消息历史(会话标识, 类型, before_date, limit, before_id, appid)
+        if 结果 is None:
+            return None
+        for 消息项 in 结果.get("messages") or []:
+            if isinstance(消息项, dict) and isinstance(消息项.get("media"), dict):
+                from 功能文件.管理功能.基础功能 import 图床媒体归档
+                媒体 = 图床媒体归档.构造网页媒体字段(消息项["media"])
+                消息项["media"] = 消息记录.清理网页媒体内部字段(媒体)
+        return _编码消息响应(结果, appid)
 
-        def 查询结束(已完成: asyncio.Task[Any]) -> None:
-            if 消息历史查询任务.get(键) is 已完成:
-                消息历史查询任务.pop(键, None)
-            控制台后台任务.discard(已完成)
-            # 所有网页请求取消后仍要取走异常，避免留下无人接收的任务异常。
-            if not 已完成.cancelled():
-                已完成.exception()
-
-        任务.add_done_callback(查询结束)
-    # 切换群聊取消某个 HTTP 请求时，其他正在等待的标签页继续使用同一查询。
+    任务 = _合并消息查询(键, lambda: _控制台线程执行(查询))
     return await asyncio.shield(任务)
 
 
@@ -4574,6 +4576,8 @@ async def _处理消息历史(request: web.Request) -> web.Response:
     if not _请求已授权(request):
         return _控制台错误(401, "请先登录控制台")
     数据 = await _读取请求JSON(request)
+    if 网页服务启动状态 is False:
+        return _控制台错误(503, "控制台服务暂不可用")
     会话标识 = str((数据 or {}).get("chat_id") or "").strip()
     类型 = str((数据 or {}).get("chat_type") or "group")
     before_date = str((数据 or {}).get("before_date") or "")
@@ -4622,22 +4626,17 @@ async def _处理消息历史(request: web.Request) -> web.Response:
     try:
         from 功能文件.管理功能.基础功能 import 消息记录
 
-        结果 = await _合并查询消息历史(
+        正文 = await _合并查询消息历史(
             会话标识, 类型, before_date, limit, before_id, appid, 引用标识, after_id, 历史窗口,
             before_message_id=before_message_id, after_message_id=after_message_id, 仅撤回=仅撤回,
         )
-        if 结果 is None:
+        if 正文 is None:
             return _控制台错误(404, "原消息未保存或已删除")
-        for 消息项 in 结果.get("messages") or []:
-            if isinstance(消息项, dict) and isinstance(消息项.get("media"), dict):
-                from 功能文件.管理功能.基础功能 import 图床媒体归档
-                消息项["media"] = 图床媒体归档.构造网页媒体字段(消息项["media"])
-                消息项["media"] = 消息记录.清理网页媒体内部字段(消息项["media"])
         try:
             消息记录.安排待处理群信息刷新()
         except Exception:
             pass
-        return web.json_response({"ok": True, **结果}, headers={"Cache-Control": "no-store"})
+        return _消息响应(正文, appid)
     except Exception as exc:
         logger.warning("帮助控制台消息历史读取失败：错误类型=%s", type(exc).__name__)
         return _控制台错误(500, "消息历史暂时不可用")

@@ -905,15 +905,20 @@ def _规范化聊天摘要(记录: dict[str, Any]) -> dict[str, Any]:
         记录["is_self"] = True
         if not str(记录.get("nickname") or "").strip():
             记录["nickname"] = "机器人" if 来源.startswith("bot_") else "我"
-    原始消息 = _解析消息结构(记录.get("raw_message"))
+    原文 = 记录.get("raw_message")
+    原始消息 = _解析消息结构(原文)
+    时间来源 = 原始消息 if isinstance(原文, str) and isinstance(原始消息, dict) else 原文
+    # 首尾拼接的摘要可能不是完整 JSON，避免每个字段各自再尝试解析一次。
+    if 原始消息 is None:
+        原始消息 = {} if isinstance(原文, str) else 原文
     _补充记录机器人状态(记录, 原始消息)
     _补充记录昵称状态(记录, 原始消息)
-    _更新消息提及资料(记录, 原始消息 or 记录.get("raw_message"))
-    _补充记录引用索引(记录, 原始消息)
+    _更新消息提及资料(记录, 原始消息)
+    # 列表与启动快照不展示引用；引用索引和预览仍在历史查询中生成。
     会话标识 = str(记录.get("_session") or "").strip()
     作者标识 = str(记录.get("user_id") or "").strip()
     作者昵称 = str(记录.get("nickname") or "").strip()
-    作者头像 = str(记录.get("avatar") or "").strip() or _提取成员头像(原始消息 or 记录.get("raw_message"))
+    作者头像 = str(记录.get("avatar") or "").strip() or _提取成员头像(原始消息)
     if 作者头像:
         记录["avatar"] = 作者头像
     if (
@@ -934,7 +939,7 @@ def _规范化聊天摘要(记录: dict[str, Any]) -> dict[str, Any]:
             回填系统消息=False,
             appid=str(记录.get("appid") or ""),
         )
-    原始时间 = _转数字时间戳(_提取原始消息时间(记录.get("raw_message")))
+    原始时间 = _转数字时间戳(_提取原始消息时间(时间来源))
     try:
         记录时间 = int(记录.get("ts") or 0)
     except (TypeError, ValueError):
@@ -8685,24 +8690,28 @@ def _数据库聚合聊天项(
             continue
         作用域键 = _会话作用域键(标识, 类型, 应用)
         备注项 = 备注表.get(作用域键) or {}
-        if not 备注项 and _旧会话元数据可复用(标识, 类型, 应用):
+        if not 备注项 and 标识 in 备注表 and _旧会话元数据可复用(标识, 类型, 应用):
             备注项 = 备注表.get(标识) or {}
         备注 = str(备注项.get("remark") or "")
         if 过滤 == "remark" and not 备注:
             continue
         信息 = _读取群作用域信息(标识, 应用) if 类型 == "group" else {}
-        轻量 = {**会话, "chat_type": 类型, "appid": 应用, "last_nickname": str(最后.get("nickname") or 会话.get("last_nickname") or ""),
-                "messages": list(会话.get("messages") or ([最后] if 最后 else []))}
         if 类型 == "group":
             名称 = 备注 or str(信息.get("group_name") or 标识)
             头像 = _会话列表头像(标识, 类型, 最后, 信息)
         else:
-            联系人 = _私聊联系人资料(标识, 轻量)
-            名称 = 备注 or _聊天显示名(标识, 轻量, {标识:备注项}, 联系人资料=联系人)
+            # 热点会话直接复用同一对象，避免联系人资料将同一组消息扫描两遍。
+            联系人会话 = 会话 if 会话.get("messages") else {
+                **会话, "chat_type": 类型, "appid": 应用, "messages": [最后] if 最后 else [],
+            }
+            联系人 = _私聊联系人资料(标识, 联系人会话)
+            名称 = 备注 or _聊天显示名(标识, 联系人会话, {标识: 备注项}, 联系人资料=联系人)
             头像 = str(联系人.get("avatar") or "")
         if 搜索 and 搜索 not in 名称 and 搜索 not in 标识:
             continue
-        置顶键 = 作用域键 if 作用域键 in 置顶顺序 else (标识 if _旧会话元数据可复用(标识, 类型, 应用) else "")
+        置顶键 = 作用域键
+        if 作用域键 not in 置顶顺序 and 标识 in 置顶顺序 and _旧会话元数据可复用(标识, 类型, 应用):
+            置顶键 = 标识
         未读 = _未读待写.get(作用域键, max(int(会话.get("unread") or 0), int(未读表.get(作用域键) or 0)))
         最后预览 = _替换消息提及名称(_消息列表摘要(最后), 最后, 标识)
         聊天项.append({"chat_id": 标识, "chat_type": 类型, "appid": 应用, "nickname": 名称,
