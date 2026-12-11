@@ -9413,7 +9413,7 @@ def _知乎公开元数据传输(transport, url, data, headers, timeout):
                     or re.fullmatch(r"/km-indep-home/manuscript/[0-9]{1,32}/[0-9]{1,32}/header", target.path)
                     or re.fullmatch(r"/km-indep-home-comm/catalog/[0-9]{1,32}", target.path)
                     or re.fullmatch(r"/km-indep-home/catalog/[0-9]{1,32}/v2", target.path)
-                    or target.path == "/remix-pre-web/paid_columns/native_neighbors")):
+                    or target.path in ("/remix-pre-web/paid_columns/native_neighbors", "/search", "/search_v3"))):
         return transport(url, data, headers, timeout)
     started = time.monotonic()
     deadline = started + timeout
@@ -9469,7 +9469,7 @@ def _知乎公开元数据传输(transport, url, data, headers, timeout):
             _知乎公开元数据锁.release()
 
 
-_知乎请求阶段 = frozenset({"scope", "vip_check", "link", "details", "catalog", "chapter"})
+_知乎请求阶段 = frozenset({"scope", "vip_check", "link", "details", "catalog", "chapter", "search"})
 _知乎请求分类 = frozenset({
     "account_changed", "authorization_expired", "invalid_input", "invalid_response",
     "unsupported_resource", "link_failed", "request_failed", "catalog_incomplete",
@@ -10185,19 +10185,331 @@ async def _读取知乎VIP书籍(书籍: dict[str, Any], snapshot: dict, 配置:
     return book
 
 
-# reload 复用模块字典，显式移除旧找书入口和搜索池的全局引用。
-# 不清空旧池/entry：已开始的旧线程持有局部引用，仍可正常释放锁并收尾。
+# ===== 知乎小说：独立游客搜索 =====
+_知乎搜索修订 = object()
+
+
+class _知乎搜索结果(list):
+    """保留成功分页；调用方可据 incomplete 禁止写入完整结果缓存。"""
+
+    def __init__(self):
+        super().__init__()
+        self.raw_card_count = 0
+        self.incomplete = False
+        self.failure_category = ""
+        self.http_status = None
+        self.code = None
+        self.source = "remote"
+        self.retry_after = None
+
+
+def _知乎搜索数字(value):
+    if type(value) is int and abs(value) < 10**12:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]{1,11}", value):
+        return int(value)
+    return None
+
+
+def _知乎搜索固定错误(error):
+    if isinstance(error, 知乎小说错误):
+        return error
+    status = getattr(error, "http_status", None)
+    if isinstance(error, (_知乎_http_session__ResponseTooLarge, _知乎_client__ResponseTooLarge)):
+        return 知乎小说错误("search", "response_too_large", status)
+    if isinstance(error, TimeoutError):
+        return 知乎小说错误("search", "total_timeout", status)
+    if isinstance(error, (ConnectionError, OSError)):
+        return 知乎小说错误("search", "network_error", status)
+    return _固定错误("search", error)
+
+
+def _知乎搜索响应(status, raw):
+    if type(status) is not int or not 100 <= status <= 599:
+        raise 知乎小说错误("search", "invalid_response")
+    if not isinstance(raw, (str, bytes)):
+        raise 知乎小说错误("search", "invalid_response", status)
+    if isinstance(raw, bytes):
+        if len(raw) > 2 * 1024 * 1024:
+            raise 知乎小说错误("search", "response_too_large", status)
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeError:
+            raise 知乎小说错误("search", "invalid_response", status) from None
+    elif len(raw.encode("utf-8")) > 2 * 1024 * 1024:
+        raise 知乎小说错误("search", "response_too_large", status)
+    try:
+        payload = _知乎_client_json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        category = "rate_limited" if status == 429 else "access_denied" if status == 403 else "http_error" if status != 200 else "invalid_response"
+        raise 知乎小说错误("search", category, status) from None
+    if not isinstance(payload, dict):
+        raise 知乎小说错误("search", "invalid_response", status)
+    error = payload.get("error")
+    error_fields = error if isinstance(error, dict) else {}
+    values = [value for value in (payload.get("code"), payload.get("status_code"),
+              payload.get("statusCode"), error_fields.get("code")) if value is not None]
+    if any(_知乎搜索数字(value) is None for value in values):
+        raise 知乎小说错误("search", "invalid_response", status)
+    code = next((_知乎搜索数字(value) for value in values
+                 if _知乎搜索数字(value) not in (0, 200)), None)
+    if status != 200 or error is not None or code is not None or payload.get("need_login") is True:
+        category = ("rate_limited" if status == 429 or code == 429 else
+                    "login_required" if status == 401 or code in (401, 40353, 50004)
+                    or payload.get("need_login") is True else
+                    "risk_control" if code == 40362 else
+                    "access_denied" if status in (403, 451) else
+                    "api_error" if status == 200 else "http_error")
+        raise 知乎小说错误("search", category, status, code)
+    if not isinstance(payload.get("data"), list):
+        raise 知乎小说错误("search", "invalid_response", status)
+    paging = payload.get("paging")
+    if paging is not None and not isinstance(paging, dict):
+        raise 知乎小说错误("search", "invalid_response", status)
+    return payload
+
+
+def _知乎搜索卡片(item):
+    """只接纳真实小说章节，不把回答、商品或合集名称当成作者。"""
+    if not isinstance(item, dict):
+        return None
+    wrapped = item.get("object")
+    card = wrapped if isinstance(wrapped, dict) else item
+    if card.get("commodity_type") != "paid_column_chapter":
+        return None
+    body = card.get("body")
+    if not isinstance(body, dict):
+        return None
+    title = _清理文本(body.get("title"))
+    if not title:
+        return None
+    value = card.get("url")
+    if not isinstance(value, str) or len(value) > 16384:
+        return None
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+    if (parsed.scheme != "https" or parsed.netloc not in ("www.zhihu.com", "zhihu.com")
+            or parsed.fragment or parsed.username is not None or parsed.password is not None):
+        return None
+    match = re.fullmatch(r"/market/paid_column/([1-9][0-9]{7,29})/section/([1-9][0-9]{7,29})/?", parsed.path)
+    if match is None:
+        return None
+    column_id, section_id = match.groups()
+    identity = card.get("commodity_id")
+    if type(identity) is int:
+        identity = str(identity)
+    if not isinstance(identity, str) or identity != section_id:
+        return None
+    url = "https://www.zhihu.com/market/paid_column/" + column_id + "/section/" + section_id
+    # body.authors[].name 当前返回“来自「合集名称」”，不是作品作者。
+    return {"book_id": column_id, "column_id": column_id, "section_id": section_id,
+            "title": title, "author": "未知", "status": "未知", "url": url, "source": url}
+
+
+def _知乎搜索下一页(value, query, current_offset):
+    from urllib.parse import parse_qs, urljoin
+    if not isinstance(value, str) or not value or len(value) > 16384:
+        raise 知乎小说错误("search", "invalid_response")
+    if any(ord(char) <= 32 or ord(char) == 127 for char in value):
+        raise 知乎小说错误("search", "invalid_response")
+    try:
+        parsed = urlsplit(urljoin("https://api.zhihu.com/search", value))
+        fields = parse_qs(parsed.query, keep_blank_values=True)
+    except ValueError:
+        raise 知乎小说错误("search", "invalid_response") from None
+    if (parsed.scheme != "https" or parsed.netloc != "api.zhihu.com"
+            or parsed.path != "/search" or parsed.fragment
+            or parsed.username is not None or parsed.password is not None
+            or fields.get("q") != [query] or fields.get("t") != ["km_general"]):
+        raise 知乎小说错误("search", "invalid_response")
+    offsets = fields.get("offset")
+    if (not isinstance(offsets, list) or len(offsets) != 1
+            or not re.fullmatch(r"[0-9]{1,10}", offsets[0])
+            or int(offsets[0]) <= current_offset):
+        raise 知乎小说错误("search", "invalid_response")
+    return parsed.geturl(), int(offsets[0])
+
+
+async def 搜索小说(关键词: str, *, 需要数量: int = 20, 配置=None,
+                   截止时间: float | None = None) -> list:
+    """以同一次独立游客签名搜索盐选小说；不读取个人账号或正文。"""
+    from urllib.parse import urlencode
+    if not _服务运行:
+        raise 知乎小说错误("search", "service_stopped")
+    if (not isinstance(关键词, str) or not 关键词.strip() or len(关键词) > 500
+            or type(需要数量) is not int or not 1 <= 需要数量 <= 100):
+        raise 知乎小说错误("search", "invalid_input")
+    query = 关键词.strip()
+    if re.search(r"https?(?::|%3a|&#0*58;)", query, flags=re.I):
+        raise 知乎小说错误("search", "invalid_input")
+    deadline = time.monotonic() + 10
+    if 截止时间 is not None:
+        if type(截止时间) not in (int, float) or not _知乎_client_math.isfinite(截止时间):
+            raise 知乎小说错误("search", "invalid_input")
+        deadline = min(deadline, float(截止时间))
+    cancelled = threading.Event()
+    revision = _知乎搜索修订
+    service_epoch = _服务代次
+    current_task = asyncio.current_task()
+    _在途操作.add(current_task)
+    result = _知乎搜索结果()
+
+    def incomplete(failure):
+        result.incomplete = True
+        result.failure_category = failure.category
+        result.http_status = failure.http_status
+        result.code = failure.code
+        result.source = failure.source
+        result.retry_after = failure.retry_after
+        for row in result:
+            row["_search_incomplete"] = True
+        return result
+
+    def check():
+        _知乎公开取消检查()
+        if (not _服务运行 or cancelled.is_set() or revision is not _知乎搜索修订
+                or service_epoch is not _服务代次):
+            raise asyncio.CancelledError()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise 知乎小说错误("search", "total_timeout")
+        return remaining
+
+    def execute():
+        check()
+        context = _新知乎公开上下文()
+        client = context._client
+        direct = context._direct
+
+        def bounded(url, data, headers, timeout):
+            remaining = check()
+            # 只有本次搜索客户端放宽到2MiB，游客初始化及其他客户端仍用原上限。
+            session = client._http_session
+            old_limit = session._limit
+            old_reader = session._read_limited
+            request_deadline = min(deadline, time.monotonic() + float(timeout), time.monotonic() + 4.0)
+
+            def read_limited(response, response_headers):
+                value = response_headers.get("Content-Length")
+                if isinstance(value, str) and value.isascii() and value.isdigit() and int(value) > session._limit:
+                    raise _知乎_http_session__ResponseTooLarge("response exceeds byte limit")
+                chunks, total = [], 0
+                reader = getattr(response, "read1", None) or response.read
+                raw_socket = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+                while True:
+                    remaining_read = min(check(), request_deadline - time.monotonic())
+                    if remaining_read <= 0:
+                        raise 知乎小说错误("search", "total_timeout")
+                    if raw_socket is not None and raw_socket.fileno() >= 0:
+                        raw_socket.settimeout(remaining_read)
+                    chunk = reader(min(65536, session._limit + 1 - total))
+                    if not chunk:
+                        return b"".join(chunks)
+                    total += len(chunk)
+                    if total > session._limit:
+                        raise _知乎_http_session__ResponseTooLarge("response exceeds byte limit")
+                    chunks.append(chunk)
+
+            is_search = urlsplit(url).path in ("/search", "/search_v3")
+            if is_search:
+                session._limit = 2 * 1024 * 1024
+            session._read_limited = read_limited
+            try:
+                return direct(url, data, headers, min(float(timeout), remaining, 4.0))
+            finally:
+                session._limit = old_limit
+                session._read_limited = old_reader
+
+        context._direct = bounded
+        client.timeout = min(4.0, check())
+        try:
+            transport = client._signed_reader_transport()
+        except Exception as error:
+            raise _知乎搜索固定错误(error) from None
+        url = "https://api.zhihu.com/search?" + urlencode([
+            ("q", query), ("offset", 0), ("t", "km_general")])
+        offset, seen_urls, seen_books = 0, set(), set()
+        while True:
+            try:
+                remaining = check()
+                if url in seen_urls:
+                    raise 知乎小说错误("search", "invalid_response")
+                seen_urls.add(url)
+                status, raw = transport(url, None, {"Accept": "application/json"}, remaining)
+                check()
+                payload = _知乎搜索响应(status, raw)
+                result.raw_card_count += len(payload["data"])
+                novel_cards = 0
+                valid_novel_cards = 0
+                for item in payload["data"]:
+                    card = item.get("object") if isinstance(item, dict) and isinstance(item.get("object"), dict) else item
+                    if isinstance(card, dict) and card.get("commodity_type") == "paid_column_chapter":
+                        novel_cards += 1
+                    row = _知乎搜索卡片(item)
+                    if row is None:
+                        continue
+                    valid_novel_cards += 1
+                    identity = row["column_id"], row["section_id"]
+                    if identity not in seen_books:
+                        seen_books.add(identity)
+                        result.append(row)
+                if novel_cards and not valid_novel_cards:
+                    raise 知乎小说错误("search", "invalid_response", status)
+                if len(result) >= 需要数量:
+                    del result[需要数量:]
+                    return result
+                paging = payload.get("paging") or {}
+                is_end = paging.get("is_end")
+                if is_end is not None and type(is_end) is not bool:
+                    raise 知乎小说错误("search", "invalid_response", status)
+                if is_end is True:
+                    return result
+                next_value = paging.get("next")
+                if not next_value:
+                    if is_end is False:
+                        raise 知乎小说错误("search", "invalid_response", status)
+                    return result
+                url, offset = _知乎搜索下一页(next_value, query, offset)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                failure = _知乎搜索固定错误(error)
+                if not result:
+                    raise failure from None
+                # 部分页保留原拒绝冷却；这次已收集的卡片仍交给调用方显示。
+                refusal = getattr(_知乎公开线程上下文, "metadata_refusal", None)
+                if refusal is not None:
+                    failure.http_status, failure.source, failure.retry_after = refusal
+                    _知乎公开线程上下文.metadata_refusal = None
+                return incomplete(failure)
+    try:
+        try:
+            async with asyncio.timeout(max(0.001, deadline - time.monotonic())):
+                return await _公开调用("search", execute, _取消事件=cancelled)
+        except TimeoutError:
+            failure = 知乎小说错误("search", "total_timeout")
+            if result:
+                return incomplete(failure)
+            raise failure from None
+    finally:
+        cancelled.set()
+        _在途操作.discard(current_task)
+
+
+# 删除更旧版本已经停用的搜索池引用，当前入口不再使用旧线程/游客。
 for _旧找书属性 in (
-    "搜索小说", "_搜索书目", "_知乎搜索作用域", "_执行知乎公开搜索",
-    "_知乎搜索状态", "_知乎搜索代次", "_知乎搜索作用域上限", "_知乎搜索拒绝冷却秒数",
+    "_搜索书目", "_知乎搜索作用域", "_执行知乎公开搜索", "_知乎搜索状态",
+    "_知乎搜索代次", "_知乎搜索作用域上限", "_知乎搜索拒绝冷却秒数",
     "_知乎_client_urlencode", "math", "_知乎_content_SearchPresetMsgUpload",
     "_知乎_content__quote_search_preset_writer_string",
-    "_知乎_content_serialize_search_preset_uploads",
-    "_知乎_content_serialize_search_preset_upload_body",
+    "_知乎_content_serialize_search_preset_uploads", "_知乎_content_serialize_search_preset_upload_body",
     "_知乎_content_serialize_search_preset_request_body",
 ):
     globals().pop(_旧找书属性, None)
 del _旧找书属性
+
 
 # ===== 知乎小说：统一下载、缓存与交付 =====
 import sys as _知乎下载_sys
