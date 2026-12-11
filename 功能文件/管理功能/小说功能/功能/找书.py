@@ -3009,7 +3009,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v40-fanqie-app-search-endpoint", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v41-fanqie-novel-search-only", 书耽账号,
     )
 
     现在 = time.monotonic()
