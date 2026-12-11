@@ -1893,9 +1893,9 @@ def http_json_bytes(
 # 签名/TTEncrypt 适配自用户提供的 fanqie_standalone.py；
 # Jees996/fanqie-novel-downloader，MIT，Copyright (c) 2026 xian lee。
 # 完整许可见 LICENSE；只移植搜索闭包，不读取参考项目的设备/账号缓存。
-_番茄阅读版本 = "70132"
-_番茄阅读版本名 = "7.0.1.32"
-_番茄阅读渠道 = "43536163a"
+_番茄阅读版本 = "74132"
+_番茄阅读版本名 = "7.4.1.32"
+_番茄阅读渠道 = "xiaomi_1967_64"
 _番茄阅读签名密钥 = bytes.fromhex(
     "ac1adaae95a7af94a5114ab3b3a97dd80050aa0a39314c40528caec95256c28c"
 )
@@ -1906,7 +1906,7 @@ _番茄阅读搜索状态 = globals().get("_番茄阅读搜索状态", {})
 
 
 class 番茄小说搜索错误(RuntimeError):
-    protocol = "1967-book-tab-v2"
+    protocol = "1967-common-tab-v3"
 
     def __init__(
         self, category: str, *, stage: str = "search", http_status: int = 0,
@@ -1924,6 +1924,7 @@ class 番茄小说搜索错误(RuntimeError):
             "json_depth_invalid", "code_missing", "code_type_invalid", "business_code",
             "tabs_type", "target_tab_missing", "target_tab_duplicate", "tab_data_type",
             "has_more_type", "next_offset_type", "next_offset_not_advanced",
+            "passback_type", "search_id_type",
             "book_items_invalid", "guest_identity_invalid", "response_too_large",
             "http_error", "timeout", "tls_error", "network_error",
             "deadline_exceeded", "guest_cooldown",
@@ -2253,6 +2254,7 @@ def _解析番茄阅读搜索页(
     tabs = data.get("search_tabs")
     if not isinstance(tabs, list):
         raise 无效响应("tabs_type")
+    # 7.4.1.32 的 SearchTabType：Common=1，Book=3。只取本次请求的综合页。
     当前页 = [
         tab for tab in tabs if isinstance(tab, dict)
         and _番茄阅读数字(tab.get("tab_type")) == 1
@@ -2265,21 +2267,27 @@ def _解析番茄阅读搜索页(
     if not isinstance(tab.get("data"), list):
         raise 无效响应("tab_data_type")
     还有 = tab.get("has_more")
-    下一偏移 = _番茄阅读数字(tab.get("passback"))
     if type(还有) is not bool:
         raise 无效响应("has_more_type")
+    # next_offset 是位置；passback 和 search_id 是当前查询的回传字符串，不做数值运算。
+    下一偏移 = _番茄阅读数字(tab.get("next_offset"))
+    回传参数 = tab.get("passback", "")
+    搜索ID = tab.get("search_id", "")
+    if 还有:
+        if 下一偏移 is None:
+            raise 无效响应("next_offset_type")
+        if 下一偏移 <= 偏移:
+            raise 无效响应("next_offset_not_advanced")
+        if not isinstance(回传参数, str) or len(回传参数) > 8192:
+            raise 无效响应("passback_type")
+        if not isinstance(搜索ID, str) or len(搜索ID) > 512:
+            raise 无效响应("search_id_type")
     if tab["data"] and not any(isinstance(卡片, dict) and 卡片 for 卡片 in tab["data"]):
         raise 无效响应("book_items_invalid")
-    数据块 = tab["data"]
-    书籍数据块 = [
-        卡片 for 卡片 in 数据块
-        if isinstance(卡片, dict) and 卡片.get("show_type") == 110
-    ]
-    if 书籍数据块:
-        数据块 = 书籍数据块
+    # 综合页有多种展示样式，只看明确的逐书数据，不以单一 show_type 排除其余书卡。
     书籍 = []
     无效书目 = False
-    for 卡片 in 数据块:
+    for 卡片 in tab["data"]:
         if not isinstance(卡片, dict):
             continue
         明细 = 卡片.get("book_data")
@@ -2303,26 +2311,29 @@ def _解析番茄阅读搜索页(
                 无效书目 = True
                 continue
             # book_data 是逐书数据；外层可能是作者/系列卡，不能用其泛 ID 覆盖书号。
-            书名 = 项.get("book_name") or 项.get("original_book_name") or 项.get("title")
-            if not isinstance(书名, str) or not 书名.strip():
+            书名 = next((
+                值.strip() for 值 in (项.get("book_name"), 项.get("title"), 项.get("original_book_name"))
+                if isinstance(值, str) and 值.strip()
+            ), "")
+            if not 书名:
                 无效书目 = True
                 continue
-            书籍.append({"book": {**项, "book_id": 编号}})
-    if 还有 and 下一偏移 is None:
-        下一偏移 = 偏移 + max(len(书籍), 1)
-    if 还有 and 下一偏移 <= 偏移:
-        raise 无效响应("next_offset_not_advanced")
+            书籍.append({"book": {**项, "book_id": 编号, "book_name": 书名}})
     if not 书籍 and 无效书目:
         raise 无效响应("book_items_invalid")
     return {"code": 0, "data": {
         "search_data": 书籍, "has_more": 还有, "next_offset": 下一偏移,
+        "passback": 回传参数 if 还有 else "", "search_id": 搜索ID if 还有 else "",
     }}
 
 
 async def 异步获取番茄小说搜索页(
     session: Any, 关键词: str, 偏移: int, 每批: int, 截止时间: float,
+    *, 回传参数: str = "", 搜索ID: str = "",
 ) -> dict[str, Any]:
     设备 = await _取得番茄阅读游客(session, 截止时间)
+    循环 = asyncio.get_running_loop()
+    搜索锁 = _番茄阅读搜索状态[循环].setdefault("search_lock", asyncio.Lock())
     参数 = {
         "iid": 设备["install_id"], "device_id": 设备["device_id"], "cdid": 设备["cdid"],
         "ac": "wifi", "channel": _番茄阅读渠道, "aid": "1967", "app_name": "novelapp",
@@ -2331,14 +2342,25 @@ async def 异步获取番茄小说搜索页(
         "os_version": 设备["os_version"], "device_type": 设备["device_model"],
         "device_brand": 设备["device_brand"],
         "update_version_code": _番茄阅读版本, "manifest_version_code": _番茄阅读版本,
-        "pv_player": _番茄阅读版本, "query": 关键词, "passback": str(偏移),
-        "selected_items": "", "tab_type": "1",
+        "pv_player": _番茄阅读版本, "query": 关键词, "offset": str(偏移),
+        "count": str(每批), "tab_type": "1", "search_source": "1",
+        "bookshelf_search_plan": "4", "bookstore_tab": "2", "tab_name": "store",
+        "user_is_login": "0", "use_correct": "false", "selected_items": "",
     }
+    if 偏移 and 回传参数:
+        参数["passback"] = 回传参数
+    if 偏移 and 搜索ID:
+        参数["search_id"] = 搜索ID
     url = "https://reading.snssdk.com/reading/bookapi/search/tab/v?" + urllib.parse.urlencode(参数)
     响应诊断 = {}
-    data = await _番茄阅读搜索JSON(
-        session, url, _番茄阅读搜索请求头(url), 截止时间, 响应诊断=响应诊断,
-    )
+    # 一个游客同一时刻只发送一页。排队计入调用方截止时间，取锁后才生成请求头。
+    async with asyncio.timeout_at(截止时间):
+        async with 搜索锁:
+            if 循环.time() >= 截止时间:
+                raise asyncio.TimeoutError
+            data = await _番茄阅读搜索JSON(
+                session, url, _番茄阅读搜索请求头(url), 截止时间, 响应诊断=响应诊断,
+            )
     return _解析番茄阅读搜索页(data, 偏移, 响应字节数=响应诊断.get("response_bytes"))
 
 

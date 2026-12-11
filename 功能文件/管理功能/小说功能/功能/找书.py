@@ -1469,6 +1469,7 @@ def 提取番茄搜索书(row: Any, *, 原词推荐: str = "", 平台: str = "�
 
 async def _请求番茄搜索页(
     session: aiohttp.ClientSession, 关键词: str, 偏移: int, 每批: int, 截止时间: float,
+    *, 回传参数: str = "", 搜索ID: str = "",
 ) -> dict[str, Any]:
     """小说 App 搜索；仅同页瞬时失败有界补试，注册 POST 不重放。"""
     for 尝试 in range(3):
@@ -1477,6 +1478,7 @@ async def _请求番茄搜索页(
         try:
             return await 番茄小说.异步获取番茄小说搜索页(
                 session, 关键词, 偏移, 每批, 截止时间,
+                回传参数=回传参数, 搜索ID=搜索ID,
             )
         except asyncio.TimeoutError:
             raise _找书平台查询错误("search_timeout") from None
@@ -1523,6 +1525,7 @@ async def 搜索番茄(
         else ""
     )
     畅听搜索ID = ""
+    小说回传参数 = 小说搜索ID = ""
     while len(结果) < 需要数量 and 偏移 < 60:
         try:
             if 搜索平台 == "番茄畅听":
@@ -1541,7 +1544,10 @@ async def 搜索番茄(
                 except asyncio.TimeoutError:
                     raise _找书平台查询错误("search_timeout") from None
             else:
-                data = await _请求番茄搜索页(session, 关键词, 偏移, 每批, 搜索截止)
+                data = await _请求番茄搜索页(
+                    session, 关键词, 偏移, 每批, 搜索截止,
+                    回传参数=小说回传参数, 搜索ID=小说搜索ID,
+                )
             if not isinstance(data, dict) or data.get("code") not in (0, "0"):
                 code = data.get("code") if isinstance(data, dict) else None
                 数字码 = int(code) if str(code).lstrip("-").isdigit() else None
@@ -1576,7 +1582,12 @@ async def 搜索番茄(
         结果 = 排序找书结果(去重合并([结果, 本页结果]), 原始关键词, 搜索类型)
         if not 页数据.get("has_more"):
             break
-        下一偏移 = _安全整数热度(页数据.get("next_offset")) or (偏移 + 每批)
+        if 搜索平台 == "番茄":
+            下一偏移 = 页数据["next_offset"]
+            小说回传参数 = 页数据["passback"]
+            小说搜索ID = 页数据["search_id"] or 小说搜索ID
+        else:
+            下一偏移 = _安全整数热度(页数据.get("next_offset")) or (偏移 + 每批)
         if 下一偏移 <= 偏移:
             break
         偏移 = 下一偏移
@@ -3088,7 +3099,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v43-zhihu-app-search", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v44-fanqie-common", 书耽账号,
     )
 
     现在 = time.monotonic()
