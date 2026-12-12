@@ -5498,6 +5498,9 @@ import http.cookiejar as _知乎_导入子模块
 import http as _知乎_http_session_http
 del _知乎_导入子模块
 import ipaddress as _知乎_http_session_ipaddress
+import socket as _知乎_导入子模块
+import socket as _知乎_http_session_socket
+del _知乎_导入子模块
 from http.cookies import CookieError as _知乎_http_session_CookieError, SimpleCookie as _知乎_http_session_SimpleCookie
 import threading as _知乎_http_session_threading
 import time as _知乎_http_session_time
@@ -5577,6 +5580,35 @@ def _normalize_source_ip(source_ip):
 _知乎_http_session__normalize_source_ip = _normalize_source_ip
 del _normalize_source_ip
 
+def _IPv4Connection(http_class, host, **connection_args):
+    """Build an HTTP connection that resolves host to IPv4 only.
+
+    The public guest bootstrap is refused with code 40361 when the request
+    leaves over IPv6; the same request over IPv4 returns a normal guest token.
+    Standard getaddrinfo returns AAAA before A, so the App's own IPv4 path is
+    pinned here instead of relying on resolver ordering.
+    """
+    connection = http_class(host, **connection_args)
+    hostname, port = connection.host, connection.port
+    resolver = _知乎_http_session_socket.getaddrinfo
+
+    def ipv4_only(target_host, target_port, family=0, type=0, proto=0, flags=0):
+        results = resolver(target_host, target_port, _知乎_http_session_socket.AF_INET, type, proto, flags)
+        return [item for item in results if item[0] == _知乎_http_session_socket.AF_INET]
+    original = connection._create_connection
+
+    def create_connection(address, timeout=None, source_address=None, *args, **kwargs):
+        saved = _知乎_http_session_socket.getaddrinfo
+        _知乎_http_session_socket.getaddrinfo = ipv4_only
+        try:
+            return original(address, timeout=timeout, source_address=source_address, *args, **kwargs)
+        finally:
+            _知乎_http_session_socket.getaddrinfo = saved
+    connection._create_connection = create_connection
+    return connection
+_知乎_http_session__IPv4Connection = _IPv4Connection
+del _IPv4Connection
+
 class _SourceIPHandlerMixin:
 
     def __init__(self, source_address, *args, **kwargs):
@@ -5587,7 +5619,7 @@ class _SourceIPHandlerMixin:
 
         def bound_connection(host, **connection_args):
             connection_args['source_address'] = self._source_address
-            connection = http_class(host, **connection_args)
+            connection = _知乎_http_session__IPv4Connection(http_class, host, **connection_args)
             extras = getattr(request, '_extra_header_fields', ())
             ordered = getattr(request, '_ordered_header_fields', None)
             if ordered is not None:
