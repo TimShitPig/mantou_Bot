@@ -8592,6 +8592,7 @@ async def 停止知乎账号服务() -> None:
     _服务运行 = False
     _服务代次 = object()
     await _停止知乎分享预取()
+    _丢弃知乎公开游客会话()
     _操作代次.clear()
     _短会话.clear()
     _会员缓存.clear()
@@ -9192,6 +9193,72 @@ class _知乎公开请求上下文:
 
 def _新知乎公开上下文() -> _知乎公开请求上下文:
     return _知乎公开请求上下文()
+
+
+_知乎公开游客会话锁 = threading.Lock()
+_知乎公开游客会话缓存: dict[str, Any] = {"client": None, "direct": None, "created": 0.0}
+_知乎公开游客会话最长复用秒数 = 600.0
+
+
+def _取可复用知乎公开上下文() -> _知乎公开请求上下文:
+    """复用已建立的游客会话，避免每次搜索重新注册游客。
+
+    知乎按客户端累计游客注册次数做风控：并发搜索时每次重新 bootstrap
+    都会新增一次 new_flow_check 与 udid_guest，短时间内多次注册会直接
+    返回 40361。App 自身只在首次启动注册一次并长期复用，这里同样复用
+    已成功的会话；失败或过期时丢弃并重新建立。
+    """
+    now = time.monotonic()
+    with _知乎公开游客会话锁:
+        client = _知乎公开游客会话缓存["client"]
+        direct = _知乎公开游客会话缓存["direct"]
+        created = _知乎公开游客会话缓存["created"]
+        if (client is not None and callable(direct)
+                and 0 <= now - created <= _知乎公开游客会话最长复用秒数):
+            session = getattr(client, "_session", None)
+            # 只要游客会话本身有效即可复用；指纹会话缺失时由客户端按需补建，
+            # 不因此丢弃已注册的游客身份。
+            if isinstance(session, _知乎_client_AnonymousSession) and session.ok is True:
+                context = _知乎公开请求上下文.__new__(_知乎公开请求上下文)
+                context._client = client
+                # _direct 必须指向原始直连，避免 _传输 → 元数据传输 → transport
+                # 递归回到自身。
+                context._direct = direct
+                context._guest = session
+                context._fingerprint = getattr(client, "_fingerprint", None)
+                context._prepared = None
+                return context
+        _知乎公开游客会话缓存["client"] = None
+        _知乎公开游客会话缓存["direct"] = None
+        _知乎公开游客会话缓存["created"] = 0.0
+    return _新知乎公开上下文()
+
+
+def _登记知乎公开游客会话(context: _知乎公开请求上下文) -> None:
+    """记录一次成功建立的游客会话，供后续搜索复用。"""
+    if not isinstance(context, _知乎公开请求上下文):
+        return
+    client = getattr(context, "_client", None)
+    session = getattr(client, "_session", None)
+    if not isinstance(session, _知乎_client_AnonymousSession) or session.ok is not True:
+        return
+    direct = getattr(context, "_direct", None)
+    if not callable(direct):
+        return
+    with _知乎公开游客会话锁:
+        _知乎公开游客会话缓存["client"] = client
+        _知乎公开游客会话缓存["direct"] = direct
+        _知乎公开游客会话缓存["created"] = time.monotonic()
+
+
+def _丢弃知乎公开游客会话(context: Any = None) -> None:
+    """会话被拒或取消时清除缓存，下一次重新建立。"""
+    with _知乎公开游客会话锁:
+        client = _知乎公开游客会话缓存["client"]
+        if context is None or client is None or getattr(context, "_client", None) is client:
+            _知乎公开游客会话缓存["client"] = None
+            _知乎公开游客会话缓存["direct"] = None
+            _知乎公开游客会话缓存["created"] = 0.0
 
 
 def _取知乎公开上下文(value: Any = None) -> _知乎公开请求上下文:
@@ -10518,7 +10585,7 @@ async def 搜索小说(关键词: str, *, 需要数量: int = 20, 配置=None,
 
     def execute():
         check()
-        context = _新知乎公开上下文()
+        context = _取可复用知乎公开上下文()
         client = context._client
         direct = context._direct
 
@@ -10526,6 +10593,9 @@ async def 搜索小说(关键词: str, *, 需要数量: int = 20, 配置=None,
             remaining = check()
             # 只有本次搜索客户端放宽到2MiB，游客初始化及其他客户端仍用原上限。
             session = client._http_session
+            if session is None:
+                # 复用缓存会话时客户端可能未持有共享 HTTP 会话，直接按原超时发送。
+                return direct(url, data, headers, min(float(timeout), remaining, 4.0))
             old_limit = session._limit
             old_reader = session._read_limited
             request_deadline = min(deadline, time.monotonic() + float(timeout), time.monotonic() + 4.0)
@@ -10566,7 +10636,9 @@ async def 搜索小说(关键词: str, *, 需要数量: int = 20, 配置=None,
         try:
             transport = client._signed_reader_transport()
         except Exception as error:
+            _丢弃知乎公开游客会话(context)
             raise _知乎搜索固定错误(error) from None
+        _登记知乎公开游客会话(context)
         url = "https://api.zhihu.com/search?" + urlencode([
             ("q", query), ("offset", 0), ("t", "km_general")])
         offset, seen_urls, seen_books = 0, set(), set()
@@ -10615,6 +10687,9 @@ async def 搜索小说(关键词: str, *, 需要数量: int = 20, 配置=None,
                 raise
             except Exception as error:
                 failure = _知乎搜索固定错误(error)
+                if failure.http_status in (401, 403, 429):
+                    # 会话被拒时丢弃缓存，下一次重新建立游客。
+                    _丢弃知乎公开游客会话(context)
                 if not result:
                     raise failure from None
                 # 部分页保留原拒绝冷却；这次已收集的卡片仍交给调用方显示。
