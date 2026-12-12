@@ -3099,7 +3099,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v44-fanqie-common", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v45-zhihu-column-meta", 书耽账号,
     )
 
     现在 = time.monotonic()
@@ -3321,6 +3321,76 @@ async def _补全本页平台状态(会话: dict[str, Any]) -> None:
             await asyncio.gather(*(补查平台(平台, 项目) for 平台, 项目 in 分组.items()))
     except Exception as exc:
         logger.debug("找书平台状态补查提前结束：错误类型=%s", type(exc).__name__)
+
+
+async def _补全本页知乎资料(会话: dict[str, Any]) -> None:
+    """只补当前页同章作者与合集明确状态，不读取目录或正文。"""
+    if 知乎小说 is None:
+        return
+    当前页, _, _ = _获取找书分页(会话)
+    待补项 = [
+        项 for 项 in 当前页
+        if 项 and _盐言单章去重身份(项) is not None
+        and not 项.get("_知乎合集资料已核验")
+        and (
+            规范标题(项.get("author")) in 无效作者名称
+            or 规范化找书状态(项, platform="盐言") == "未知"
+        )
+    ]
+    if not 待补项:
+        return
+    创建会话 = getattr(知乎小说, "创建知乎找书展示HTTP会话", None)
+    获取资料 = getattr(知乎小说, "获取知乎找书展示资料", None)
+    if not callable(创建会话) or not callable(获取资料):
+        return
+    信号量 = asyncio.Semaphore(4)
+    任务: list[asyncio.Task[None]] = []
+
+    async def 补查(客户端: Any, 项: dict[str, Any]) -> None:
+        身份 = _盐言单章去重身份(项)
+        if 身份 is None:
+            return
+        书号, 章号 = 身份
+        try:
+            async with 信号量:
+                资料 = await 获取资料(客户端, 书号, 章号)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("找书知乎合集资料补查失败：错误类型=%s", type(exc).__name__)
+            return
+        # 迟到结果不得回填已替换的书目或另一本书。
+        if (
+            not isinstance(资料, dict)
+            or 资料.get("book_id") != 书号 or 资料.get("section_id") != 章号
+            or _盐言单章去重身份(项) != 身份
+        ):
+            return
+        if 规范标题(项.get("author")) in 无效作者名称:
+            作者 = 清理文本(资料.get("author")) if type(资料.get("author")) is str else ""
+            if 规范标题(作者) not in 无效作者名称:
+                项["author"] = 作者
+        if 规范化找书状态(项, platform="盐言") == "未知":
+            状态 = 规范化找书状态(资料, platform="盐言")
+            if 状态 != "未知":
+                项["status"] = 状态
+        项["_知乎合集资料已核验"] = True
+
+    try:
+        async with asyncio.timeout(2.5):
+            async with 创建会话(4) as 客户端:
+                任务 = [asyncio.create_task(补查(客户端, 项)) for 项 in 待补项]
+                await asyncio.gather(*任务)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.debug("找书知乎合集资料补查提前结束：错误类型=%s", type(exc).__name__)
+    finally:
+        for 子任务 in 任务:
+            if not 子任务.done():
+                子任务.cancel()
+        if 任务:
+            await asyncio.gather(*任务, return_exceptions=True)
 
 
 def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -3701,7 +3771,7 @@ async def 处理找书指令(
     页码 = 会话["page"]
     await asyncio.gather(
         _补全本页番茄状态(会话), _补全本页米读状态(会话),
-        _补全本页平台状态(会话),
+        _补全本页平台状态(会话), _补全本页知乎资料(会话),
     )
     if 找书会话.get(会话键) is not 当前会话 or 当前会话["page"] != 页码:
         return None

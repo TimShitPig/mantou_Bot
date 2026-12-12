@@ -9899,6 +9899,113 @@ def _公开书号(书籍编号: Any, stage: str) -> str:
     return 书籍编号
 
 
+_知乎找书展示并发数 = 4
+_知乎找书展示超时秒数 = 2.5
+_知乎找书展示响应上限 = 1024 * 1024
+
+
+def 创建知乎找书展示HTTP会话(并发数: Any = _知乎找书展示并发数) -> Any:
+    """找书列表只读展示通道：不签名、不带账号 Cookie，也不占正文通道间隔。"""
+    上限 = 并发数 if type(并发数) is int and 1 <= 并发数 <= _知乎找书展示并发数 else _知乎找书展示并发数
+    return aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(total=_知乎找书展示超时秒数),
+        connector=aiohttp.TCPConnector(limit=上限, limit_per_host=上限, ttl_dns_cache=300),
+        cookie_jar=aiohttp.DummyCookieJar(), trust_env=False,
+    )
+
+
+def _知乎合集状态(value: Any) -> str:
+    """合集详情 serial_status 仅接受已核实的 end/serial，其他值保持未知。"""
+    if type(value) is not str:
+        return "未知"
+    return {"end": "完结", "serial": "连载"}.get(value.strip().casefold(), "未知")
+
+
+async def _知乎展示只读对象(客户端: Any, url: str) -> dict[str, Any]:
+    """找书展示用免签名只读 GET；完整读取有界 JSON 对象，不跟随重定向。"""
+    if 客户端 is None or not callable(getattr(客户端, "get", None)):
+        raise 知乎小说错误("details", "invalid_input")
+    try:
+        async with asyncio.timeout(_知乎找书展示超时秒数):
+            async with 客户端.get(
+                url, allow_redirects=False,
+                headers={"Accept": "application/json", "User-Agent": "mantoubot/yanyan"},
+            ) as response:
+                status = response.status
+                if type(status) is not int or status != 200:
+                    raise 知乎小说错误(
+                        "details", "http_error", status if type(status) is int and 100 <= status <= 599 else None)
+                raw = bytearray()
+                async for 分块 in response.content.iter_chunked(65536):
+                    raw.extend(分块)
+                    if len(raw) > _知乎找书展示响应上限:
+                        raise 知乎小说错误("details", "response_too_large", status)
+    except asyncio.CancelledError:
+        raise
+    except 知乎小说错误:
+        raise
+    except TimeoutError:
+        raise 知乎小说错误("details", "total_timeout") from None
+    except (aiohttp.ClientError, OSError) as error:
+        category = "tls_error" if isinstance(error, (aiohttp.ClientSSLError, _知乎分享_ssl.SSLError)) else "network_error"
+        raise 知乎小说错误("details", category) from None
+    except Exception as error:
+        raise _固定错误("details", error) from None
+    try:
+        payload = _知乎_client_json.loads(bytes(raw).decode("utf-8", "strict"))
+    except (ValueError, UnicodeError, RecursionError):
+        raise 知乎小说错误("details", "invalid_response", 200) from None
+    if not isinstance(payload, dict):
+        raise 知乎小说错误("details", "invalid_response", 200)
+    return payload
+
+
+async def 获取知乎找书展示资料(
+    客户端: Any, 书籍编号: Any, 章节编号: Any,
+) -> dict[str, Any]:
+    """只读章节作者与合集明确状态；不读取目录、正文或个人账号。"""
+    book_id = _公开书号(书籍编号, "details")
+    section_id = _公开书号(章节编号, "details")
+    if not _服务运行:
+        raise 知乎小说错误("details", "service_stopped")
+    if 客户端 is None or not callable(getattr(客户端, "get", None)):
+        raise 知乎小说错误("details", "invalid_input")
+    详情, 章节 = await asyncio.gather(
+        _知乎展示只读对象(
+            客户端, "https://api.zhihu.com/pluton/products/" + book_id + "/paid_column/detail"),
+        _知乎展示只读对象(
+            客户端, f"https://api.zhihu.com/km-indep-home/manuscript/{book_id}/{section_id}/header"),
+        return_exceptions=True,
+    )
+    for 结果 in (详情, 章节):
+        if isinstance(结果, asyncio.CancelledError):
+            raise 结果
+    if isinstance(详情, BaseException) and isinstance(章节, BaseException):
+        raise 详情
+    状态 = "未知"
+    if not isinstance(详情, BaseException):
+        编号 = 详情.get("id")
+        if type(编号) not in (str, int) or str(编号) != book_id:
+            raise 知乎小说错误("details", "invalid_response", 200)
+        状态 = _知乎合集状态(详情.get("serial_status"))
+    # 章节头的 authors 才是本篇作者；合集 authors 可能包含整本合集的全部作者。
+    作者, 标题 = "未知", ""
+    if not isinstance(章节, BaseException):
+        base, parent = 章节.get("base"), 章节.get("parent")
+        if (not isinstance(base, dict) or not isinstance(parent, dict)
+                or any(type(value) not in (str, int) or str(value) != expected
+                       for value, expected in (
+                           (base.get("business_id"), book_id),
+                           (base.get("id"), section_id), (parent.get("id"), book_id)))):
+            raise 知乎小说错误("details", "invalid_response", 200)
+        标题 = _清理文本(章节.get("title") or base.get("title"))
+        作者 = _作者(章节.get("authors"))
+    return {
+        "book_id": book_id, "section_id": section_id,
+        "author": 作者, "title": 标题, "status": 状态,
+    }
+
+
 async def 获取知乎小说详情(书籍编号: str, *, 公开上下文: Any = None) -> dict[str, Any]:
     book_id = _公开书号(书籍编号, "details")
     context = _取知乎公开上下文(公开上下文)
