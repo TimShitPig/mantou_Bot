@@ -191,27 +191,25 @@ def _解析容器(raw: bytes) -> _容器:
     trailer = None
     if end != len(data):
         offset = header + length
-        try:
-            for _ in range(_MAX_TRAILER_FIELDS):
-                if offset >= len(data):
+        # 尾部是若干「4 字节长度 + JSON」字段。App 下载器产出的 .qd 在这之后
+        # 还会跟一段高熵数据（实测 756B，非 JSON），它不影响正文解密，因此
+        # 解析到第一个不可解释的字段就停止，而不是整份判废。
+        for _ in range(_MAX_TRAILER_FIELDS):
+            if offset + 4 > len(data):
+                break
+            count = struct.unpack_from("<I", data, offset)[0]
+            if count > 1024 * 1024 or offset + 4 + count > len(data):
+                break
+            chunk = data[offset + 4:offset + 4 + count]
+            if count:
+                try:
+                    item = json.loads(chunk.decode("utf-8"))
+                except (ValueError, UnicodeError):
                     break
-                if offset + 4 > len(data):
-                    raise ValueError
-                count = struct.unpack_from("<I", data, offset)[0]
-                offset += 4
-                if count > 1024 * 1024 or offset + count > len(data):
-                    raise ValueError
-                if count:
-                    item = json.loads(data[offset:offset + count].decode("utf-8"))
-                    if item is not None and not isinstance(item, (dict, list)):
-                        raise ValueError
-                offset += count
-        except (ValueError, UnicodeError, struct.error):
-            raise 起点错误("invalid_chapter_trailer") from None
-        if offset > len(data):
-            raise 起点错误("invalid_chapter_trailer")
-        end = offset
-        trailer = end - header - length
+                if item is not None and not isinstance(item, (dict, list)):
+                    break
+            offset += 4 + count
+        trailer = offset - header - length
 
     return _容器(header_bytes=header, payload=data[header:header + length],
                  total_bytes=end, trailer_bytes=trailer)
@@ -896,6 +894,8 @@ class 异步起点客户端:
 
         collected: dict[str, str] = {}
         unauthorized: set[str] = set()
+        # 解不开的章：不在批次内重发，攒起来最后统一补取，避免碎片请求。
+        待补: set[str] = set()
         risk_blocked = False
         max_consecutive_risk = max(1, int(self.连续风控上限))
         批大小 = max(1, int(self.批量章节上限))
@@ -1003,16 +1003,10 @@ class 异步起点客户端:
                     async with 锁:
                         for cid, text in 结果:
                             collected[cid] = text
-                # 少量章节会拿到解不开的变体（实测约 0.9%）；服务端按请求换发，
-                # 单章重发几次基本都能解开，必须重试否则这些章会永久缺失。
-                if 失败章 and attempt + 1 < max(1, rounds):
-                    logger.info("起点整本下载：%d 章解密失败，单章重试换发变体", len(失败章))
-                    await asyncio.gather(*(处理一批([cid], attempt + 1) for cid in 失败章))
-                    return
+                # 解不开的章不在这里重发：攒到全部批次结束后统一补，避免碎片请求。
                 if 失败章:
                     async with 锁:
-                        unauthorized.update(失败章)
-                    logger.warning("起点整本下载：%d 章多次解密失败，跳过", len(失败章))
+                        待补.update(失败章)
                 if progress is not None:
                     try:
                         progress(len(collected), len(requested))
@@ -1022,6 +1016,22 @@ class 异步起点客户端:
         批次列表 = [ids[i:i + 批大小] for i in range(0, len(ids), 批大小)]
         await asyncio.gather(*(处理一批(批) for 批 in 批次列表),
                              return_exceptions=False)
+
+        # 补取：把解不开的章重新打包成整批请求（而不是逐章），换发密文后再解。
+        补轮 = 0
+        while 待补 and 补轮 < max(1, rounds):
+            补轮 += 1
+            待补列表 = sorted(待补, key=lambda c: ids.index(c) if c in ids else 0)
+            待补.clear()
+            logger.info("起点整本下载：第 %d 轮补取 %d 章", 补轮, len(待补列表))
+            for i in range(0, len(待补列表), 批大小):
+                await 处理一批(待补列表[i:i + 批大小], 0)
+            if 待补:
+                await asyncio.sleep(0.6)
+
+        if 待补:
+            unauthorized.update(待补)
+            logger.warning("起点整本下载：%d 章多轮补取后仍失败", len(待补))
         risk_blocked = bool(risk_state["blocked"])
 
         missing = [cid for cid in requested if cid not in collected]
