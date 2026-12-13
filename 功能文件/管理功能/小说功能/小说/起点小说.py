@@ -524,9 +524,6 @@ class 异步起点客户端:
     批次并发 = 3
     # 连续被风控这么多次就停止，避免把限制时间越拖越长。
     连续风控上限 = 6
-    # 整本下载的总请求预算：二分重试最坏是 2n-1 次，必须封顶，否则一个坏章
-    # 就能把整本拖成上千次请求、把风控拖成不可恢复。
-    请求预算 = 40
 
     def __init__(self, *, 设备: 起点设备, concurrency: int = 2,
                  timeout: float = 60.0, session: Any = None) -> None:
@@ -560,22 +557,16 @@ class 异步起点客户端:
     async def _http(self, method: str, url: str, *, params: Any = None,
                     data: Any = None, headers: Mapping[str, str] | None = None,
                     allow_redirects: bool = False, limit: int = 64 * 1024 * 1024,
-                    attempts: int = 1) -> bytes:
-        """发一次 HTTP 请求；``attempts>1`` 时对可重试失败做退避重试。"""
-        last: 起点错误 | None = None
-        for attempt in range(max(1, attempts)):
-            try:
-                return await self._http_once(
-                    method, url, params=params, data=data, headers=headers,
-                    allow_redirects=allow_redirects, limit=limit,
-                )
-            except 起点错误 as exc:
-                last = exc
-                if not getattr(exc, "retryable", False) or attempt + 1 >= attempts:
-                    raise
-                delay = max(0.0, getattr(exc, "retry_after", 0.0)) or 0.8 * (attempt + 1)
-                await asyncio.sleep(delay)
-        raise last or 起点错误("request_failed")
+                    ) -> bytes:
+        """发一次 HTTP 请求。
+
+        失败一律直接上抛，不做任何重试：起点会按请求次数累计风控，
+        重试只会延长限制时间，因此宁可本次失败也不加重处罚。
+        """
+        return await self._http_once(
+            method, url, params=params, data=data, headers=headers,
+            allow_redirects=allow_redirects, limit=limit,
+        )
 
     async def _http_once(self, method: str, url: str, *, params: Any = None,
                          data: Any = None, headers: Mapping[str, str] | None = None,
@@ -665,65 +656,47 @@ class 异步起点客户端:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         return headers
 
-    async def _get(self, path: str, params: Sequence[tuple[str, Any]], *,
-                   attempts: int = 3) -> dict[str, Any]:
+    async def _get(self, path: str, params: Sequence[tuple[str, Any]]) -> dict[str, Any]:
         if self._circuit_open:
             raise 起点错误("circuit_open", retryable=False)
-        last: Exception | None = None
-        for attempt in range(attempts):
-            try:
-                body = await self._http("GET", GATEWAY + path, params=list(params),
-                                        headers=self._headers(params))
-                payload = json.loads(body.decode("utf-8"))
-                if not isinstance(payload, dict):
-                    raise 起点错误("invalid_json")
-                result = payload.get("Result", payload.get("result"))
-                if result != 0:
-                    # 与 _post 保持一致：限流与无权益分开处理。
-                    if result == -190021:
-                        raise 起点错误("rate_limited", result=result, retryable=False)
-                    if result == -190020:
-                        raise 起点错误("no_entitlement", result=result, retryable=False)
-                    raise 起点错误("api_error", result=result,
-                                   message=str(payload.get("Message") or "")[:120])
-                return payload
-            except 起点错误 as exc:
-                last = exc
-                if not getattr(exc, "retryable", False):
-                    raise
-                await asyncio.sleep(0.6 * (attempt + 1))
-        raise last or 起点错误("request_failed")
+        # 失败直接上抛，不重试（见 _http 的说明）。
+        body = await self._http("GET", GATEWAY + path, params=list(params),
+                                headers=self._headers(params))
+        payload = json.loads(body.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise 起点错误("invalid_json")
+        result = payload.get("Result", payload.get("result"))
+        if result != 0:
+            # 与 _post 保持一致：限流与无权益分开处理。
+            if result == -190021:
+                raise 起点错误("rate_limited", result=result)
+            if result == -190020:
+                raise 起点错误("no_entitlement", result=result)
+            raise 起点错误("api_error", result=result,
+                           message=str(payload.get("Message") or "")[:120])
+        return payload
 
-    async def _post(self, path: str, params: Sequence[tuple[str, Any]], *,
-                    attempts: int = 3) -> dict[str, Any]:
+    async def _post(self, path: str, params: Sequence[tuple[str, Any]]) -> dict[str, Any]:
         if self._circuit_open:
             raise 起点错误("circuit_open", retryable=False)
-        last: Exception | None = None
-        for attempt in range(attempts):
-            try:
-                body = await self._http("POST", GATEWAY + path, data=list(params),
-                                        headers=self._headers(params, form=True))
-                payload = json.loads(body.decode("utf-8"))
-                if not isinstance(payload, dict):
-                    raise 起点错误("invalid_json")
-                result = payload.get("Result", payload.get("result"))
-                if result != 0:
-                    # 两者性质不同，必须分开：
-                    #   -190021 限流：整批被挡，退避后重发同一批即可，拆批只会更糟；
-                    #   -190020 无权益：该批里有没买/没权限的章，与批量大小无关。
-                    if result == -190021:
-                        raise 起点错误("rate_limited", result=result, retryable=False)
-                    if result == -190020:
-                        raise 起点错误("no_entitlement", result=result, retryable=False)
-                    raise 起点错误("api_error", result=result,
-                                   message=str(payload.get("Message") or "")[:120])
-                return payload
-            except 起点错误 as exc:
-                last = exc
-                if not getattr(exc, "retryable", False):
-                    raise
-                await asyncio.sleep(0.6 * (attempt + 1))
-        raise last or 起点错误("request_failed")
+        # 失败直接上抛，不重试（见 _http 的说明）。
+        body = await self._http("POST", GATEWAY + path, data=list(params),
+                                headers=self._headers(params, form=True))
+        payload = json.loads(body.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise 起点错误("invalid_json")
+        result = payload.get("Result", payload.get("result"))
+        if result != 0:
+            # 两者性质不同，必须分开：
+            #   -190021 限流：整批被挡，本次直接放弃，不重试；
+            #   -190020 无权益：该批里有没买/没权限的章，与批量大小无关。
+            if result == -190021:
+                raise 起点错误("rate_limited", result=result)
+            if result == -190020:
+                raise 起点错误("no_entitlement", result=result)
+            raise 起点错误("api_error", result=result,
+                           message=str(payload.get("Message") or "")[:120])
+        return payload
 
     # -- 业务接口 ---------------------------------------------------------
 
@@ -896,19 +869,21 @@ class 异步起点客户端:
         return 授权
 
     async def 整本下载(self, book_id: Any, chapter_ids: Sequence[str], *,
-                       rounds: int = 6, progress: Any = None) -> dict[str, Any]:
+                       progress: Any = None) -> dict[str, Any]:
         """并发分批取正文，返回 ``{chapter_id: 正文}``。
 
-        一次性把整本（含未购买的 VIP 章）塞进 ``getcontentbatch`` 会被服务端
-        判为异常批量并返回 ``Result=-190021``（风控），整本直接失败。因此：
+        **任何失败都只请求一次，不重试、不拆批、不补取**：起点按请求次数
+        累计风控，重试只会延长限制时间，宁可本次少交付也不加重处罚。
+
+        流程：
 
         * 先由 ``授权章节()`` 剔除未授权章（风控的真正诱因），再按
-          ``批量章节上限`` 切片；单批 450 章实测全量放行；
+          ``批量章节上限`` 切片；
         * 最多 ``批次并发`` 个批次同时在飞（POST 拿清单 → 解 DownloadUrl →
           下载 ZIP → 逐章解密），把网络往返重叠起来；
         * 服务端在 ``DownloadChapters`` 里逐章回 ``Status``，不等于 1 的是本次
           未放行的章，从当前批剔除并记入 ``unauthorized``，不影响同批其它章；
-        * 单批遇到风控/业务码只影响该批：二分重试把可用章节救回来；
+        * 单批遇到限流/无权益/业务码只影响该批，直接跳过，不重发；
         * 解密是纯 CPU，放线程池执行，避免阻塞事件循环。
         """
         bid = str(book_id).strip()
@@ -928,14 +903,13 @@ class 异步起点客户端:
         max_consecutive_risk = max(1, int(self.连续风控上限))
         批大小 = max(1, int(self.批量章节上限))
         并发数 = max(1, int(self.批次并发))
-        请求预算 = max(4, int(self.请求预算))
         已发批次 = 0
 
         锁 = asyncio.Lock()
         sem = asyncio.Semaphore(并发数)
         risk_state = {"consecutive": 0, "blocked": False}
 
-        async def 处理一批(批: list[str], attempt: int = 0) -> None:
+        async def 处理一批(批: list[str]) -> None:
             """取一批：POST 清单 → 解 URL → 下载 ZIP → 逐章解密。"""
             nonlocal 已发批次, risk_blocked
             if risk_state["blocked"]:
@@ -954,56 +928,19 @@ class 异步起点客户端:
                     if exc.reason not in ("rate_limited", "no_entitlement", "api_error"):
                         raise
                     业务码 = getattr(exc, "detail", {}).get("result")
-
-                    # 限流：整批被挡，与批量大小无关。拆批会让请求数翻倍、风控更重，
-                    # 因此退避后重发「同一批」，超过重试次数才放弃这一批。
-                    if exc.reason == "rate_limited":
-                        async with 锁:
-                            已发批次 += 1
-                            risk_state["consecutive"] += 1
-                            连续 = risk_state["consecutive"]
-                        if attempt >= 2 or 连续 >= max_consecutive_risk:
-                            async with 锁:
-                                unauthorized.update(待取)
-                                if 连续 >= max_consecutive_risk:
-                                    risk_state["blocked"] = True
-                            logger.warning(
-                                "起点整本下载：%d 章限流（%s），退避后仍被拒，放弃本批",
-                                len(待取), 业务码 or exc.reason)
-                            return
-                        # 退避：2s → 4s，并让出并发槽，避免多批同时撞墙。
-                        等待 = 2.0 * (attempt + 1)
-                        logger.info("起点整本下载：%d 章限流（%s），等待 %.0fs 后重发本批",
-                                    len(待取), 业务码 or exc.reason, 等待)
-                        await asyncio.sleep(等待)
-                        await 处理一批(待取, attempt + 1)
-                        return
-
-                    # 无权益/业务码：确实有章不可读，二分把坏章隔离出来。
+                    # 任何失败都只影响当前批，绝不重发、不拆批、不补取。
+                    # 起点按请求次数累计风控，重试只会延长限制时间。
                     async with 锁:
                         已发批次 += 1
-                        risk_state["consecutive"] = 0
-                    if len(待取) == 1:
-                        async with 锁:
-                            unauthorized.add(待取[0])
-                        logger.info("起点整本下载：单章 %s 被拒绝（%s），跳过",
-                                    待取[0], 业务码 or exc.reason)
-                        return
-                    # 二分最坏是 2n-1 次请求，必须设预算：超过就直接放弃这一批，
-                    # 否则一个坏章能把整本拖成上千次请求。
-                    if 已发批次 >= 请求预算:
-                        async with 锁:
-                            unauthorized.update(待取)
-                        logger.warning(
-                            "起点整本下载：二分重试已达预算 %d 次，放弃剩余 %d 章（%s）",
-                            请求预算, len(待取), 业务码 or exc.reason)
-                        return
-                    # 二分：把有问题的章隔离出来，其它章照常取。
-                    中位 = max(1, len(待取) // 2)
-                    logger.info("起点整本下载：%d 章被拒绝（%s），拆成 %d + %d 重试",
-                                len(待取), 业务码 or exc.reason, 中位, len(待取) - 中位)
-                    await asyncio.gather(处理一批(待取[:中位], attempt),
-                                         处理一批(待取[中位:], attempt))
+                        unauthorized.update(待取)
+                        if exc.reason == "rate_limited":
+                            risk_state["consecutive"] += 1
+                            if risk_state["consecutive"] >= max_consecutive_risk:
+                                risk_state["blocked"] = True
+                        else:
+                            risk_state["consecutive"] = 0
+                    logger.warning("起点整本下载：%d 章被拒绝（%s），直接跳过本批",
+                                   len(待取), 业务码 or exc.reason)
                     return
                 async with 锁:
                     已发批次 += 1
@@ -1043,13 +980,12 @@ class 异步起点客户端:
                 try:
                     archive = await self._下载解包(blob, bid, keypool)
                 except 起点错误 as exc:
-                    if getattr(exc, "retryable", False) and attempt + 1 < max(1, rounds):
-                        logger.info("起点整本下载：URL 变体 %s 不可解，重试",
-                                    exc.detail.get("variant", exc.reason))
-                        await asyncio.sleep(0.5)
-                        await 处理一批(list(放行), attempt + 1)
-                        return
-                    raise
+                    # 不重试：本批直接放弃，避免额外请求加重风控。
+                    async with 锁:
+                        unauthorized.update(放行)
+                    logger.warning("起点整本下载：%d 章 DownloadUrl 不可解（%s），跳过本批",
+                                   len(放行), exc.detail.get("variant", exc.reason))
+                    return
 
                 # 解密是纯 CPU：放线程池，避免阻塞事件循环。
                 条目 = [(cid, raw) for name, raw in archive.items()
@@ -1076,26 +1012,10 @@ class 异步起点客户端:
         await asyncio.gather(*(处理一批(批) for 批 in 批次列表),
                              return_exceptions=False)
 
-        # 补取：解不开的章重发换密文再解。
-        # 实测这些章都是「服务端偶发下发了坏密文」，重发一次即可解开
-        # （4 个样本中 3 个首次重试成功、1 个第二次成功）。
-        # 补取轮数固定 2 轮足够：轮数越多，卡在始终失败的章上反复重试，反而更慢
-        # （实测 6 轮 6.49s/1415 章，2 轮 5.70s/1417 章）。
-        补轮 = 0
-        while 待补 and 补轮 < 2:
-            补轮 += 1
-            待补列表 = sorted(待补, key=lambda c: ids.index(c) if c in ids else 0)
-            待补.clear()
-            logger.info("起点整本下载：第 %d 轮补取 %d 章", 补轮, len(待补列表))
-            # 并发补取：每章一次轻量请求，复用同一连接池。
-            await asyncio.gather(*(处理一批([cid], 0) for cid in 待补列表),
-                                 return_exceptions=True)
-            if 待补:
-                await asyncio.sleep(0.6)
-
+        # 解不开的章不再补取：任何失败都只发一次请求，不重试。
         if 待补:
             unauthorized.update(待补)
-            logger.warning("起点整本下载：%d 章多轮补取后仍失败", len(待补))
+            logger.warning("起点整本下载：%d 章解密失败，按要求不重试", len(待补))
         risk_blocked = bool(risk_state["blocked"])
 
         missing = [cid for cid in requested if cid not in collected]
@@ -1180,7 +1100,7 @@ class 异步起点客户端:
         raw = await self._http("GET", url, headers={
             "Accept": "application/octet-stream",
             "User-Agent": self._headers([])["User-Agent"],
-        }, limit=_MAX_CACHE_BYTES, attempts=3)
+        }, limit=_MAX_CACHE_BYTES)
         try:
             with zipfile.ZipFile(io.BytesIO(raw)) as archive:
                 return {info.filename: archive.read(info) for info in archive.infolist()}
