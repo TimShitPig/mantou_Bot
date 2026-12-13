@@ -469,6 +469,12 @@ class 异步起点客户端:
     timeout = 60.0
 
     搜索关键词上限 = 30
+    # 整本一次性下发会被服务端判为异常客户端并返回 -190021（风控），
+    # 因此按批请求；单批上限与间隔参照 App 自身下载器的节奏。
+    批量章节上限 = 100
+    批量间隔 = 0.8
+    # 连续被风控这么多次就停止，避免把限制时间越拖越长。
+    连续风控上限 = 6
 
     def __init__(self, *, 设备: 起点设备, concurrency: int = 2,
                  timeout: float = 60.0, session: Any = None) -> None:
@@ -479,6 +485,8 @@ class 异步起点客户端:
         self.stats: dict[str, int] = {"http_429": 0, "http_5xx": 0, "retries": 0}
         self._keypool_cache: dict[str, dict[str, Any]] = {}
         self._circuit_open = False
+        # 最近一次整本下载的统计，供上层提示实际交付了多少章。
+        self.下载统计: dict[str, int] = {}
 
     async def __aenter__(self) -> "异步起点客户端":
         return self
@@ -732,7 +740,7 @@ class 异步起点客户端:
         payload = await self._get(TOC_PATH, [("bookId", bid)])
         data = payload.get("Data") or payload.get("data") or {}
         # 章节在 Data.Chapters 顶层（不按卷嵌套），字段为缩写：
-        # C=章号, N=章名, W=字数, Vc=卷号, END=是否卷末。
+        # C=章号, N=章名, W=字数, V=免费/付费标记（1 为付费）, Vc=价格, END=是否卷末。
         chapters = data.get("Chapters") or data.get("chapters") or []
         catalog: list[dict[str, Any]] = []
         for chapter in chapters:
@@ -741,13 +749,16 @@ class 异步起点客户端:
             cid = chapter.get("C") or chapter.get("ChapterId") or chapter.get("chapterId")
             if cid is None or int(cid) <= 0:
                 continue  # -10000 等负值是版权信息占位，不是正文
+            # V=1 是目录标记的付费章；只有 V 明确为 0 才算免费，缺失时不猜。
+            付费标记 = chapter.get("V")
             catalog.append({
                 "book_id": bid,
                 "chapter_id": str(cid),
                 "title": str(chapter.get("N") or chapter.get("ChapterName") or cid),
-                "free": not bool(chapter.get("O")),
+                "free": 付费标记 in (0, "0"),
+                "paid": 付费标记 in (1, "1"),
                 "word_count": chapter.get("W"),
-                "volume": chapter.get("Vc"),
+                "price": chapter.get("Vc"),
             })
         if not catalog:
             raise 起点错误("empty_catalog")
@@ -778,14 +789,17 @@ class 异步起点客户端:
         return [str(x) for x in data if str(x).isdigit()]
 
     async def 整本下载(self, book_id: Any, chapter_ids: Sequence[str], *,
-                       rounds: int = 4) -> dict[str, Any]:
-        """一次请求取全部章节，返回 ``{chapter_id: 正文}``。
+                       rounds: int = 4, progress: Any = None) -> dict[str, Any]:
+        """分批取正文，返回 ``{chapter_id: 正文}``。
 
-        服务端对超大包会随机返回少量非 A 型 FOCK 变体，这些章在下一轮请求中
-        通常即可拿到 A 型，因此按轮补齐而不是在单轮内强行解密。
+        一次性把整本（含未购买的 VIP 章）塞进 ``getcontentbatch`` 会被服务端
+        判为异常批量并返回 ``Result=-190021``（风控），整本直接失败。因此：
 
-        批量里混入未授权章节会触发风控（Result=-190021），故调用方应先确定
-        授权边界；这里对风控直接抛出，不做重试。
+        * 按 ``批量章节上限`` 切片请求，批间留间隔，贴近 App 自身下载节奏；
+        * 服务端在 ``DownloadChapters`` 里逐章回 ``Status``，不等于 1 的是本次
+          未放行的章，从当前批剔除并记入 ``unauthorized``，不影响同批其它章；
+        * 单批遇到风控只结束该批，已取到的正文全部保留；
+        * 非 A 型 FOCK 变体可重试，换一轮通常能拿到 A 型。
         """
         bid = str(book_id).strip()
         ids = [str(x) for x in chapter_ids if str(x).isdigit()]
@@ -797,65 +811,132 @@ class 异步起点客户端:
             raise 起点错误("missing_keypool")
 
         collected: dict[str, str] = {}
-        attempts_left = max(1, rounds) * 2
-        round_index = 0
-        while attempts_left > 0 and ids:
-            attempts_left -= 1
-            round_index += 1
-            payload = await self._post(BATCH_CONTENT_PATH, [
-                ("b", bid), ("c", ",".join(ids)), ("useImei", 0),
-            ])
-            data = payload.get("Data") or payload.get("data") or {}
-            status_list = data.get("DownloadChapters") or data.get("downloadChapters") or []
-            # 少数章节可能因风控或多端占用暂时返回 Status=0，与永久无权限不同。
-            # 这类章从本轮请求中剔除后立即重试，不占用「补齐轮」的次数。
-            denied = [int(item.get("ChapterId", 0)) for item in status_list
-                      if isinstance(item, dict) and int(item.get("Status", 0)) != 1]
-            denied_set = {str(x) for x in denied if x > 0}
-            if denied_set:
-                ids = [cid for cid in ids if cid not in denied_set]
-                logger.info("起点整本下载：%d 章暂未放行，已剔除后重试", len(denied_set))
-                if not ids:
-                    break
-                await asyncio.sleep(0.6)
-                continue
+        unauthorized: set[str] = set()
+        risk_blocked = False
+        # 连续风控达到上限就停手，避免把限制时间越拖越长。
+        consecutive_risk = 0
+        max_consecutive_risk = max(1, int(self.连续风控上限))
+        批大小 = max(1, int(self.批量章节上限))
+        已发批次 = 0
 
-            url = data.get("DownloadUrl") or data.get("downloadUrl")
-            if not isinstance(url, str) or not url:
-                raise 起点错误("missing_download_url")
-            blob = base64.b64decode(url)
-            # DownloadUrl 本身也是 FOCK 加密的，服务端同样会随机返回非 A 型变体。
-            # 这类失败可重试，换一轮通常就能拿到 A 型。
-            try:
-                archive = await self._下载解包(blob, bid, keypool)
-            except 起点错误 as exc:
-                if getattr(exc, "retryable", False) and attempts_left > 0:
-                    logger.info("起点整本下载：URL 变体 %s 不可解，重试",
-                                exc.detail.get("variant", exc.reason))
-                    await asyncio.sleep(0.8)
-                    continue
-                raise
+        # 待取队列用栈：风控时把一批拆成两半压回去，缩小到单章再放弃。
+        待办: list[list[str]] = [ids[i:i + 批大小] for i in range(0, len(ids), 批大小)]
+        # 从后往前处理，保证目录顺序上先请求靠前的章节。
+        待办.reverse()
 
-            added = 0
-            for name, raw in archive.items():
-                cid = _从文件名取章号(name)
-                if cid is None or cid in collected:
-                    continue
-                r = 解qd(raw, uid=self.设备.uid, qid=self.设备.qimei,
-                         cid=cid, keypool=keypool)
-                if r["success"]:
-                    collected[cid] = r["content"]
-                    added += 1
-
-            logger.info("起点整本下载：第 %d 轮，新增 %d，累计 %d/%d",
-                        round_index, added, len(collected), len(requested))
-            if len(collected) >= len(requested):
+        while 待办:
+            if consecutive_risk >= max_consecutive_risk:
+                risk_blocked = True
                 break
-            await asyncio.sleep(0.6)
+            批 = 待办.pop()
+            待取 = [cid for cid in 批 if cid not in collected]
+            if not 待取:
+                continue
+            attempts_left = max(1, rounds)
+            while 待取 and attempts_left > 0:
+                attempts_left -= 1
+                try:
+                    payload = await self._post(BATCH_CONTENT_PATH, [
+                        ("b", bid), ("c", ",".join(待取)), ("useImei", 0),
+                    ])
+                except 起点错误 as exc:
+                    if exc.reason != "risk_control":
+                        raise
+                    已发批次 += 1
+                    consecutive_risk += 1
+                    if len(待取) == 1:
+                        # 单章仍被风控：这一章确实取不到，记下后继续其它章。
+                        unauthorized.add(待取[0])
+                        logger.info("起点整本下载：单章 %s 被风控拒绝，跳过", 待取[0])
+                        break
+                    # 整批被拒时拆成两半，先试前半，尽量保住能读的章节。
+                    中位 = max(1, len(待取) // 2)
+                    前半, 后半 = 待取[:中位], 待取[中位:]
+                    logger.info("起点整本下载：%d 章被风控拒绝，拆成 %d + %d 重试",
+                                len(待取), len(前半), len(后半))
+                    if 后半:
+                        待办.append(后半)
+                    待办.append(前半)
+                    break
+                consecutive_risk = 0
+                已发批次 += 1
+                data = payload.get("Data") or payload.get("data") or {}
+                status_list = (data.get("DownloadChapters")
+                               or data.get("downloadChapters") or [])
+                放行 = set()
+                for item in status_list:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        cid = str(int(item.get("ChapterId", 0)))
+                        status = int(item.get("Status", 0))
+                    except (TypeError, ValueError):
+                        continue
+                    if status == 1 and cid in 待取:
+                        放行.add(cid)
+                if not 放行:
+                    logger.info("起点整本下载：第 %d 批未放行任何章节", 已发批次)
+                    unauthorized.update(待取)
+                    break
+                未放行 = [cid for cid in 待取 if cid not in 放行]
+                if 未放行:
+                    unauthorized.update(未放行)
+                    logger.info("起点整本下载：第 %d 批 %d 章未放行，按已放行章节继续",
+                                已发批次, len(未放行))
+
+                url = data.get("DownloadUrl") or data.get("downloadUrl")
+                if not isinstance(url, str) or not url:
+                    raise 起点错误("missing_download_url")
+                try:
+                    blob = base64.b64decode(url, validate=True)
+                except (ValueError, binascii.Error):
+                    raise 起点错误("invalid_download_url") from None
+                # DownloadUrl 本身也是 FOCK 加密的，服务端会随机返回非 A 型变体；
+                # 这类失败可重试，换一轮通常就能拿到 A 型。
+                try:
+                    archive = await self._下载解包(blob, bid, keypool)
+                except 起点错误 as exc:
+                    if getattr(exc, "retryable", False) and attempts_left > 0:
+                        logger.info("起点整本下载：URL 变体 %s 不可解，重试",
+                                    exc.detail.get("variant", exc.reason))
+                        await asyncio.sleep(0.8)
+                        continue
+                    raise
+
+                for name, raw in archive.items():
+                    cid = _从文件名取章号(name)
+                    if cid is None or cid not in 放行 or cid in collected:
+                        continue
+                    r = 解qd(raw, uid=self.设备.uid, qid=self.设备.qimei,
+                             cid=cid, keypool=keypool)
+                    if r["success"]:
+                        collected[cid] = r["content"]
+                待取 = [cid for cid in 放行 if cid not in collected]
+                if 待取:
+                    await asyncio.sleep(0.6)
+
+            if progress is not None and len(collected):
+                try:
+                    progress(len(collected), len(requested))
+                except Exception:
+                    pass
+            if 待办:
+                await asyncio.sleep(self.批量间隔)
 
         missing = [cid for cid in requested if cid not in collected]
-        return {"chapters": collected, "missing": missing,
-                "total": len(requested), "success_count": len(collected)}
+        self.下载统计 = {
+            "requested": len(requested),
+            "delivered": len(collected),
+            "unauthorized": len(unauthorized),
+            "batches": 已发批次,
+            "risk_blocked": int(risk_blocked),
+        }
+        logger.info("起点整本下载完成：交付 %d/%d 章，未放行 %d 章，请求 %d 批%s",
+                    len(collected), len(requested), len(unauthorized), 已发批次,
+                    "，触发风控后停止" if risk_blocked else "")
+        return {"chapters": collected, "missing": missing, "unauthorized": sorted(unauthorized),
+                "total": len(requested), "success_count": len(collected),
+                "risk_blocked": risk_blocked}
 
     async def _下载解包(self, blob: bytes, book_id: str, keypool: str) -> dict[str, bytes]:
         """解 DownloadUrl（FOCK 加密的地址）并下载 ZIP。"""
@@ -896,7 +977,12 @@ class 异步起点客户端:
 
     async def download_all(self, book_id: Any, catalog: list[dict[str, Any]], *,
                            toc_id: Any = None) -> list[dict[str, Any]]:
-        """统一的整本下载入口，返回值形状与其它书源一致。"""
+        """统一的整本下载入口，返回值形状与其它书源一致。
+
+        未放行的章节（未购买/风控/多端占用）不占位：只为真正取到正文的章返回
+        条目，保证生成的 TXT 连续且不出现空章。调用方可用 ``self.下载统计``
+        得知实际交付了多少章。
+        """
         ids = [str((meta or {}).get("chapter_id") or "") for meta in catalog]
         ids = [cid for cid in ids if cid.isdigit()]
         if not ids:
@@ -905,15 +991,23 @@ class 异步起点客户端:
             raise 起点错误("duplicate_chapter")
 
         result = await self.整本下载(book_id, ids)
-        if result["missing"]:
+        if not result["chapters"]:
+            if result["risk_blocked"]:
+                raise 起点错误("risk_control")
             raise 起点错误("incomplete_book", missing_count=len(result["missing"]))
 
         by_id = result["chapters"]
-        return [
-            {"chapter_id": cid, "title": (meta or {}).get("title") or cid,
-             "content": by_id[cid]}
-            for cid, meta in zip(ids, catalog)
-        ]
+        标题索引 = {str((meta or {}).get("chapter_id") or ""): meta for meta in catalog}
+        章节列表 = []
+        for cid in ids:
+            if cid not in by_id:
+                continue
+            元信息 = 标题索引.get(cid) or {}
+            章节列表.append({"chapter_id": cid,
+                             "title": 元信息.get("title") or cid,
+                             "free": bool(元信息.get("free")),
+                             "content": by_id[cid]})
+        return 章节列表
 
 
 def _正整数(value: Any) -> int | None:
@@ -1518,9 +1612,19 @@ def 生成起点下载回复流(event: Any, 来源: str, 配置: Any = None) -> 
                 yield f"开始下载《{信息['title']}》…"
                 目录 = await client.get_catalog(来源)
                 章节 = await client.download_all(来源, 目录)
+                统计 = dict(getattr(client, "下载统计", {}) or {})
+                实际章数 = len(章节)
+                if 实际章数 < len(目录):
+                    # 部分章节未放行（未购买或风控）时仍交付能读到的正文，
+                    # 并在提示里说明实际章数，避免用户以为整本已齐全。
+                    yield (f"《{信息['title']}》共 {len(目录)} 章，"
+                           f"本次可下载 {实际章数} 章，其余需在起点 App 内购买或稍后重试。")
                 # 复用番茄的文件生成器：输出格式、文件名、编码与番茄完全一致。
                 文件名, 内容 = 生成起点文本文件(来源, 信息, 目录, 章节)
                 yield {"file_name": 文件名, "file_bytes": 内容, "book": 信息}
+                if 统计.get("risk_blocked"):
+                    logger.info("起点下载期间触发过风控，已交付 %d/%d 章",
+                                实际章数, len(目录))
         except 起点错误 as exc:
             # 生成器内部异常同样上抛会打断消息链路，这里转成可读提示。
             logger.warning("起点下载中断：reason=%s", exc.reason)
@@ -1536,9 +1640,9 @@ def _下载失败提示(exc: "起点错误") -> str:
     原因 = getattr(exc, "reason", "")
     映射 = {
         "missing_device": _未配置提示,
-        "risk_control": "起点暂时拒绝了这个请求（风控），请过一会儿再试。",
-        "incomplete_book": "起点返回的章节不完整，请稍后重试。",
-        "batch_not_authorized": "这批章节里有未购买的，起点拒绝整批下发。",
+        "risk_control": "起点风控拒绝了本次下载，请过一会儿再试；频繁重试会延长限制时间。",
+        "incomplete_book": "这本书的章节都没能取到正文，可能需要先在起点 App 内购买，或稍后重试。",
+        "batch_not_authorized": "这些章节里有未购买的，起点没有下发正文。",
         "missing_keypool": "没拿到起点的内容密钥，请检查账号是否有效。",
         "empty_catalog": "这本书在起点没有可读章节。",
         "invalid_book_id": "书号不正确。",
@@ -1553,13 +1657,22 @@ def 生成起点文本文件(
     目录: list[dict[str, Any]],
     章节结果: list[dict[str, Any]],
 ) -> tuple[str, bytes]:
-    """按番茄同一格式生成 TXT：书名/作者/状态/字数/书籍ID/章节数 + 简介 + 正文。"""
+    """按番茄同一格式生成 TXT：书名/作者/状态/字数/书籍ID/章节数 + 简介 + 正文。
+
+    章节结果可能只包含部分章节（未放行的章被剔除），因此必须按章号与目录对齐，
+    不能按位置 zip，否则标题会整体错位。
+    """
+    结果索引 = {str((结果 or {}).get("chapter_id") or ""): 结果
+                for 结果 in 章节结果 if (结果 or {}).get("chapter_id")}
     输出 = []
-    for 序号, (章节, 结果) in enumerate(zip(目录, 章节结果), 1):
-        正文 = str((结果 or {}).get("content") or "")
+    for 序号, 章节 in enumerate(目录, 1):
+        结果 = 结果索引.get(str((章节 or {}).get("chapter_id") or ""))
+        if 结果 is None:
+            continue
+        正文 = str(结果.get("content") or "")
         if not 正文.strip():
             continue
-        标题 = str((结果 or {}).get("title") or (章节 or {}).get("title") or f"第{序号}章")
+        标题 = str(结果.get("title") or (章节 or {}).get("title") or f"第{序号}章")
         输出.append({"index": 序号, "title": 标题, "content": 正文, "success": True})
     if not 输出:
         raise 起点错误("empty_content")
