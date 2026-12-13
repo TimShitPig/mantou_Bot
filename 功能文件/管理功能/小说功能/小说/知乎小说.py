@@ -9126,11 +9126,12 @@ def _知乎分享租约有效(lease: dict) -> bool:
 class _知乎公开请求上下文:
     """每次公开操作独立的真实访客客户端；不接收或安装个人账号。"""
 
-    __slots__ = ("_client", "_direct", "_guest", "_fingerprint", "_prepared")
+    __slots__ = ("_client", "_direct", "_guest", "_fingerprint", "_prepared", "_原始直连")
 
     def __init__(self):
         self._client = _知乎_client_ZhihuClient(anonymous=True, restore_attempts=1, timeout=15)
         self._direct = self._client._transport
+        self._原始直连 = self._direct
         self._guest = None
         self._fingerprint = None
         self._prepared = None
@@ -9227,6 +9228,7 @@ def _取可复用知乎公开上下文() -> _知乎公开请求上下文:
                 context._guest = session
                 context._fingerprint = getattr(client, "_fingerprint", None)
                 context._prepared = None
+                context._原始直连 = direct
                 return context
         _知乎公开游客会话缓存["client"] = None
         _知乎公开游客会话缓存["direct"] = None
@@ -9242,9 +9244,14 @@ def _登记知乎公开游客会话(context: _知乎公开请求上下文) -> No
     session = getattr(client, "_session", None)
     if not isinstance(session, _知乎_client_AnonymousSession) or session.ok is not True:
         return
-    direct = getattr(context, "_direct", None)
+    # context._direct 可能已被调用方包装成带取消检查的局部函数；
+    # 只登记未被包装的原始直连传输，复用后由新调用重新包装。
+    direct = getattr(context, "_原始直连", None) or getattr(context, "_direct", None)
     if not callable(direct):
         return
+    # client._transport 已被本次上下文包装，里面绑定了本次的取消事件。
+    # 复用前必须还原成原始直连，否则后续搜索会读到已置位的旧事件而取消。
+    client._transport = direct
     with _知乎公开游客会话锁:
         _知乎公开游客会话缓存["client"] = client
         _知乎公开游客会话缓存["direct"] = direct
@@ -10588,6 +10595,8 @@ async def 搜索小说(关键词: str, *, 需要数量: int = 20, 配置=None,
         context = _取可复用知乎公开上下文()
         client = context._client
         direct = context._direct
+        # 记住未包装的原始直连，供会话登记与后续复用使用。
+        context._原始直连 = direct
 
         def bounded(url, data, headers, timeout):
             remaining = check()
