@@ -1883,6 +1883,10 @@ _未配置提示 = (
     "粘贴一份起点 App 的完整 Cookie 后点保存即可。\n\n"
     "Cookie 里会自动解出设备标识和账号 UID，保存后立即生效。"
 )
+# 与番茄、QQ阅读等书源完全一致的失败文案：用户侧只说这两句，
+# 限流/风控/密钥/解密等细节只写后端日志（见 AGENTS.md）。
+_下载失败文案 = "下载失败 请重试"
+_文件发送失败文案 = "文件发送失败，请稍后再试"
 
 
 def _起点解密并发数(数量: int) -> int:
@@ -1967,33 +1971,31 @@ def 生成起点下载回复流(event: Any, 来源: str, 配置: Any = None) -> 
                         )
                     return
                 logger.warning("起点小说文件发送失败：书籍编号=%s", 来源)
-                yield "文件发送失败，请稍后再试。"
+                yield _文件发送失败文案
         except 起点错误 as exc:
             logger.warning("起点小说下载失败：书籍编号=%s, 错误=%s", 来源, exc.reason)
             yield _下载失败提示(exc)
         except Exception as exc:
             logger.warning("起点小说下载失败：书籍编号=%s, 错误类型=%s", 来源, type(exc).__name__)
-            yield "起点下载失败，请稍后再试。"
+            yield _下载失败文案
 
     return 流程()
 
 
 def _下载失败提示(exc: "起点错误") -> str:
-    原因 = getattr(exc, "reason", "")
-    映射 = {
-        "missing_device": _未配置提示,
-        "rate_limited": "起点限流了本次下载，请过一会儿再试；频繁重试会延长限制时间。",
-        "no_entitlement": "起点拒绝了部分章节（未购买或无权限），请先在 App 内确认可读范围。",
-        "risk_control": "起点风控拒绝了本次下载，请过一会儿再试；频繁重试会延长限制时间。",
-        "no_entitled_chapter": "这本书没有可读章节：目录里的章都需要购买，账号当前没有已购或免费章。",
-        "incomplete_book": "这本书的章节都没能取到正文，可能需要先在起点 App 内购买，或稍后重试。",
-        "batch_not_authorized": "这些章节里有未购买的，起点没有下发正文。",
-        "missing_keypool": "没拿到起点的内容密钥，请检查账号是否有效。",
-        "empty_catalog": "这本书在起点没有可读章节。",
-        "invalid_book_id": "书号不正确。",
-        "http_challenge": "起点要求验证身份，请先在 App 里正常登录一次。",
-    }
-    return 映射.get(原因, f"起点下载失败（{原因 or '未知原因'}），请稍后再试。")
+    """用户可见的失败提示。
+
+    与番茄、QQ阅读等书源保持一致：用户侧只说「下载失败 请重试」或
+    「文件发送失败，请稍后再试」，限流/风控/密钥等细节只写后端日志，
+    避免把技术原因暴露给用户（见 AGENTS.md 的下载失败文案规范）。
+    """
+    原因 = str(getattr(exc, "reason", "") or "未知原因")
+    logger.warning("起点下载失败：reason=%s, detail=%s", 原因,
+                   getattr(exc, "detail", {}) or {})
+    # 未配置账号是用户可自行处理的状态，保留原提示；其余一律固定文案。
+    if 原因 == "missing_device":
+        return _未配置提示
+    return _下载失败文案
 
 
 def 生成起点文本文件(
@@ -2037,7 +2039,10 @@ def 获取起点小说回复流(event: Any, 命令文本: str, 配置: Any = Non
         try:
             解析 = await 解析分享链接(短链, 配置)
         except 起点接口错误 as exc:
-            yield f"分享链接解析失败：{exc.category}"
+            # 分类只写日志，用户侧统一固定文案（与其它书源一致）。
+            logger.warning("起点分享链接解析失败：category=%s, link=%s",
+                           getattr(exc, "category", ""), _起点日志字段(短链))
+            yield _下载失败文案
             return
         async for 片段 in 生成起点下载回复流(event, 解析["book_id"], 配置):
             yield 片段
