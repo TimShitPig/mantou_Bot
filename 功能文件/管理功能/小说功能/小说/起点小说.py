@@ -685,18 +685,24 @@ class 异步起点客户端:
         # 失败直接上抛，不重试（见 _http 的说明）。
         body = await self._http("GET", GATEWAY + path, params=list(params),
                                 headers=self._headers(params))
-        payload = json.loads(body.decode("utf-8"))
+        if not body:
+            raise 起点错误("empty_response")
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeError):
+            raise 起点错误("invalid_json") from None
         if not isinstance(payload, dict):
             raise 起点错误("invalid_json")
         result = payload.get("Result", payload.get("result"))
         if result != 0:
+            服务端说明 = str(payload.get("Message") or payload.get("message") or "")[:200]
             # 与 _post 保持一致：限流与无权益分开处理。
             if result == -190021:
-                raise 起点错误("rate_limited", result=result)
+                raise 起点错误("rate_limited", result=result, message=服务端说明)
             if result == -190020:
-                raise 起点错误("no_entitlement", result=result)
+                raise 起点错误("no_entitlement", result=result, message=服务端说明)
             raise 起点错误("api_error", result=result,
-                           message=str(payload.get("Message") or "")[:120])
+                           message=服务端说明)
         return payload
 
     async def _post(self, path: str, params: Sequence[tuple[str, Any]]) -> dict[str, Any]:
@@ -705,20 +711,29 @@ class 异步起点客户端:
         # 失败直接上抛，不重试（见 _http 的说明）。
         body = await self._http("POST", GATEWAY + path, data=list(params),
                                 headers=self._headers(params, form=True))
-        payload = json.loads(body.decode("utf-8"))
+        if not body:
+            # 空响应不是合法 JSON，显式报错而不是让 JSONDecodeError 冒到上层。
+            raise 起点错误("empty_response")
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeError):
+            raise 起点错误("invalid_json") from None
         if not isinstance(payload, dict):
             raise 起点错误("invalid_json")
         result = payload.get("Result", payload.get("result"))
         if result != 0:
+            # 服务端会给中文原因（如 -190021 的「当前网络环境风险较高，为保护您的
+            # 账号安全，请稍后再试」），一并带出去供日志记录。
+            服务端说明 = str(payload.get("Message") or payload.get("message") or "")[:200]
             # 两者性质不同，必须分开：
             #   -190021 限流：整批被挡，本次直接放弃，不重试；
             #   -190020 无权益：该批里有没买/没权限的章，与批量大小无关。
             if result == -190021:
-                raise 起点错误("rate_limited", result=result)
+                raise 起点错误("rate_limited", result=result, message=服务端说明)
             if result == -190020:
-                raise 起点错误("no_entitlement", result=result)
+                raise 起点错误("no_entitlement", result=result, message=服务端说明)
             raise 起点错误("api_error", result=result,
-                           message=str(payload.get("Message") or "")[:120])
+                           message=服务端说明)
         return payload
 
     # -- 业务接口 ---------------------------------------------------------
@@ -957,9 +972,18 @@ class 异步起点客户端:
                     if exc.reason not in ("rate_limited", "no_entitlement", "api_error"):
                         raise
                     业务码 = getattr(exc, "detail", {}).get("result")
+                    # 起点在 -190021 时会给明确中文原因（如「当前网络环境风险较高，
+                    # 为保护您的账号安全，请稍后再试」），必须记进日志，否则用户只
+                    # 看到「下载失败 请重试」，排查时完全不知道是账号被限流。
+                    服务端说明 = str(getattr(exc, "detail", {}).get("message") or "")
                     async with 锁:
                         已发批次 += 1
                         连续 = risk_state["consecutive"]
+
+                    logger.warning(
+                        "起点章节请求被拒：书籍编号=%s, 章节数=%d, 原因=%s, 业务码=%s%s",
+                        bid, len(待取), exc.reason, 业务码 if type(业务码) is int else "未知",
+                        f", 服务端说明={服务端说明}" if 服务端说明 else "")
 
                     # -190021 是「整批请求被限流」，不是这些章有问题：拆小后重发
                     # 通常能拿到。但拆分会让请求数翻倍，因此只在批次仍较大时拆一次，
@@ -971,9 +995,9 @@ class 异步起点客户端:
                             risk_state["consecutive"] += 1
                         if risk_state["consecutive"] < max_consecutive_risk:
                             中位 = max(1, len(待取) // 2)
-                            logger.debug(
-                                "起点小说章节限流：书籍编号=%s, 章节数=%d, 错误=%s",
-                                bid, len(待取), exc.reason)
+                            logger.info(
+                                "起点章节限流拆分重试：书籍编号=%s, %d 章拆成 %d + %d",
+                                bid, len(待取), 中位, len(待取) - 中位)
                             await asyncio.gather(处理一批(待取[:中位]),
                                                  处理一批(待取[中位:]))
                             return
