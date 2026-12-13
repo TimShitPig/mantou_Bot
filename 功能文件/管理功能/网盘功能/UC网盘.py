@@ -163,24 +163,17 @@ class UC网盘客户端:
         return ""
 
     async def 删除同名普通文件(self, 文件名: str, 父目录ID: str = "0") -> int:
+        """删除远端同名旧文件，单轮完成，不等待列表刷新。
+
+        原实现删除后会反复拉目录列表确认（每轮 sleep 3s，最多 12 次），
+        连续下载同一本书时 UC 列表刷新慢，白白等十几秒。删除是否生效由
+        上传时的同名冲突重试兜底（见 上传文件并创建分享），这里不再等。
+        """
         删除数量 = 0
-        已删除ID集合: set[str] = set()
-        for 尝试次数 in range(1, 上传完成文件可见重试次数 + 1):
-            当前文件ID列表 = await self.查找同名普通文件ID列表(文件名, 父目录ID)
-            文件ID列表 = [
-                文件ID for 文件ID in 当前文件ID列表 if 文件ID not in 已删除ID集合
-            ]
-            if not 文件ID列表:
-                if 当前文件ID列表 and 尝试次数 < 上传完成文件可见重试次数:
-                    await asyncio.sleep(计算UC文件可见等待秒数(尝试次数))
-                    continue
-                break
-            for 文件ID in 文件ID列表:
-                await self.删除文件(文件ID)
-                已删除ID集合.add(文件ID)
-                删除数量 += 1
-            if 尝试次数 < 上传完成文件可见重试次数:
-                await asyncio.sleep(计算UC文件可见等待秒数(尝试次数))
+        当前文件ID列表 = await self.查找同名普通文件ID列表(文件名, 父目录ID)
+        for 文件ID in 当前文件ID列表:
+            await self.删除文件(文件ID)
+            删除数量 += 1
         if 删除数量:
             logger.debug(
                 f"UC网盘上传前已删除远端同名旧文件：file={文件名}, count={删除数量}, parent_id={父目录ID}"
@@ -612,7 +605,6 @@ class UC网盘客户端:
 
         分享ID = ""
         for 重试序号 in range(15):
-            await asyncio.sleep(0.5)
             任务数据 = await self.请求JSON可等待(
                 "GET", "/task", params={"task_id": 任务ID, "retry_index": 重试序号}
             )
@@ -622,6 +614,8 @@ class UC网盘客户端:
             if str(任务详情.get("status")) == "2":
                 分享ID = str(任务详情.get("share_id") or "")
                 break
+            if 重试序号 < 14:
+                await asyncio.sleep(0.5)
         if not 分享ID:
             raise RuntimeError("UC网盘分享任务超时")
 
