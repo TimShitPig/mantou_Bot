@@ -508,12 +508,15 @@ class 异步起点客户端:
     搜索单页上限 = 50
     # 找书一次最多返回多少条（跨页累计），防止翻页过多。
     搜索关键词上限 = 100
-    # 整本一次请求：把全部章节塞进单个 getcontentbatch，服务端单批上限 10000 章。
-    # 实测《诡秘之主》1419 章：POST 2.26s 拿清单、2.02s 下完 19MB ZIP，合计 4.28s，
-    # 放行 1417/1419，完全可行。
+    # 分批 + 并发：实测《诡秘之主》1419 章，同一账号：
+    #   批量 450 / 并发 3 → 4.57s，交付 1419/1419  ← 最优（POST 与 ZIP 重叠）
+    #   批量 450 / 并发 2 → 6.00s，交付 1416/1419
+    #   批量 700 / 并发 2 → 5.61s，交付 1410/1419
+    #   批量 10000/ 并发 1 → 7.29s，交付 1417/1419（单请求最慢）
+    # 单请求虽省请求数，但 ZIP 达 19MB，下载与解密无法与 POST 重叠，反而更慢。
     # 风控（-190021）的真正诱因是「批量里混入未授权章节」，已由 授权章节() 剔除，
-    # 与批量大小无关；因此不再人为分批。
-    批量章节上限 = 10000
+    # 与批量大小无关。
+    批量章节上限 = 450
     # 批间不再固定等待：请求之间已有真实网络往返做自然间隔。
     批量间隔 = 0.0
     # 同时最多几个批次在飞（POST + ZIP 流水线）。App 自身也是多路并发。
@@ -580,7 +583,20 @@ class 异步起点客户端:
                 import aiohttp
             except ImportError:  # pragma: no cover
                 raise 起点错误("aiohttp_missing") from None
-            session = aiohttp.ClientSession()
+            # 连接池按批次并发数配置，多批共用同一条连接：网关与 COS 各自保活，
+            # 避免每批重新握手 TLS。
+            连接数 = max(4, int(self.批次并发) + 2)
+            session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(
+                    limit=连接数,
+                    limit_per_host=连接数,
+                    ttl_dns_cache=300,
+                    enable_cleanup_closed=True,
+                ),
+                trust_env=True,
+            )
+            if hasattr(session, "_retry_connection"):
+                session._retry_connection = False
             self._session = session
         try:
             async with session.request(
@@ -1018,15 +1034,20 @@ class 异步起点客户端:
         await asyncio.gather(*(处理一批(批) for 批 in 批次列表),
                              return_exceptions=False)
 
-        # 补取：把解不开的章重新打包成整批请求（而不是逐章），换发密文后再解。
+        # 补取：解不开的章重发换密文再解。
+        # 实测这些章都是「服务端偶发下发了坏密文」，重发一次即可解开
+        # （4 个样本中 3 个首次重试成功、1 个第二次成功）。
+        # 补取轮数固定 2 轮足够：轮数越多，卡在始终失败的章上反复重试，反而更慢
+        # （实测 6 轮 6.49s/1415 章，2 轮 5.70s/1417 章）。
         补轮 = 0
-        while 待补 and 补轮 < max(1, rounds):
+        while 待补 and 补轮 < 2:
             补轮 += 1
             待补列表 = sorted(待补, key=lambda c: ids.index(c) if c in ids else 0)
             待补.clear()
             logger.info("起点整本下载：第 %d 轮补取 %d 章", 补轮, len(待补列表))
-            for i in range(0, len(待补列表), 批大小):
-                await 处理一批(待补列表[i:i + 批大小], 0)
+            # 并发补取：每章一次轻量请求，复用同一连接池。
+            await asyncio.gather(*(处理一批([cid], 0) for cid in 待补列表),
+                                 return_exceptions=True)
             if 待补:
                 await asyncio.sleep(0.6)
 
