@@ -381,7 +381,6 @@ class 起点设备:
     yw_guid: str = ""
     yw_key: str = ""
     extra_cookies: dict[str, str] = field(default_factory=dict)
-
     @property
     def imei(self) -> str:
         return self.qimei
@@ -1237,11 +1236,45 @@ def 注册设备提供者(provider: Any) -> None:
     _配置缓存["key"] = None
 
 
-def 从配置构造设备(配置: Any) -> 起点设备 | None:
-    """从插件配置里的 ``qidian_account_settings`` 构造设备身份。
+def 解析起点Cookie(cookie: str) -> dict[str, str]:
+    """从完整 Cookie 里解出设备身份。
 
-    必填项为 qimei 与 uid；token/yw_guid/yw_key 缺失时降级为游客请求
-    （只能取免费章节）。返回 ``None`` 表示未配置。
+    QDInfo 是 20 段 ``|`` 分隔明文经 3DES-CBC 加密后 Base64，段 0 是 qimei、
+    段 11 是 uid；令牌与悦文 cookie 都是明文项。这样只需粘贴一份 Cookie，
+    其余字段都能自动得到，不用逐项填写。
+    """
+    片段: dict[str, str] = {}
+    for part in str(cookie or "").split(";"):
+        part = part.strip()
+        if part and "=" in part:
+            key, value = part.split("=", 1)
+            片段[key.strip()] = value.strip()
+
+    结果: dict[str, str] = {}
+    if 片段.get("QDInfo"):
+        try:
+            原文 = base64.b64decode(片段["QDInfo"], validate=True)
+            明文 = unpad(DES3.new(_信息KEY, DES3.MODE_CBC, iv=bytes(8)).decrypt(原文), 8)
+            段 = 明文.decode("utf-8").split("|")
+            if len(段) >= 20:
+                结果["qimei"] = 段[0].strip()
+                结果["uid"] = 段[11].strip()
+        except (ValueError, binascii.Error, UnicodeError):
+            pass
+    # QDInfo 解密失败时退回到显式项
+    if not 结果.get("qimei") and 片段.get("qid"):
+        结果["qimei"] = 片段["qid"]
+    for 键, 目标 in (("cmfuToken", "token"), ("ywguid", "yw_guid"), ("ywkey", "yw_key")):
+        if 片段.get(键):
+            结果[目标] = 片段[键]
+    return 结果
+
+
+def 从配置构造设备(配置: Any) -> 起点设备 | None:
+    """构造设备身份。优先用一条完整 Cookie，其次用分项字段。
+
+    优先级：``qidian_cookie``（完整 Cookie）> 分项 qimei/uid/token/ywguid/ywkey。
+    机型与系统版本用内置默认值，不再让用户填。
     """
     if 配置 is None:
         return None
@@ -1255,21 +1288,36 @@ def 从配置构造设备(配置: Any) -> 起点设备 | None:
     else:
         取 = lambda k, d="": str(getattr(节点, k, d) or d).strip() if 节点 is not None else ""
 
-    qimei = 取("qidian_qimei")
-    uid = 取("qidian_uid")
+    qimei = uid = token = yw_guid = yw_key = ""
+
+    Cookie = 取("qidian_cookie")
+    if Cookie:
+        解析 = 解析起点Cookie(Cookie)
+        qimei = 解析.get("qimei", "")
+        uid = 解析.get("uid", "")
+        token = 解析.get("token", "")
+        yw_guid = 解析.get("yw_guid", "")
+        yw_key = 解析.get("yw_key", "")
+
+    # 分项字段作为补充或回退（旧配置兼容）
+    qimei = qimei or 取("qidian_qimei")
+    uid = uid or 取("qidian_uid")
+    token = token or 取("qidian_token")
+    yw_guid = yw_guid or 取("qidian_yw_guid")
+    yw_key = yw_key or 取("qidian_yw_key")
+
     if not qimei or not uid:
         return None
     if not re.fullmatch(r"[0-9a-fA-F]{16,64}", qimei) or not re.fullmatch(r"[1-9][0-9]*", uid):
-        logger.warning("起点配置无效：qimei 或 uid 格式不正确，起点书源不可用")
+        logger.warning("起点配置无效：qimei 或 uid 解析失败，起点书源不可用")
         return None
 
+    # 机型与系统版本用内置值；仅当调用方显式覆盖时才使用配置。
     return 起点设备(
         qimei=qimei, uid=uid,
         model=取("qidian_model") or "PGBM10",
         android_version=取("qidian_android_version") or "15",
-        token=取("qidian_token"),
-        yw_guid=取("qidian_yw_guid"),
-        yw_key=取("qidian_yw_key"),
+        token=token, yw_guid=yw_guid, yw_key=yw_key,
     )
 
 

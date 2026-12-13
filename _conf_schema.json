@@ -272,49 +272,43 @@
     "invisible": true
   },
   "qidian_account_settings": {
-    "description": "起点中文网账号与设备身份（用于整本下载；留空则起点书源不可用）",
+    "description": "起点中文网账号（粘贴一次完整 Cookie 即可，其余字段自动解析）",
     "type": "object",
     "items": {
+      "qidian_cookie": {
+        "description": "起点完整 Cookie",
+        "type": "string",
+        "default": "",
+        "invisible": true
+      },
       "qidian_qimei": {
-        "description": "设备标识 qimei（32 位十六进制，与账号绑定）",
+        "description": "设备标识（可从 Cookie 解析，通常无需填）",
         "type": "string",
         "default": "",
         "invisible": true
       },
       "qidian_uid": {
-        "description": "起点账号 UID（纯数字）",
+        "description": "账号 UID（可从 Cookie 解析，通常无需填）",
         "type": "string",
         "default": "",
         "invisible": true
       },
       "qidian_token": {
-        "description": "登录令牌 cmfuToken",
+        "description": "登录令牌（可从 Cookie 解析）",
         "type": "string",
         "default": "",
         "invisible": true
       },
       "qidian_yw_guid": {
-        "description": "ywguid",
+        "description": "ywguid（可从 Cookie 解析）",
         "type": "string",
         "default": "",
         "invisible": true
       },
       "qidian_yw_key": {
-        "description": "ywkey",
+        "description": "ywkey（可从 Cookie 解析）",
         "type": "string",
         "default": "",
-        "invisible": true
-      },
-      "qidian_model": {
-        "description": "设备型号 model",
-        "type": "string",
-        "default": "PGBM10",
-        "invisible": true
-      },
-      "qidian_android_version": {
-        "description": "Android 版本",
-        "type": "string",
-        "default": "15",
         "invisible": true
       }
     },

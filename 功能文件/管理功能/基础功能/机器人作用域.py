@@ -32,10 +32,7 @@ _机器人配置写入代次 = globals().get("_机器人配置写入代次") or 
     "zlibrary_mail_api_key": "zlibrary_account_settings", "zlibrary_registration_rx": "zlibrary_account_settings",
     "shubl_account": "shubl_account_settings", "shubl_token": "shubl_account_settings",
     "shaoniandream_session": "shaoniandream_settings",
-    "qidian_qimei": "qidian_account_settings", "qidian_uid": "qidian_account_settings",
-    "qidian_token": "qidian_account_settings", "qidian_yw_guid": "qidian_account_settings",
-    "qidian_yw_key": "qidian_account_settings", "qidian_model": "qidian_account_settings",
-    "qidian_android_version": "qidian_account_settings",
+    "qidian_cookie": "qidian_account_settings",
     "welcome_tutorial_image_width": "help_web_settings",
 }
 
