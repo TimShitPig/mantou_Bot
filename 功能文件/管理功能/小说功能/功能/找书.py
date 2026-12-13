@@ -1969,7 +1969,7 @@ class _找书平台查询错误(RuntimeError):
     def __init__(self, reason: str, *, diagnostics: dict[str, Any] | None = None):
         self.reason = reason if reason in {
             "platform_unavailable", "search_timeout", "search_unavailable", "search_incomplete",
-            "search_rejected", "invalid_response", "response_too_large",
+            "search_rejected", "invalid_response", "response_too_large", "missing_account",
         } else "search_unavailable"
         self.diagnostics = diagnostics or {}
         super().__init__(self.reason)
@@ -2507,18 +2507,22 @@ async def 搜索梧桐(关键词: str, *, 需要数量: int = 20) -> list[dict[s
 async def 搜索起点(
     关键词: str, *, 最大页数: int = 1, 需要数量: int = 20, 配置: Any = None,
 ) -> list[dict[str, Any]]:
-    """起点搜索；设备身份由插件配置提供，未配置时该平台无结果。"""
+    """起点搜索；设备身份由插件配置提供，未配置时抛明确原因而非空结果。"""
     if 起点小说 is None:
         _标记找书平台失败()
-        return []
+        raise _找书平台查询错误("platform_unavailable")
     try:
         return await 起点小说.搜索起点小说(
             关键词, 最大页数=最大页数, 需要数量=需要数量, 配置=配置,
         )
     except Exception as exc:
         _标记找书平台失败()
+        类别 = getattr(exc, "category", "")
+        if 类别 == "missing_device":
+            logger.warning("找书起点搜索失败：未配置起点账号")
+            raise _找书平台查询错误("missing_account") from None
         logger.debug("找书起点搜索失败：错误类型=%s", type(exc).__name__)
-        return []
+        raise _找书平台查询错误("search_unavailable") from None
 
 
 async def 搜索书耽(关键词: str, *, 需要数量: int = 20) -> list[dict[str, Any]]:

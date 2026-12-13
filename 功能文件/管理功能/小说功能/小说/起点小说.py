@@ -114,6 +114,17 @@ class 起点错误(FkzsError):
 # --------------------------------------------------------------------------
 
 @dataclass(slots=True)
+class 起点接口错误(RuntimeError):
+    """账号类操作的结构化错误，与下载链路的 起点错误 区分开。"""
+
+    def __init__(self, category: str, status: Any = None, code: Any = None) -> None:
+        super().__init__(category)
+        self.category = category
+        self.http_status = status if type(status) is int else None
+        self.code = code if type(code) is int else None
+
+
+@dataclass(slots=True)
 class _容器:
     header_bytes: int
     payload: bytes
@@ -956,10 +967,10 @@ def _收集卡片书籍(node: Any, depth: int = 0) -> list[dict[str, Any]]:
 _下载命令正则 = re.compile(
     r"(?:起点|起点中文网|起点读书|起点小说)[\s：:]+(\d{5,12})", re.I
 )
-# 链接形态：起点域名或 h5 分享页，允许前面带“起点”前缀
+# 链接形态：起点域名或 QQ 阅读短链，允许前面带“起点”前缀
 _分享链接正则 = re.compile(
     r"(?:起点|起点中文网|起点读书|起点小说)?\s*"
-    r"(https?://[^\s]*(?:qidian\.com|if\.qidian\.com)[^\s]*)", re.I
+    r"(https?://[^\s]*(?:qidian\.com|acts\.book\.qq\.com|book\.qq\.com)[^\s]*)", re.I
 )
 
 
@@ -1023,12 +1034,14 @@ async def 搜索起点小说(关键词: str, *, 最大页数: int = 1,
     """供找书统一调用的搜索入口。
 
     按 ``最大页数`` 翻页累积，直到凑够 ``需要数量`` 或页数用尽。
-    设备身份优先取已注册的提供者，否则从 ``配置`` 的 qidian_account_settings 读取；
-    两者都没有时返回空列表（起点书源在界面上表现为无结果）。
+    设备身份优先取已注册的提供者，否则从 ``配置`` 的 qidian_account_settings 读取。
+
+    未配置设备时抛 ``起点接口错误("missing_device")``，让上层显示明确原因，
+    而不是伪装成“没搜到”。
     """
     设备 = _从全局配置取设备(配置)
     if 设备 is None:
-        return []
+        raise 起点接口错误("missing_device")
     关键词 = str(关键词 or "").strip()
     if not 关键词:
         return []
@@ -1092,6 +1105,10 @@ _书号直取正则 = re.compile(
     r"(?:[?&](?:bookId|bookid|bid)=|/book/)([1-9][0-9]{5,11})", re.I
 )
 _分享ID正则 = re.compile(r"[?&](?:id|shortParam)=([0-9]{10,20})", re.I)
+# 分享链接可能落在多个域名下：起点自有 + QQ 阅读的短链跳转入口。
+_分享域名正则 = re.compile(
+    r"(?:https?://[^\s]*(?:qidian\.com|acts\.book\.qq\.com|book\.qq\.com)[^\s]*)", re.I
+)
 _HTML_UA = ("Mozilla/5.0 (Linux; Android 13; PGBM10) AppleWebKit/537.36 "
             "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
 
@@ -1115,12 +1132,19 @@ def 提取分享短号(文本: Any) -> str | None:
 async def 解析分享链接(链接: str, 配置: Any = None) -> dict[str, Any]:
     """把起点分享链接解析成 ``{"book_id", "title", "source"}``。
 
-    带 bookId 的直接取；只有 shareId 的调 getshareshortinfo 换原始长链再取。
-    两条路都失败才抛 起点接口错误。
+    三条路依次尝试：
+    1. 链接自带 bookId
+    2. 跟随 HTTP 跳转（acts.book.qq.com 这类 QQ 短链会 302 到带 bookId 的分享页）
+    3. 只有 shareId 时调 getshareshortinfo 换原始长链
     """
     直取 = 提取分享书号(链接)
     if 直取:
         return {"book_id": 直取, "title": "", "source": "url"}
+
+    # QQ 阅读短链等会直接 302 到带 bookId 的地址，跟随一次即可
+    跳转书号 = await _跟随跳转取书号(链接)
+    if 跳转书号:
+        return {"book_id": 跳转书号, "title": "", "source": "redirect"}
 
     短号 = 提取分享短号(链接)
     if not 短号:
@@ -1160,12 +1184,42 @@ async def 解析分享链接(链接: str, 配置: Any = None) -> dict[str, Any]:
     书号 = 提取分享书号(原文)
     if not 书号:
         raise 起点接口错误("share_no_book_id")
+    return {"book_id": 书号, "title": "", "source": "share_api"}
 
-    标题 = ""
-    书名匹配 = re.search(r"[?&]ex\d*=([1-9][0-9]{5,11})", 原文)
-    if 书名匹配 and 书名匹配.group(1) != 书号:
-        标题 = ""
-    return {"book_id": 书号, "title": 标题, "source": "share_api"}
+
+async def _跟随跳转取书号(链接: str, 最大跳转: int = 5) -> str | None:
+    """跟随最多 ``最大跳转`` 次 302，从任一跳的 Location 里取 bookId。
+
+    QQ 阅读的 ``acts.book.qq.com/s/ct/xxx`` 短链会连续 302：
+    先是 Location 带 bookId，再跳到 h5 分享页。只看 Location 就够了，
+    不必真正渲染页面。
+    """
+    try:
+        import aiohttp
+    except ImportError:  # pragma: no cover
+        return None
+    cur = 链接
+    try:
+        async with aiohttp.ClientSession() as session:
+            for _ in range(最大跳转):
+                async with session.get(cur, headers={"User-Agent": _HTML_UA},
+                                       timeout=aiohttp.ClientTimeout(total=15),
+                                       allow_redirects=False) as 响应:
+                    下一个 = 响应.headers.get("Location")
+                    if not 下一个:
+                        break
+                    if 下一个.startswith("/"):
+                        from urllib.parse import urljoin
+                        下一个 = urljoin(cur, 下一个)
+                    书号 = 提取分享书号(下一个)
+                    if 书号:
+                        return 书号
+                    cur = 下一个
+    except asyncio.TimeoutError:
+        return None
+    except Exception:
+        return None
+    return None
 
 
 _设备提供者: Any = None
@@ -1249,23 +1303,59 @@ def _从全局配置取设备(配置: Any = None) -> 起点设备 | None:
     return 设备
 
 
+_未配置提示 = (
+    "起点书源还没配置账号。\n\n"
+    "请在插件配置里填写 qidian_account_settings：\n"
+    "· qidian_qimei（设备标识，32 位十六进制）\n"
+    "· qidian_uid（起点账号 UID）\n\n"
+    "这两项填好就能搜书和下载；如需付费正文，再补 token / yw_guid / yw_key。"
+)
+
+
 def 生成起点下载回复流(event: Any, 来源: str, 配置: Any = None) -> AsyncIterator[Any]:
     设备 = _从全局配置取设备(配置)
     if 设备 is None:
-        raise 起点错误("missing_device")
+        logger.warning("起点下载被跳过：未配置 qidian_account_settings")
+        # 返回一条提示而不是抛异常：抛异常会中断整条消息处理链路。
+        async def 提示() -> AsyncIterator[Any]:
+            yield _未配置提示
+        return 提示()
 
     async def 流程() -> AsyncIterator[Any]:
-        async with 异步起点客户端(设备=设备, concurrency=2) as client:
-            详情 = await client.get_book(来源)
-            信息 = 规范化起点书籍信息(来源, 详情)
-            yield f"开始下载《{信息['title']}》…"
-            目录 = await client.get_catalog(来源)
-            章节 = await client.download_all(来源, 目录)
-            # 复用番茄的文件生成器：输出格式、文件名、编码与番茄完全一致。
-            文件名, 内容 = 生成起点文本文件(来源, 信息, 目录, 章节)
-            yield {"file_name": 文件名, "file_bytes": 内容, "book": 信息}
+        try:
+            async with 异步起点客户端(设备=设备, concurrency=2) as client:
+                详情 = await client.get_book(来源)
+                信息 = 规范化起点书籍信息(来源, 详情)
+                yield f"开始下载《{信息['title']}》…"
+                目录 = await client.get_catalog(来源)
+                章节 = await client.download_all(来源, 目录)
+                # 复用番茄的文件生成器：输出格式、文件名、编码与番茄完全一致。
+                文件名, 内容 = 生成起点文本文件(来源, 信息, 目录, 章节)
+                yield {"file_name": 文件名, "file_bytes": 内容, "book": 信息}
+        except 起点错误 as exc:
+            # 生成器内部异常同样上抛会打断消息链路，这里转成可读提示。
+            logger.warning("起点下载中断：reason=%s", exc.reason)
+            yield _下载失败提示(exc)
+        except Exception as exc:
+            logger.warning("起点下载异常：%s", type(exc).__name__)
+            yield "起点下载失败，请稍后再试。"
 
     return 流程()
+
+
+def _下载失败提示(exc: "起点错误") -> str:
+    原因 = getattr(exc, "reason", "")
+    映射 = {
+        "missing_device": _未配置提示,
+        "risk_control": "起点暂时拒绝了这个请求（风控），请过一会儿再试。",
+        "incomplete_book": "起点返回的章节不完整，请稍后重试。",
+        "batch_not_authorized": "这批章节里有未购买的，起点拒绝整批下发。",
+        "missing_keypool": "没拿到起点的内容密钥，请检查账号是否有效。",
+        "empty_catalog": "这本书在起点没有可读章节。",
+        "invalid_book_id": "书号不正确。",
+        "http_challenge": "起点要求验证身份，请先在 App 里正常登录一次。",
+    }
+    return 映射.get(原因, f"起点下载失败（{原因 or '未知原因'}），请稍后再试。")
 
 
 def 生成起点文本文件(
@@ -1311,15 +1401,6 @@ def 获取起点小说回复流(event: Any, 命令文本: str, 配置: Any = Non
 # --------------------------------------------------------------------------
 # 账号权益查询（原 起点客户端.py 的能力，此处内联）
 # --------------------------------------------------------------------------
-
-class 起点接口错误(RuntimeError):
-    """账号类操作的结构化错误，与下载链路的 起点错误 区分开。"""
-
-    def __init__(self, category: str, status: Any = None, code: Any = None) -> None:
-        super().__init__(category)
-        self.category = category
-        self.http_status = status if type(status) is int else None
-        self.code = code if type(code) is int else None
 
 
 async def 账号权益查询(书籍编号: Any, 章节编号: Any, 配置: Any = None) -> dict[str, Any]:
