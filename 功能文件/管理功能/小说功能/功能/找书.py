@@ -1235,17 +1235,82 @@ def _选择主匹配(详情: dict[str, Any], 搜索类型: str) -> dict[str, Any
     }
 
 
+def _按相关度排序(候选: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按平台优先级、匹配层级、相关度与热度排序，不改动条目内容。"""
+    if not 候选:
+        return []
+    平台原始: dict[str, list[float]] = {}
+    for 项 in 候选:
+        平台原始.setdefault(str(项.get("platform") or ""), []).append(
+            float(项.get("heat") or 0)
+        )
+    平台区间 = {
+        平台: (min(值列表), max(值列表)) if 值列表 else (0.0, 0.0)
+        for 平台, 值列表 in 平台原始.items()
+    }
+
+    def 平台内相对热度(项: dict[str, Any]) -> float:
+        下限, 上限 = 平台区间.get(str(项.get("platform") or ""), (0.0, 0.0))
+        当前值 = float(项.get("heat") or 0)
+        return (当前值 - 下限) / (上限 - 下限) if 上限 > 下限 else 0.5
+
+    def 排序键(项: dict[str, Any]) -> tuple:
+        标题规范 = 规范标题(项.get("title"))
+        作者规范 = 规范标题(项.get("author"))
+        共识平台数 = max(1, int(项.get("_source_count") or 1))
+        有效作者 = 1 if 作者规范 not in 无效作者名称 else 0
+        return (
+            _平台优先级值(项.get("platform")),
+            str(项.get("platform") or ""),
+            int(项.get("_match_tier") or 0),
+            float(项.get("_match_coverage") or 0),
+            int(项.get("_match_chars") or 0),
+            float(项.get("_match_score") or 0),
+            _平台原始排序信号(项),
+            共识平台数,
+            1 if 项.get("目录可用") else 0,
+            平台内相对热度(项),
+            有效作者,
+            -len(标题规范),
+        )
+
+    候选.sort(key=排序键, reverse=True)
+    return 候选
+
+
 def 排序找书结果(
     结果: list[dict[str, Any]],
     关键词: str,
     搜索类型: str = "auto",
+    *,
+    保留全部: bool = False,
 ) -> list[dict[str, Any]]:
-    """过滤无关候选后按平台分组，同一平台按书名/作者相关度排序。"""
+    """过滤无关候选后按平台分组，同一平台按书名/作者相关度排序。
+
+    保留全部为 True 时（用户已指定平台），只做相关度排序而不丢弃候选：
+    指定平台本身已经把范围收敛到一处，用户需要看到该平台找到的全部书籍；
+    只有全平台搜索才需要筛选，避免大量低相关条目淹没结果。
+    """
     if not 结果:
         return []
     组合 = _识别书名作者查询(关键词, 搜索类型, 结果)
     全部评估 = [_评估找书项(项, 关键词, 组合=组合) for 项 in 结果]
     实际类型 = _推断找书搜索类型(全部评估, 搜索类型)
+    if 保留全部:
+        保留: list[dict[str, Any]] = []
+        for 原项, 详情 in zip(结果, 全部评估):
+            主匹配 = _选择主匹配(详情, 实际类型)
+            项 = dict(原项)
+            项["_match_type"] = 实际类型
+            项["_match_tier"] = int(主匹配["tier"])
+            项["_match_chars"] = int(主匹配["chars"])
+            项["_match_coverage"] = float(主匹配["coverage"])
+            项["_match_score"] = float(主匹配["score"])
+            保留.append(项)
+        if not 保留:
+            return []
+        # 指定平台不做任何丢弃：该平台返回什么就展示什么，仅按相关度排序。
+        return _按相关度排序(保留)
     筛选后: list[dict[str, Any]] = []
     for 原项, 详情 in zip(结果, 全部评估):
         主匹配 = _选择主匹配(详情, 实际类型)
@@ -1289,43 +1354,7 @@ def 排序找书结果(
     if any(项["_match_tier"] >= 3 for 项 in 筛选后):
         筛选后 = [项 for 项 in 筛选后 if 项["_match_tier"] >= 2]
 
-    平台原始: dict[str, list[float]] = {}
-    for 项 in 筛选后:
-        平台原始.setdefault(str(项.get("platform") or ""), []).append(
-            float(项.get("heat") or 0)
-        )
-    平台区间 = {
-        平台: (min(值列表), max(值列表)) if 值列表 else (0.0, 0.0)
-        for 平台, 值列表 in 平台原始.items()
-    }
-
-    def 平台内相对热度(项: dict[str, Any]) -> float:
-        下限, 上限 = 平台区间.get(str(项.get("platform") or ""), (0.0, 0.0))
-        当前值 = float(项.get("heat") or 0)
-        return (当前值 - 下限) / (上限 - 下限) if 上限 > 下限 else 0.5
-
-    def 排序键(项: dict[str, Any]) -> tuple:
-        标题规范 = 规范标题(项.get("title"))
-        作者规范 = 规范标题(项.get("author"))
-        共识平台数 = max(1, int(项.get("_source_count") or 1))
-        有效作者 = 1 if 作者规范 not in 无效作者名称 else 0
-        return (
-            _平台优先级值(项.get("platform")),
-            str(项.get("platform") or ""),
-            int(项.get("_match_tier") or 0),
-            float(项.get("_match_coverage") or 0),
-            int(项.get("_match_chars") or 0),
-            float(项.get("_match_score") or 0),
-            _平台原始排序信号(项),
-            共识平台数,
-            1 if 项.get("目录可用") else 0,
-            平台内相对热度(项),
-            有效作者,
-            -len(标题规范),
-        )
-
-    筛选后.sort(key=排序键, reverse=True)
-    return 筛选后
+    return _按相关度排序(筛选后)
 
 
 def 规范化找书状态(value: Any, *, platform: str = "", field: str = "") -> str:
@@ -2768,6 +2797,8 @@ async def _聚合搜索未缓存(
     搜索类型: str = "auto",
     允许平台: Any = None,
     配置: Any = None,
+    *,
+    指定平台: str = "",
 ) -> tuple[list[dict[str, Any]], bool]:
     timeout = aiohttp.ClientTimeout(total=30, sock_connect=10, sock_read=20)
     关键词 = 清理搜索关键词(关键词)
@@ -2906,6 +2937,7 @@ async def _聚合搜索未缓存(
             任务表: dict[asyncio.Task[list[dict[str, Any]]], str], 平台阶段: dict[str, str],
             阶段: str, 超时: float | None,
         ) -> dict[str, list[dict[str, Any]]]:
+            """收集各平台结果；未在预算内完成的平台按原规则记待完成阶段。"""
             if not 任务表:
                 return {}
             try:
@@ -2940,7 +2972,9 @@ async def _聚合搜索未缓存(
 
         原查询阶段: dict[str, str] = {}
         循环 = asyncio.get_running_loop()
-        原查询截止 = 循环.time() + 找书单平台超时秒数 if len(允许平台集合) > 1 else None
+        # 指定平台也要有截止时间：单路查询同样需要上限，否则只能等
+        # aiohttp 的 30 秒总超时，用户会以为卡住。
+        原查询截止 = 循环.time() + 找书单平台超时秒数
 
         async def 搜索并预检(平台: str, 工厂: Callable[[], Awaitable[list[Any]]]) -> list[dict[str, Any]]:
             原查询阶段[平台] = "search"
@@ -2966,10 +3000,13 @@ async def _聚合搜索未缓存(
         组合查询 = _识别书名作者查询(关键词, 搜索类型, 合并)
         if 组合查询:
             匹配关键词 = f"{组合查询[0]} 作者 {组合查询[1]}"
-        初步结果 = 排序找书结果(合并, 匹配关键词, 搜索类型)
+        初步结果 = 排序找书结果(
+            合并, 匹配关键词, 搜索类型, 保留全部=bool(指定平台))
         # 已有可靠命中时只保留数字等价补搜，不再泛化为任意前后片段。
         已有强匹配 = any(int(项.get("_match_tier") or 0) >= 3 for 项 in 初步结果)
-        补搜词 = [
+        # 指定平台时不再补搜：该平台已经把能召回的候选都返回了，
+        # 换词重搜既拿不到更多书，还要额外等满补搜预算。
+        补搜词 = [] if 指定平台 else [
             词 for 词 in 生成找书容错查询(匹配关键词, 搜索类型, 候选=合并)
             if 词.casefold() != 平台关键词.casefold()
         ]
@@ -2977,7 +3014,8 @@ async def _聚合搜索未缓存(
         补搜超时 = False
         联想词: list[str] = []
         if (
-            not 已有强匹配 and 组合查询 is None and 搜索类型 != "author"
+            not 指定平台 and not 已有强匹配 and 组合查询 is None
+            and 搜索类型 != "author"
             and len(补搜词) < 找书容错补搜上限
             and "书旗" in 允许平台集合 and "书旗" not in 失败平台
         ):
@@ -3066,7 +3104,8 @@ async def _聚合搜索未缓存(
         组合查询 = _识别书名作者查询(关键词, 搜索类型, 合并)
         if 组合查询:
             匹配关键词 = f"{组合查询[0]} 作者 {组合查询[1]}"
-        最终结果 = 排序找书结果(合并, 匹配关键词, 搜索类型)
+        最终结果 = 排序找书结果(
+            合并, 匹配关键词, 搜索类型, 保留全部=bool(指定平台))
         查询完整 = not (失败平台 or 待完成阶段 or 补搜超时)
         if not 最终结果 and not 查询完整:
             raise _找书平台查询错误("search_incomplete", diagnostics={
@@ -3107,7 +3146,8 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v45-zhihu-column-meta", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v46-platform-all", 书耽账号,
+        指定平台,
     )
 
     现在 = time.monotonic()
@@ -3138,6 +3178,7 @@ async def 聚合搜索(
                 搜索类型,
                 允许平台=允许平台集合,
                 配置=配置,
+                指定平台=指定平台,
             )
             结果 = _过滤不可用平台结果(结果, 允许平台集合)
             副本 = [dict(项) for 项 in 结果]
