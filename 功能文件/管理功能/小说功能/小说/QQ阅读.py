@@ -3354,6 +3354,10 @@ QQ阅读进度日志分段数 = 4
 QQ阅读链接正则 = re.compile(r"https?://[^\s'\"<>，。]+", re.I)
 QQ阅读允许域名 = ("reader.qq.com", "book.qq.com")
 QQ阅读网页域名 = ("m.wbook.qq.com", "wbook.qq.com")
+# 起点分享短链域名（acts.book.qq.com/s/ct/xxx 会 302 到起点分享页），由起点书源
+# 解析（见 起点小说.解析分享链接）。它是 book.qq.com 的子域名，若按「子域名也算
+# QQ 阅读域名」的规则抢走，用户发的起点分享会被判 book_id_missing 回复「下载失败」。
+起点短链域名 = "acts.book.qq.com"
 QQ阅读KOL短链路径正则 = re.compile(r"^/kol-rec/[A-Za-z0-9_-]{6,128}/?$", re.I)
 QQ阅读KOL短链书籍编号正则 = re.compile(
     r"(?:\bbookData|\"bookData\")\s*:\s*\{[^{}]{0,2048}?"
@@ -3535,6 +3539,8 @@ async def 尝试续期QQ阅读账号(配置: Any, 凭据: dict[str, Any]) -> dic
 
 def _是QQ阅读域名(hostname: str) -> bool:
     host = str(hostname or "").lower().strip(".")
+    if host == 起点短链域名 or host.endswith(f".{起点短链域名}"):
+        return False
     return host in QQ阅读网页域名 or any(
         host == domain or host.endswith(f".{domain}") for domain in QQ阅读允许域名
     )

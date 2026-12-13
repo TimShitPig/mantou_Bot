@@ -29,7 +29,7 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Mapping, Sequence
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 try:
     from astrbot.api import logger
@@ -1316,17 +1316,43 @@ def 提取起点来源(event: Any, 命令文本: Any = "") -> str | None:
         if re.fullmatch(r"[1-9][0-9]{4,11}", 简洁):
             return 简洁
         直取 = 提取分享书号(简洁)
-        if 直取:
+        if 直取 and not _是QQ阅读页面链接(简洁):
             return 直取
     return None
 
 
+def _是QQ阅读页面链接(文本: str) -> bool:
+    """QQ 阅读自己的页面（book.qq.com/book-detail 等）不归起点管。
+
+    acts.book.qq.com 是起点的短链跳转入口（302 到起点分享页），不算 QQ
+    阅读页面；其余 book.qq.com / reader.qq.com / wbook.qq.com 均为 QQ 阅读。
+    """
+    for match in re.finditer(r"https?://[^\s\"'<>]+", str(文本 or "")):
+        try:
+            host = (urlsplit(match.group(0)).hostname or "").lower().strip(".")
+        except ValueError:
+            continue
+        if not host or host == "acts.book.qq.com" or host.endswith(".acts.book.qq.com"):
+            continue
+        if (host == "book.qq.com" or host.endswith(".book.qq.com")
+                or host == "reader.qq.com" or host.endswith(".reader.qq.com")
+                or host == "wbook.qq.com" or host.endswith(".wbook.qq.com")):
+            return True
+    return False
+
+
 def 提取起点短链(event: Any, 命令文本: Any = "") -> str | None:
-    """取出消息里的起点分享链接（含只有 shareId 的短链）。"""
+    """取出消息里的起点分享链接（含只有 shareId 的短链）。
+
+    QQ 阅读自己的页面（book.qq.com/book-detail 等）不在这里认领，
+    由 QQ 阅读书源处理；起点只管 acts.book.qq.com 短链和 qidian.com。
+    """
     消息文本 = (event.get("message_str") if isinstance(event, Mapping)
                 else getattr(event, "message_str", ""))
     for 文本 in (命令文本, 消息文本):
         if not isinstance(文本, str):
+            continue
+        if _是QQ阅读页面链接(文本):
             continue
         匹配 = _分享链接正则.search(文本.strip())
         if 匹配:
@@ -1447,9 +1473,12 @@ _书号直取正则 = re.compile(
 )
 _分享ID正则 = re.compile(r"[?&](?:id|shortParam)=([0-9]{10,20})", re.I)
 # 分享链接可能落在多个域名下：起点自有 + QQ 阅读的短链跳转入口。
+# 注意排除 QQ 阅读自己的页面（book.qq.com/book-detail 等）——那是 QQ 阅读书源的
+# 链接；起点只认 acts.book.qq.com 短链和 qidian.com 域名。
 _分享域名正则 = re.compile(
     r"(?:https?://[^\s]*(?:qidian\.com|acts\.book\.qq\.com|book\.qq\.com)[^\s]*)", re.I
 )
+_QQ阅读页面域名正则 = re.compile(r"^(?:[a-z0-9-]+\.)*(?:reader\.qq\.com|book\.qq\.com)$", re.I)
 _HTML_UA = ("Mozilla/5.0 (Linux; Android 13; PGBM10) AppleWebKit/537.36 "
             "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
 
