@@ -1540,7 +1540,7 @@ async def _请求番茄搜索页(
 async def 搜索番茄(
     session: aiohttp.ClientSession, 关键词: str, *, 需要数量: int = 30,
     原始关键词: str = "", 搜索类型: str = "auto", 截止时间: float | None = None,
-    搜索平台: str = "番茄",
+    搜索平台: str = "番茄", 最大页数: int = 1, 保留全部: bool = False,
 ) -> list[dict[str, Any]]:
     if 搜索平台 not in {"番茄", "番茄畅听"}:
         raise _找书平台查询错误("platform_unavailable")
@@ -1548,7 +1548,7 @@ async def 搜索番茄(
         raise _找书平台查询错误("platform_unavailable")
     结果: list[dict[str, Any]] = []
     偏移 = 0
-    每批 = 20 if 搜索平台 == "番茄畅听" else 30
+    每批 = 30
     搜索截止 = asyncio.get_running_loop().time() + 10.0
     if 截止时间 is not None:
         搜索截止 = min(搜索截止, 截止时间)
@@ -1560,9 +1560,8 @@ async def 搜索番茄(
     )
     畅听搜索ID = ""
     小说回传参数 = 小说搜索ID = ""
-    # 偏移上限按需要数量折算：全平台只要首页，指定平台最多取 5 页。
-    最大偏移 = 每批 if 需要数量 <= 每批 else 每批 * 5
-    while len(结果) < 需要数量 and 偏移 < 最大偏移:
+    # 每页返回的书数和偏移步长都可能变化，按实际页数计数。
+    for _ in range(最大页数):
         try:
             if 搜索平台 == "番茄畅听":
                 try:
@@ -1572,9 +1571,9 @@ async def 搜索番茄(
                     )
                 except 番茄小说.番茄畅听搜索错误 as 异常:
                     logger.warning(
-                        "找书番茄畅听搜索失败：stage=%s, category=%s, reason=%s, http_status=%d, code=%s, response_bytes=%s, offset=%d, attempts=%d",
+                        "找书番茄畅听搜索失败：stage=%s, category=%s, reason=%s, http_status=%d, code=%s, response_bytes=%s, offset=%d, attempts=%d%s",
                         异常.stage, 异常.category, 异常.reason, 异常.http_status,
-                        异常.code, 异常.response_bytes, 偏移, 异常.attempts,
+                        异常.code, 异常.response_bytes, 偏移, 异常.attempts, 异常.空响应诊断,
                     )
                     raise _找书平台查询错误(异常.category) from None
                 except asyncio.TimeoutError:
@@ -1614,29 +1613,28 @@ async def 搜索番茄(
                 if item:
                     item["_platform_rank"] = 偏移 + len(本页结果)
                     本页结果.append(item)
-        # 先按用户原词筛选，再限制数量，避免本页后部唯一命中的书被截掉。
-        结果 = 排序找书结果(去重合并([结果, 本页结果]), 原始关键词, 搜索类型)
+        结果 = 去重合并([结果, 本页结果])
         if not 页数据.get("has_more"):
             break
+        下一偏移 = 页数据["next_offset"]
         if 搜索平台 == "番茄":
-            下一偏移 = 页数据["next_offset"]
             小说回传参数 = 页数据["passback"]
             小说搜索ID = 页数据["search_id"] or 小说搜索ID
-        else:
-            下一偏移 = _安全整数热度(页数据.get("next_offset")) or (偏移 + 每批)
         if 下一偏移 <= 偏移:
             break
         偏移 = 下一偏移
-    return 结果[:需要数量]
+    # 全平台先筛选再截断，指定平台保留该来源的有效候选。
+    return 排序找书结果(结果, 原始关键词, 搜索类型, 保留全部=保留全部)[:需要数量]
 
 
 async def 搜索番茄畅听(
-    session: aiohttp.ClientSession, 关键词: str, *, 需要数量: int = 30,
-    原始关键词: str = "", 搜索类型: str = "auto", 截止时间: float | None = None,
+    session: aiohttp.ClientSession, 关键词: str, *, 需要数量: int = 30, 最大页数: int = 1,
+    原始关键词: str = "", 搜索类型: str = "auto", 截止时间: float | None = None, 保留全部: bool = False,
 ) -> list[dict[str, Any]]:
     return await 搜索番茄(
         session, 关键词, 需要数量=需要数量, 原始关键词=原始关键词,
-        搜索类型=搜索类型, 截止时间=截止时间, 搜索平台="番茄畅听",
+        搜索类型=搜索类型, 截止时间=截止时间, 搜索平台="番茄畅听", 最大页数=最大页数,
+        保留全部=保留全部,
     )
 
 
@@ -2875,9 +2873,11 @@ async def _聚合搜索未缓存(
             return (
                 ("番茄", lambda: 搜索番茄(
                     session, 词, 需要数量=数量, 原始关键词=匹配关键词, 搜索类型=搜索类型, 截止时间=截止,
+                    最大页数=5 if 指定平台 else 1, 保留全部=bool(指定平台),
                 )),
                 ("番茄畅听", lambda: 搜索番茄畅听(
                     session, 词, 需要数量=数量, 原始关键词=匹配关键词, 搜索类型=搜索类型, 截止时间=截止,
+                    最大页数=5 if 指定平台 else 1, 保留全部=bool(指定平台),
                 )),
                 ("七猫", lambda: 搜索七猫(session, 词, 需要数量=数量)),
                 ("QQ阅读", lambda: 搜索QQ阅读(词, 需要数量=数量)),
@@ -3145,6 +3145,8 @@ async def 聚合搜索(
     if not 缓存键[0]:
         return []
     允许平台集合 = _规范化允许平台(允许平台)
+    if 指定平台:
+        允许平台集合 = 允许平台集合 & {指定平台}
     书耽账号 = (
         书耽小说.书耽搜索账号标识(配置)
         if "书耽" in 允许平台集合 and 书耽小说 is not None else None
@@ -3155,7 +3157,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v46-platform-all", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v47-changting-get", 书耽账号,
         指定平台,
     )
 

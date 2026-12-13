@@ -2828,7 +2828,169 @@ def 提取番茄搜索书籍行(行: Any) -> list[Dict[str, Any]]:
     return [行]
 
 
-_番茄字数搜索路径 = "/novelfm/bookmall/search/page/v1/"
+_番茄畅听搜索路径 = "/novelfm/bookmall/search/page/v1/"
+
+
+class 番茄畅听搜索错误(RuntimeError):
+    """畅听单次搜索的受控诊断，不借用阅读 App 的业务码含义。"""
+
+    空响应诊断 = ""
+
+    def __init__(
+        self, category: str, *, http_status: int = 0, code: int | None = None,
+        retryable: bool = False, reason: str = "unknown",
+        response_bytes: int | None = None, attempts: int = 1,
+    ):
+        super().__init__(category)
+        self.category = category
+        self.stage = "search"
+        self.http_status = http_status
+        self.code = code
+        self.retryable = retryable
+        self.reason = reason if reason in {
+            "empty_body", "json_decode", "invalid_encoding", "root_type",
+            "json_depth_invalid", "code_missing", "code_type_invalid", "business_code",
+            "data_type", "search_data_type", "search_id_type", "has_more_type", "next_offset_type",
+            "next_offset_not_advanced", "book_items_invalid", "response_too_large",
+            "http_error", "timeout", "tls_error", "network_error", "deadline_exceeded",
+        } else "unknown"
+        self.response_bytes = (
+            response_bytes if type(response_bytes) is int and response_bytes >= 0 else None
+        )
+        self.attempts = attempts
+
+
+def _解析番茄畅听搜索页(
+    响应: Any, 偏移: int, *, 响应字节数: int | None = None,
+) -> dict[str, Any]:
+    """畅听分页位于 data；只展开逐书资料，不把分类/作者卡 ID 当书号。"""
+    code = None
+
+    def 无效响应(原因: str) -> 番茄畅听搜索错误:
+        return 番茄畅听搜索错误(
+            "invalid_response", http_status=200, code=code,
+            reason=原因, response_bytes=响应字节数,
+        )
+
+    if not isinstance(响应, dict):
+        raise 无效响应("root_type")
+    code = _番茄阅读数字(响应.get("code"))
+    if code is None:
+        raise 无效响应("code_missing" if "code" not in 响应 else "code_type_invalid")
+    if code != 0:
+        raise 番茄畅听搜索错误(
+            "search_rejected", http_status=200, code=code,
+            reason="business_code", response_bytes=响应字节数,
+        )
+    数据 = 响应.get("data")
+    if not isinstance(数据, dict):
+        raise 无效响应("data_type")
+    行列表 = 数据.get("search_data")
+    if not isinstance(行列表, list):
+        raise 无效响应("search_data_type")
+    搜索ID = 数据.get("search_id")
+    if 搜索ID is not None and not isinstance(搜索ID, str):
+        raise 无效响应("search_id_type")
+    还有 = 数据.get("has_more")
+    下一偏移 = _番茄阅读数字(数据.get("next_offset"))
+    if type(还有) is not bool:
+        raise 无效响应("has_more_type")
+    if 还有 and 下一偏移 is None:
+        raise 无效响应("next_offset_type")
+    if 还有 and 下一偏移 <= 偏移:
+        raise 无效响应("next_offset_not_advanced")
+    书籍 = []
+    无效书目 = False
+    for 行 in 行列表:
+        if not isinstance(行, dict) or not 行:
+            无效书目 = True
+            continue
+        if "books" in 行:
+            明细 = 行["books"]
+        elif "book" in 行 or "book_info" in 行:
+            明细 = [行.get("book") or 行.get("book_info")]
+        elif "book_name" in 行 or "title" in 行:
+            明细 = [行]
+        elif isinstance(行.get("cell_slices"), list) or isinstance(行.get("query_list"), list):
+            # 已观察的作者/分类、音乐与搜索词推荐卡没有逐书 books 资料。
+            continue
+        else:
+            无效书目 = True
+            continue
+        if not isinstance(明细, list) or not 明细:
+            无效书目 = True
+            continue
+        for 项 in 明细:
+            if not isinstance(项, dict):
+                无效书目 = True
+                continue
+            编号 = 项.get("book_id")
+            if type(编号) is int:
+                编号 = str(编号)
+            标题 = 项.get("book_name") or 项.get("title")
+            if (
+                not isinstance(编号, str) or not re.fullmatch(r"[1-9][0-9]{7,31}", 编号)
+                or not isinstance(标题, str) or not 标题.strip()
+            ):
+                无效书目 = True
+                continue
+            书籍.append({"book": {**项, "book_id": 编号}})
+    if not 书籍 and 无效书目:
+        raise 无效响应("book_items_invalid")
+    return {"code": 0, "data": {
+        "search_data": 书籍, "has_more": 还有, "next_offset": 下一偏移,
+        "search_id": 搜索ID,
+    }}
+
+
+async def 搜索番茄畅听小说(
+    session: Any, 关键词: str, *, 偏移: int = 0, 每批: int = 30,
+    截止时间: float | None = None, 搜索ID: str = "",
+) -> dict[str, Any]:
+    """沿用 v6.1.520 的畅听公开 GET 入口，分页共用绝对截止时间。"""
+    循环 = asyncio.get_running_loop()
+    截止 = min(循环.time() + 10.0, 截止时间) if 截止时间 is not None else 循环.time() + 10.0
+    参数 = {
+        "query": 关键词, "offset": 偏移, "limit": 每批,
+        "aid": 3040, "app_name": "novel_fm", "version_code": 656, "version_name": "6.5.6.32",
+    }
+    if 偏移 and 搜索ID:
+        参数["search_id"] = 搜索ID
+    url = API_HOST + _番茄畅听搜索路径 + "?" + urllib.parse.urlencode(参数)
+    for 尝试 in range(1, 4):
+        if 循环.time() >= 截止:
+            raise 番茄畅听搜索错误(
+                "search_timeout", reason="deadline_exceeded", attempts=尝试,
+            )
+        诊断 = {}
+        try:
+            try:
+                响应 = await _番茄阅读搜索JSON(
+                    session, url, {"Accept": "application/json"}, 截止, 响应诊断=诊断,
+                )
+            except 番茄小说搜索错误 as 异常:
+                错误 = 番茄畅听搜索错误(
+                    异常.category, http_status=异常.http_status, code=异常.code,
+                    retryable=异常.retryable, reason=异常.reason,
+                    response_bytes=异常.response_bytes, attempts=尝试,
+                )
+                错误.空响应诊断 = 异常.空响应诊断
+                raise 错误 from None
+            return _解析番茄畅听搜索页(
+                响应, 偏移, 响应字节数=诊断.get("response_bytes"),
+            )
+        except 番茄畅听搜索错误 as 异常:
+            异常.attempts = 尝试
+            if not 异常.retryable or 尝试 >= 3:
+                raise
+            等待 = 0.2 * 尝试
+            if 截止 - 循环.time() <= 等待:
+                raise
+            await asyncio.sleep(等待)
+    raise 番茄畅听搜索错误("search_timeout", reason="deadline_exceeded", attempts=3)
+
+
+_番茄字数搜索路径 = _番茄畅听搜索路径
 _番茄字数补查候选上限 = 3
 
 
