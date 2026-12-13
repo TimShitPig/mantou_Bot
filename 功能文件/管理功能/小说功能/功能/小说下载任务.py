@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextvars import ContextVar
 import importlib
@@ -10,6 +11,7 @@ import inspect
 from pathlib import Path
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from astrbot.api import logger
 
@@ -230,6 +232,122 @@ async def _创建恢复回复流(记录: dict[str, Any]) -> Any:
     return getattr(模块, 工厂["name"])(*工厂["args"], **工厂["kwargs"])
 
 
+_协议 = r"(?:https?|qb)://"
+_网址字符 = r"[^\s'\"<>`，。；、！？：《》【】（）“”‘’\u200b\u3400-\u9fff]"
+# 允许两个地址直接相连。查询串和片段里的回跳地址仍属于原链接。
+_分享链接 = re.compile(rf"{_协议}(?:(?!{_协议}|[?#]){_网址字符})+(?:[?#]{_网址字符}*)?", re.I)
+_嵌套地址参数 = re.compile(rf"([?&#][^?&#=]*=){_协议}[^&#]*", re.I)
+# 部分单书解析器也接受分享文案里的书号或域名片段，批量入口须先核对独立网址的主机。
+_分享域名 = {
+    "起点": ("qidian.com", "acts.book.qq.com"),
+    "番茄": ("fanqienovel.com", "changdunovel.com", "fqnovel.com", "novelfm.com"),
+    "七猫": ("qimao.com", "app-share.wtzw.com"),
+}
+
+
+async def _单链接工厂(event: Any, 链接: str, 配置: Any, 入口: Callable) -> dict[str, Any] | None:
+    # 仅解析这条链接，避免卡片兜底重复命中原消息中的第一本。发送仍使用原事件。
+    回复流 = 入口(None, 链接, 配置)
+    if 回复流 is None:
+        return None
+    try:
+        工厂 = _捕获回复流工厂(回复流)
+        if 工厂 is None:
+            raise ValueError("reply_factory_missing")
+        if "event" in 工厂["kwargs"]:
+            工厂["kwargs"]["event"] = event
+        return 工厂
+    finally:
+        await _关闭回复流(回复流)
+
+
+async def 识别多链接(
+    event: Any, 命令文本: str, 配置: Any, 平台入口: tuple[tuple[str, Callable], ...],
+) -> list[tuple[str, dict[str, Any]]] | None:
+    """只拆本条文字。单链接、卡片和指令返回 None，保留原有整条消息识别。"""
+    文本 = 命令文本.replace(r"\/", "/")
+    if 文本.startswith(("{", "[{")):
+        return None
+    匹配项 = list(_分享链接.finditer(文本))
+    if len(匹配项) < 2:
+        return None
+    结果 = []
+    已见: set[str] = set()
+    for 匹配 in 匹配项:
+        链接 = 匹配.group().rstrip(")]},.;!").replace("&amp;", "&")
+        if 链接 in 已见:
+            continue
+        已见.add(链接)
+        链接 = _嵌套地址参数.sub(r"\1", 链接)
+        try:
+            地址 = urlsplit(链接)
+            主机 = (地址.hostname or "").rstrip(".")
+            if not 主机 or 地址.username is not None:
+                continue
+        except ValueError:
+            continue
+        for 平台, 入口 in 平台入口:
+            域名列表 = _分享域名.get(平台)
+            if 域名列表 and not any(主机 == 域名 or 主机.endswith("." + 域名) for 域名 in 域名列表):
+                continue
+            try:
+                工厂 = await _单链接工厂(event, 链接, 配置, 入口)
+            except Exception as 异常:
+                logger.debug("小说链接识别失败：平台=%s, 错误类型=%s", 平台, type(异常).__name__)
+                continue
+            if 工厂 is not None:
+                结果.append((平台, 工厂))
+                break
+    return 结果
+
+
+async def 分发小说下载(
+    event: Any, 命令文本: str, 配置: Any, 平台入口: tuple[tuple[str, Callable], ...],
+    帮助功能: Any, 权限工具: Any,
+) -> bool:
+    from 功能文件.管理功能.小说功能.功能 import 小说功能开关
+
+    多链接 = await 识别多链接(event, 命令文本, 配置, 平台入口)
+    if 多链接 is not None:
+        if not 多链接:
+            return False
+        # 全量群事件和 @ 事件共用一个任务。每本有独立的提示、上传和发送确认状态。
+        键 = _获取任务键(event, {"module": __name__, "name": "多链接"})
+        if 键 not in _小说任务记录 and 键 not in _已结束小说任务:
+            队列 = deque({"event": event, "platform": 平台, "factory": 工厂,
+                         "sent_text": set()} for 平台, 工厂 in 多链接)
+            记录 = {"event": event, "key": 键, "batch": 队列, "config": 配置,
+                    "state": "suspended", "task": None}
+            _小说任务记录[键] = 记录
+            if _接受小说任务:
+                _启动记录任务(记录, None, 帮助功能, 权限工具)
+        return True
+
+    for 平台, 入口 in 平台入口:
+        回复流 = 入口(event, 命令文本, 配置)
+        if 回复流 is None:
+            continue
+        if not await 小说功能开关.异步当前事件可使用小说功能(event, 平台, 配置):
+            await _关闭回复流(回复流)
+            await 帮助功能.发送QQ官方提及Markdown(event, 小说功能开关.获取小说功能关闭回复(平台, 配置))
+        else:
+            启动小说回复流任务(event, 回复流, 帮助功能, 权限工具)
+        return True
+    return False
+
+
+async def _平台关闭提示(平台: str, 配置: Any):
+    from 功能文件.管理功能.小说功能.功能 import 小说功能开关
+
+    yield 小说功能开关.获取小说功能关闭回复(平台, 配置)
+
+
+def _可恢复(记录: dict[str, Any]) -> bool:
+    return not 记录.get("notified") and bool(
+        记录.get("batch") or 记录.get("factory") or 记录.get("factory_callable") or 记录.get("upload")
+    )
+
+
 async def _消费小说回复流(
     event: Any, 回复流: AsyncIterator[Any] | None,
     帮助功能: Any, 权限工具: Any, 记录: dict[str, Any],
@@ -238,35 +356,64 @@ async def _消费小说回复流(
         绑定机器人作用域, 获取事件机器人AppID,
     )
 
-    appid = str(记录.get("bot_appid") or 获取事件机器人AppID(event) or "")
-    if not appid:
-        await _关闭回复流(回复流)
-        logger.warning("小说任务未恢复：reason=bot_identity_missing")
-        return
-    记录["bot_appid"] = appid
-    with 绑定机器人作用域(appid):
-        await _消费小说回复流内部(event, 回复流, 帮助功能, 权限工具, 记录)
+    记录.pop("initial_stream", None)
+    try:
+        appid = str(记录.get("bot_appid") or 获取事件机器人AppID(event) or "")
+        if not appid:
+            await _关闭回复流(回复流)
+            logger.warning("小说任务未恢复：reason=bot_identity_missing")
+            return
+        记录["bot_appid"] = appid
+        with 绑定机器人作用域(appid):
+            队列 = 记录.get("batch")
+            if 队列 is None:
+                await _消费小说回复流内部(event, 回复流, 帮助功能, 权限工具, 记录)
+                return
+            while 队列:
+                await _消费小说回复流内部(event, None, 帮助功能, 权限工具, 队列[0], 记录["config"])
+                队列.popleft()
+    except asyncio.CancelledError:
+        if 记录.get("cancel_requested") and _可恢复(记录):
+            记录["state"] = "suspended"
+        raise
+    finally:
+        if 记录.get("state") != "suspended":
+            if _小说任务记录.get(记录["key"]) is 记录:
+                _小说任务记录.pop(记录["key"], None)
+            当前任务 = asyncio.current_task()
+            if 当前任务 is not None:
+                _已结束小说任务[记录["key"]] = 当前任务
+                while len(_已结束小说任务) > 512:
+                    _已结束小说任务.pop(next(iter(_已结束小说任务)))
 
 
 async def _消费小说回复流内部(
     event: Any, 回复流: AsyncIterator[Any] | None,
-    帮助功能: Any, 权限工具: Any, 记录: dict[str, Any],
+    帮助功能: Any, 权限工具: Any, 记录: dict[str, Any], 配置: Any = None,
 ) -> None:
     from 功能文件.管理功能.网盘功能 import 小说网盘
+    from 功能文件.管理功能.小说功能.功能 import 小说功能开关
 
-    记录.pop("initial_stream", None)
     事件令牌 = 小说网盘.设置当前网盘事件(event)
     任务令牌 = _当前小说任务.set(记录)
     try:
         if 回复流 is None:
             await _接管小说发送任务(记录)
             if 记录.get("notified"):
+                if 记录.get("upload"):
+                    from 功能文件.管理功能.基础功能 import 文件缓存
+
+                    文件缓存.删除小说缓存文件(记录["upload"]["path"])
                 return
         if 回复流 is None and 记录.get("upload") and Path(记录["upload"]["path"]).is_file():
             await _恢复小说上传(记录, 帮助功能, 权限工具)
             return
         if 回复流 is None:
-            回复流 = await _创建恢复回复流(记录)
+            平台 = 记录.get("platform")
+            if 平台 and not await 小说功能开关.异步当前事件可使用小说功能(event, 平台, 配置):
+                回复流 = _平台关闭提示(平台, 配置)
+            else:
+                回复流 = await _创建恢复回复流(记录)
         async for 内容 in 回复流:
             _记录书籍提示(记录, 内容)
             if isinstance(内容, str) and 内容 in 记录["sent_text"]:
@@ -289,11 +436,6 @@ async def _消费小说回复流内部(
                 raise
             except Exception as 异常:
                 logger.warning("小说下载后台发送回复失败：错误类型=%s", type(异常).__name__)
-    except asyncio.CancelledError:
-        if 记录.get("cancel_requested") and not 记录.get("notified"):
-            if 记录.get("factory") or 记录.get("factory_callable") or 记录.get("upload"):
-                记录["state"] = "suspended"
-        raise
     except Exception as 异常:
         logger.warning("小说下载后台任务异常：错误类型=%s", type(异常).__name__)
     finally:
@@ -301,14 +443,6 @@ async def _消费小说回复流内部(
             await _关闭回复流(回复流)
         _当前小说任务.reset(任务令牌)
         小说网盘.清除当前网盘事件(事件令牌)
-        if 记录.get("state") != "suspended":
-            if _小说任务记录.get(记录["key"]) is 记录:
-                _小说任务记录.pop(记录["key"], None)
-            当前任务 = asyncio.current_task()
-            if 当前任务 is not None:
-                _已结束小说任务[记录["key"]] = 当前任务
-                while len(_已结束小说任务) > 512:
-                    _已结束小说任务.pop(next(iter(_已结束小说任务)))
 
 
 def _任务完成(task: asyncio.Task[Any]) -> None:
@@ -324,6 +458,8 @@ def _启动记录任务(
     记录: dict[str, Any], 回复流: Any, 帮助功能: Any, 权限工具: Any,
 ) -> asyncio.Task[Any]:
     记录["state"], 记录["cancel_requested"] = "running", False
+    if 记录.get("batch"):
+        记录["batch"][0]["cancel_requested"] = False
     记录["initial_stream"] = 回复流
     task = asyncio.create_task(
         _消费小说回复流(记录["event"], 回复流, 帮助功能, 权限工具, 记录),
@@ -376,6 +512,8 @@ async def 停止小说下载任务(*, 保留待恢复: bool = True) -> None:
     for 记录 in list(_小说任务记录.values()):
         if 记录.get("task") in 任务列表:
             记录["cancel_requested"] = 保留待恢复
+            if 记录.get("batch"):
+                记录["batch"][0]["cancel_requested"] = 保留待恢复
     for task in 任务列表:
         task.cancel()
     await asyncio.gather(*任务列表, return_exceptions=True)
@@ -386,9 +524,7 @@ async def 停止小说下载任务(*, 保留待恢复: bool = True) -> None:
         if task not in 任务列表:
             continue
         await _关闭回复流(记录.pop("initial_stream", None))
-        if 保留待恢复 and task.cancelled() and not 记录.get("notified") and (
-            记录.get("factory") or 记录.get("factory_callable") or 记录.get("upload")
-        ):
+        if 保留待恢复 and task.cancelled() and _可恢复(记录):
             记录["state"], 记录["task"] = "suspended", None
         elif 记录.get("state") != "suspended" or not 保留待恢复:
             _小说任务记录.pop(键, None)
@@ -402,7 +538,8 @@ def 保护中断小说缓存() -> int:
     from 功能文件.管理功能.基础功能 import 文件缓存
 
     已保护 = 0
-    for 记录 in _小说任务记录.values():
+    for 任务 in _小说任务记录.values():
+        记录 = 任务["batch"][0] if 任务.get("batch") else 任务
         if 记录.get("notified") or not 记录.get("upload"):
             continue
         路径 = Path(记录["upload"]["path"])
@@ -438,12 +575,15 @@ def 恢复中断小说任务(帮助功能: Any, 权限工具: Any, 配置: Any =
             from 功能文件.管理功能.基础功能.机器人作用域 import 获取事件配置
 
             原机器人配置 = 获取事件配置(记录["event"], 配置)
-            工厂 = 记录.get("factory") or {}
-            for 名称 in ("配置", "config"):
-                if 名称 in 工厂.get("kwargs", {}):
-                    工厂["kwargs"][名称] = 原机器人配置
-            if 记录.get("upload"):
-                记录["upload"]["config"] = 原机器人配置
+            if 记录.get("batch"):
+                记录["config"] = 原机器人配置
+            for 单本 in 记录.get("batch") or (记录,):
+                工厂 = 单本.get("factory") or {}
+                for 名称 in ("配置", "config"):
+                    if 名称 in 工厂.get("kwargs", {}):
+                        工厂["kwargs"][名称] = 原机器人配置
+                if 单本.get("upload"):
+                    单本["upload"]["config"] = 原机器人配置
         _启动记录任务(记录, None, 帮助功能, 权限工具)
         已恢复 += 1
     if 已恢复:

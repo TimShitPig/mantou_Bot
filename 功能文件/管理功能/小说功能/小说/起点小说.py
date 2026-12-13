@@ -510,7 +510,10 @@ class 异步起点客户端:
     platform_name = "起点"
     worker_prefix = "mantou-qidian"
     concurrency = 2
-    timeout = 60.0
+    # 单次请求硬上限：超过即失败，不无限等待。
+    # 实测正常请求耗时：目录 0.5s、POST 1 万章约 5s、33MB ZIP 约 3.5s，
+    # 30s 已足够覆盖最坏情况（含 256MB ZIP），留足余量又不让用户干等。
+    timeout = 30.0
 
     # 单页最多取多少条：实测 pageSize=50 时服务端能回 49 条、100 回 99 条，
     # 因此不再人为截到 30。取 50 兼顾单页响应体积与翻页次数。
@@ -584,12 +587,12 @@ class 异步起点客户端:
                          data: Any = None, headers: Mapping[str, str] | None = None,
                          allow_redirects: bool = False,
                          limit: int = 64 * 1024 * 1024) -> bytes:
+        try:
+            import aiohttp
+        except ImportError:  # pragma: no cover
+            raise 起点错误("aiohttp_missing") from None
         session = self._session
         if session is None:
-            try:
-                import aiohttp
-            except ImportError:  # pragma: no cover
-                raise 起点错误("aiohttp_missing") from None
             # 连接池按批次并发数配置，多批共用同一条连接：网关与 COS 各自保活，
             # 避免每批重新握手 TLS。
             连接数 = max(4, int(self.批次并发) + 2)
@@ -608,7 +611,15 @@ class 异步起点客户端:
         try:
             async with session.request(
                 method, url, params=params, data=data, headers=headers,
-                timeout=self.timeout, allow_redirects=allow_redirects,
+                # 显式 ClientTimeout：数字形式的 timeout 只约束「拿到响应头」，
+                # 之后 read() 读响应体不受它限制，大 ZIP 会一直拖着不结束。
+                # 这里给出连接/首字节/总时长三段上限，任一超出即抛 TimeoutError。
+                timeout=aiohttp.ClientTimeout(
+                    total=self.timeout,
+                    connect=min(15.0, self.timeout),
+                    sock_read=self.timeout,
+                ),
+                allow_redirects=allow_redirects,
             ) as response:
                 status = response.status
                 if status == 429:
@@ -2024,26 +2035,33 @@ def 生成起点文本文件(
 
 def 获取起点小说回复流(event: Any, 命令文本: str, 配置: Any = None) -> AsyncIterator[Any] | None:
     来源 = 提取起点来源(event, 命令文本)
-    if 来源:
-        return 生成起点下载回复流(event, 来源, 配置)
-
-    短链 = 提取起点短链(event, 命令文本)
-    if not 短链:
+    短链 = None if 来源 else 提取起点短链(event, 命令文本)
+    if not 来源 and not 短链:
         return None
+    return 生成起点分享回复流(event, 来源, 短链, 配置)
 
-    async def 解析后下载() -> AsyncIterator[Any]:
+
+async def 生成起点分享回复流(
+    event: Any, 来源: str | None, 短链: str | None, 配置: Any = None,
+) -> AsyncIterator[Any]:
+    """固定本条分享的书号或短链，排队和重载后不再从整条消息取书号。"""
+    if 短链:
         try:
             解析 = await 解析分享链接(短链, 配置)
         except 起点接口错误 as exc:
-            # 分类只写日志，用户侧统一固定文案（与其它书源一致）。
-            logger.warning("起点分享链接解析失败：category=%s, link=%s",
-                           getattr(exc, "category", ""), _起点日志字段(短链))
+            logger.warning("起点分享链接解析失败：category=%s", exc.category)
             yield _下载失败文案
             return
-        async for 片段 in 生成起点下载回复流(event, 解析["book_id"], 配置):
+        来源 = 解析["book_id"]
+    if not 来源:
+        yield _下载失败文案
+        return
+    回复流 = 生成起点下载回复流(event, 来源, 配置)
+    try:
+        async for 片段 in 回复流:
             yield 片段
-
-    return 解析后下载()
+    finally:
+        await 回复流.aclose()
 
 
 # --------------------------------------------------------------------------

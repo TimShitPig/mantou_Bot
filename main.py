@@ -89,10 +89,39 @@ ZLibrary小说功能 = 加载功能模块("功能文件.管理功能.小说功�
 小说下载任务 = 加载功能模块("功能文件.管理功能.小说功能.功能.小说下载任务")
 插件生命周期 = 加载功能模块("功能文件.管理功能.基础功能.插件生命周期")
 获取命令文本 = getattr(消息工具, "获取命令文本")
-插件版本 = "6.1.661"
+插件版本 = "6.1.662"
 
-
-
+小说下载入口 = (
+    ("书旗", 书旗小说功能.获取书旗小说回复流),
+    ("追书", 追书小说功能.获取追书小说回复流),
+    ("七猫", 七猫小说功能.获取七猫小说回复流),
+    ("QQ浏览器", QQ浏览器小说功能.获取QQ浏览器小说回复流),
+    ("QQ阅读", QQ阅读功能.获取QQ阅读回复流),
+    ("得间", 得间小说功能.获取得间小说回复流),
+    ("点众", 点众小说功能.获取点众小说回复流),
+    ("盐言", 知乎小说功能.获取知乎小说回复流),
+    ("塔读", 塔读小说功能.获取塔读小说回复流),
+    ("番茄", 番茄小说功能.获取番茄小说回复流),
+    ("百度", 百度小说功能.获取百度小说回复流),
+    ("小米", 小米小说功能.获取小米小说回复流),
+    ("宜搜", 宜搜小说功能.获取宜搜小说回复流),
+    ("米读", 米读小说功能.获取米读小说回复流),
+    ("猫眼", 猫眼小说功能.获取猫眼小说回复流),
+    ("酷我", 酷我小说功能.获取酷我小说回复流),
+    ("酷匠", 酷匠小说功能.获取酷匠小说回复流),
+    ("连城", 连城小说功能.获取连城小说回复流),
+    ("疯读", 疯读小说功能.获取疯读小说回复流),
+    ("少年梦", 少年梦小说功能.获取少年梦小说回复流),
+    ("起点", 起点小说功能.获取起点小说回复流),
+    ("STV", STV小说功能.获取STV小说回复流),
+    ("菠萝包", 菠萝包小说功能.获取菠萝包小说回复流),
+    ("晋江", 晋江小说功能.获取晋江小说回复流),
+    ("书耽", 书耽小说功能.获取书耽小说回复流),
+    ("话本", 话本小说功能.获取话本小说回复流),
+    ("疯狂追书", 疯狂追书小说功能.获取疯狂追书小说回复流),
+    ("梧桐", 梧桐小说功能.获取梧桐小说回复流),
+    ("ZLibrary", ZLibrary小说功能.获取ZLibrary小说回复流),
+)
 
 
 @register("馒头bot", "馒头", "QQ 官方机器人小说下载、网盘分享、群管理与 AstrBot 插件页控制台。", 插件版本)
@@ -293,405 +322,9 @@ class MyPlugin(Star):
                 event.stop_event()
                 return
 
-            书旗回复流 = 书旗小说功能.获取书旗小说回复流(event, 命令文本, 配置)
-            if 书旗回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "书旗", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("书旗", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 书旗回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            追书回复流 = 追书小说功能.获取追书小说回复流(
-                event, 命令文本, 配置
-            )
-            if 追书回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(
-                    event, "追书", 配置
-                ):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("追书", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(
-                    event, 追书回复流, 帮助功能, 权限工具
-                )
-                event.stop_event()
-                return
-
-            七猫回复流 = 七猫小说功能.获取七猫小说回复流(event, 命令文本, 配置)
-            if 七猫回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "七猫", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("七猫", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 七猫回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            QQ浏览器回复流 = QQ浏览器小说功能.获取QQ浏览器小说回复流(
-                event, 命令文本, 配置
-            )
-            if QQ浏览器回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(
-                    event, "QQ浏览器", 配置
-                ):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("QQ浏览器", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(
-                    event, QQ浏览器回复流, 帮助功能, 权限工具
-                )
-                event.stop_event()
-                return
-
-            QQ阅读回复流 = QQ阅读功能.获取QQ阅读回复流(event, 命令文本, 配置)
-            if QQ阅读回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(
-                    event, "QQ阅读", 配置
-                ):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("QQ阅读", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, QQ阅读回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            得间回复流 = 得间小说功能.获取得间小说回复流(event, 命令文本, 配置)
-            if 得间回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "得间", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("得间", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 得间回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            点众回复流 = 点众小说功能.获取点众小说回复流(event, 命令文本, 配置)
-            if 点众回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "点众", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("点众", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 点众回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            知乎回复流 = 知乎小说功能.获取知乎小说回复流(event, 命令文本, 配置)
-            if 知乎回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "盐言", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("盐言", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 知乎回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            塔读回复流 = 塔读小说功能.获取塔读小说回复流(event, 命令文本, 配置)
-            if 塔读回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "塔读", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("塔读", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 塔读回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            番茄回复流 = 番茄小说功能.获取番茄小说回复流(event, 命令文本, 配置)
-            if 番茄回复流 is not None:
-                logger.debug("番茄小说分发：使用本地下载链路")
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "番茄", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("番茄", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 番茄回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            百度回复流 = 百度小说功能.获取百度小说回复流(event, 命令文本, 配置)
-            if 百度回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "百度", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("百度", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 百度回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            小米回复流 = 小米小说功能.获取小米小说回复流(event, 命令文本, 配置)
-            if 小米回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "小米", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("小米", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 小米回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            宜搜回复流 = 宜搜小说功能.获取宜搜小说回复流(event, 命令文本, 配置)
-            if 宜搜回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "宜搜", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("宜搜", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 宜搜回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            米读回复流 = 米读小说功能.获取米读小说回复流(event, 命令文本, 配置)
-            if 米读回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "米读", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("米读", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 米读回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            猫眼回复流 = 猫眼小说功能.获取猫眼小说回复流(event, 命令文本, 配置)
-            if 猫眼回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "猫眼", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("猫眼", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 猫眼回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            酷我回复流 = 酷我小说功能.获取酷我小说回复流(event, 命令文本, 配置)
-            if 酷我回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "酷我", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("酷我", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 酷我回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            酷匠回复流 = 酷匠小说功能.获取酷匠小说回复流(event, 命令文本, 配置)
-            if 酷匠回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "酷匠", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("酷匠", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 酷匠回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            连城回复流 = 连城小说功能.获取连城小说回复流(event, 命令文本, 配置)
-            if 连城回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "连城", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("连城", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 连城回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            疯读回复流 = 疯读小说功能.获取疯读小说回复流(event, 命令文本, 配置)
-            if 疯读回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "疯读", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("疯读", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 疯读回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            少年梦回复流 = 少年梦小说功能.获取少年梦小说回复流(event, 命令文本, 配置)
-            if 少年梦回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "少年梦", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("少年梦", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 少年梦回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            起点回复流 = 起点小说功能.获取起点小说回复流(event, 命令文本, 配置)
-            if 起点回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "起点", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("起点", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 起点回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            STV回复流 = STV小说功能.获取STV小说回复流(event, 命令文本, 配置)
-            if STV回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "STV", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("STV", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, STV回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            菠萝包回复流 = 菠萝包小说功能.获取菠萝包小说回复流(
-                event, 命令文本, 配置
-            )
-            if 菠萝包回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(
-                    event, "菠萝包", 配置
-                ):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("菠萝包", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 菠萝包回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            晋江回复流 = 晋江小说功能.获取晋江小说回复流(event, 命令文本, 配置)
-            if 晋江回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "晋江", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("晋江", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 晋江回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            书耽回复流 = 书耽小说功能.获取书耽小说回复流(event, 命令文本, 配置)
-            if 书耽回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "书耽", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("书耽", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 书耽回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            话本回复流 = 话本小说功能.获取话本小说回复流(event, 命令文本, 配置)
-            if 话本回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "话本", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("话本", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 话本回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            疯狂追书回复流 = 疯狂追书小说功能.获取疯狂追书小说回复流(event, 命令文本, 配置)
-            if 疯狂追书回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "疯狂追书", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("疯狂追书", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 疯狂追书回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            梧桐回复流 = 梧桐小说功能.获取梧桐小说回复流(event, 命令文本, 配置)
-            if 梧桐回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(event, "梧桐", 配置):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("梧桐", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(event, 梧桐回复流, 帮助功能, 权限工具)
-                event.stop_event()
-                return
-
-            ZLibrary回复流 = ZLibrary小说功能.获取ZLibrary小说回复流(
-                event, 命令文本, 配置
-            )
-            if ZLibrary回复流 is not None:
-                if not await 小说功能开关.异步当前事件可使用小说功能(
-                    event, "ZLibrary", 配置
-                ):
-                    async for 输出内容 in _输出文本回复(
-                        小说功能开关.获取小说功能关闭回复("ZLibrary", 配置)
-                    ):
-                        yield 输出内容
-                    event.stop_event()
-                    return
-                小说下载任务.启动小说回复流任务(
-                    event, ZLibrary回复流, 帮助功能, 权限工具
-                )
+            if await 小说下载任务.分发小说下载(
+                event, 命令文本, 配置, 小说下载入口, 帮助功能, 权限工具,
+            ):
                 event.stop_event()
                 return
 
