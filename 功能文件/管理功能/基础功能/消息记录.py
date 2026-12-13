@@ -8850,7 +8850,9 @@ def _数据库聚合聊天项(
             联系人 = _私聊联系人资料(标识, 联系人会话)
             名称 = 备注 or _聊天显示名(标识, 联系人会话, {}, 联系人资料=联系人)
             头像 = str(联系人.get("avatar") or "")
-        if 搜索 and 搜索 not in 名称 and 搜索 not in 标识:
+        if 搜索 and not any(搜索 in str(值 or "").lower() for 值 in (
+            标识, 名称, 备注, 信息.get("group_name"), 项["group_qq"] if 类型 == "group" else "",
+        )):
             continue
         作用域键 = _会话作用域键(标识, 类型, 应用)
         未读 = _未读待写.get(作用域键, max(int(会话.get("unread") or 0), int(未读表.get(作用域键) or 0)))
@@ -8882,7 +8884,7 @@ def 获取聊天列表(
     过滤: str = "all", 搜索: str = "", 页码: int = 1, 每页: int = 50,
     appid: str | None = None,
 ) -> dict[str, Any]:
-    过滤, 搜索 = str(过滤 or "all").strip(), str(搜索 or "").strip()
+    过滤, 搜索 = str(过滤 or "all").strip(), str(搜索 or "").strip().lower()
     appid = str(appid).strip() if appid is not None else None
     try:
         页码, 每页 = max(1, int(页码)), int(每页)

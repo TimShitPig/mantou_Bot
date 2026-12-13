@@ -71,12 +71,20 @@ from .帮助网页脚本 import 控制台脚本
           <div class="msg-shell" id="msg-shell">
             <div class="msg-panel chat-list-panel" id="msg-chat-list-panel">
               <button class="msg-panel-toggle msg-list-collapse" id="msg-list-collapse" type="button" aria-expanded="true" aria-label="收起会话列表" title="收起会话列表">‹</button>
-              <button class="msg-panel-toggle msg-list-group-toggle" id="msg-list-group-toggle" type="button" aria-pressed="false" aria-label="按类型分组" title="按类型分组"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="5" height="5" rx="1"/><rect x="3" y="15" width="5" height="5" rx="1"/><path d="M12 6h9M12 17h9"/></svg></button>
               <div class="msg-list-head">
-                <div class="msg-filter" id="msg-filter" role="tablist" aria-label="消息过滤">
-                  <button type="button" data-msg-filter="all" class="active">全部</button>
-                  <button type="button" data-msg-filter="group">群聊</button>
-                  <button type="button" data-msg-filter="user">私聊</button>
+                <div class="msg-list-tools">
+                  <div class="msg-filter" id="msg-filter" role="tablist" aria-label="消息过滤">
+                    <button type="button" data-msg-filter="all" class="active">全部</button>
+                    <button type="button" data-msg-filter="group">群聊</button>
+                    <button type="button" data-msg-filter="user">私聊</button>
+                  </div>
+                  <button class="msg-panel-toggle msg-search-toggle" id="msg-search-toggle" type="button" aria-expanded="false" aria-controls="msg-search" aria-label="搜索会话" title="搜索群 ID 或用户 ID">
+                    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.75"/><path d="m16 16 5 5"/></svg>
+                  </button>
+                </div>
+                <div class="msg-search" id="msg-search" role="search" aria-label="搜索会话" hidden>
+                  <input type="search" id="msg-search-input" placeholder="群 ID、用户 ID 或名称" aria-label="搜索群 ID、用户 ID、群号、名称或备注" aria-controls="msg-chats" maxlength="512" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+                  <button type="button" id="msg-search-clear" aria-label="清空搜索" title="清空搜索" hidden>×</button>
                 </div>
               </div>
               <div class="msg-chats" id="msg-chats"><div class="msg-empty">正在加载会话...</div></div>
