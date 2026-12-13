@@ -524,6 +524,9 @@ class 异步起点客户端:
     批次并发 = 3
     # 连续被风控这么多次就停止，避免把限制时间越拖越长。
     连续风控上限 = 6
+    # 整本下载的总请求预算：二分重试最坏是 2n-1 次，必须封顶，否则一个坏章
+    # 就能把整本拖成上千次请求、把风控拖成不可恢复。
+    请求预算 = 40
 
     def __init__(self, *, 设备: 起点设备, concurrency: int = 2,
                  timeout: float = 60.0, session: Any = None) -> None:
@@ -676,9 +679,11 @@ class 异步起点客户端:
                     raise 起点错误("invalid_json")
                 result = payload.get("Result", payload.get("result"))
                 if result != 0:
-                    # -190021 是风控拒绝，不可在短时间内重试。
-                    if result in (-190021, -190020):
-                        raise 起点错误("risk_control", result=result, retryable=False)
+                    # 与 _post 保持一致：限流与无权益分开处理。
+                    if result == -190021:
+                        raise 起点错误("rate_limited", result=result, retryable=False)
+                    if result == -190020:
+                        raise 起点错误("no_entitlement", result=result, retryable=False)
                     raise 起点错误("api_error", result=result,
                                    message=str(payload.get("Message") or "")[:120])
                 return payload
@@ -703,8 +708,13 @@ class 异步起点客户端:
                     raise 起点错误("invalid_json")
                 result = payload.get("Result", payload.get("result"))
                 if result != 0:
-                    if result in (-190021, -190020):
-                        raise 起点错误("risk_control", result=result, retryable=False)
+                    # 两者性质不同，必须分开：
+                    #   -190021 限流：整批被挡，退避后重发同一批即可，拆批只会更糟；
+                    #   -190020 无权益：该批里有没买/没权限的章，与批量大小无关。
+                    if result == -190021:
+                        raise 起点错误("rate_limited", result=result, retryable=False)
+                    if result == -190020:
+                        raise 起点错误("no_entitlement", result=result, retryable=False)
                     raise 起点错误("api_error", result=result,
                                    message=str(payload.get("Message") or "")[:120])
                 return payload
@@ -918,6 +928,7 @@ class 异步起点客户端:
         max_consecutive_risk = max(1, int(self.连续风控上限))
         批大小 = max(1, int(self.批量章节上限))
         并发数 = max(1, int(self.批次并发))
+        请求预算 = max(4, int(self.请求预算))
         已发批次 = 0
 
         锁 = asyncio.Lock()
@@ -940,22 +951,52 @@ class 异步起点客户端:
                         ("b", bid), ("c", ",".join(待取)), ("useImei", 0),
                     ])
                 except 起点错误 as exc:
-                    if exc.reason not in ("risk_control", "api_error"):
+                    if exc.reason not in ("rate_limited", "no_entitlement", "api_error"):
                         raise
                     业务码 = getattr(exc, "detail", {}).get("result")
+
+                    # 限流：整批被挡，与批量大小无关。拆批会让请求数翻倍、风控更重，
+                    # 因此退避后重发「同一批」，超过重试次数才放弃这一批。
+                    if exc.reason == "rate_limited":
+                        async with 锁:
+                            已发批次 += 1
+                            risk_state["consecutive"] += 1
+                            连续 = risk_state["consecutive"]
+                        if attempt >= 2 or 连续 >= max_consecutive_risk:
+                            async with 锁:
+                                unauthorized.update(待取)
+                                if 连续 >= max_consecutive_risk:
+                                    risk_state["blocked"] = True
+                            logger.warning(
+                                "起点整本下载：%d 章限流（%s），退避后仍被拒，放弃本批",
+                                len(待取), 业务码 or exc.reason)
+                            return
+                        # 退避：2s → 4s，并让出并发槽，避免多批同时撞墙。
+                        等待 = 2.0 * (attempt + 1)
+                        logger.info("起点整本下载：%d 章限流（%s），等待 %.0fs 后重发本批",
+                                    len(待取), 业务码 or exc.reason, 等待)
+                        await asyncio.sleep(等待)
+                        await 处理一批(待取, attempt + 1)
+                        return
+
+                    # 无权益/业务码：确实有章不可读，二分把坏章隔离出来。
                     async with 锁:
                         已发批次 += 1
-                        if exc.reason == "risk_control":
-                            risk_state["consecutive"] += 1
-                            if risk_state["consecutive"] >= max_consecutive_risk:
-                                risk_state["blocked"] = True
-                        else:
-                            risk_state["consecutive"] = 0
+                        risk_state["consecutive"] = 0
                     if len(待取) == 1:
                         async with 锁:
                             unauthorized.add(待取[0])
                         logger.info("起点整本下载：单章 %s 被拒绝（%s），跳过",
                                     待取[0], 业务码 or exc.reason)
+                        return
+                    # 二分最坏是 2n-1 次请求，必须设预算：超过就直接放弃这一批，
+                    # 否则一个坏章能把整本拖成上千次请求。
+                    if 已发批次 >= 请求预算:
+                        async with 锁:
+                            unauthorized.update(待取)
+                        logger.warning(
+                            "起点整本下载：二分重试已达预算 %d 次，放弃剩余 %d 章（%s）",
+                            请求预算, len(待取), 业务码 or exc.reason)
                         return
                     # 二分：把有问题的章隔离出来，其它章照常取。
                     中位 = max(1, len(待取) // 2)
@@ -1173,7 +1214,7 @@ class 异步起点客户端:
         result["skipped_unentitled"] = 未授权数
         if not result["chapters"]:
             if result["risk_blocked"]:
-                raise 起点错误("risk_control")
+                raise 起点错误("rate_limited")
             raise 起点错误("incomplete_book", missing_count=len(result["missing"]))
 
         by_id = result["chapters"]
@@ -1847,6 +1888,8 @@ def _下载失败提示(exc: "起点错误") -> str:
     原因 = getattr(exc, "reason", "")
     映射 = {
         "missing_device": _未配置提示,
+        "rate_limited": "起点限流了本次下载，请过一会儿再试；频繁重试会延长限制时间。",
+        "no_entitlement": "起点拒绝了部分章节（未购买或无权限），请先在 App 内确认可读范围。",
         "risk_control": "起点风控拒绝了本次下载，请过一会儿再试；频繁重试会延长限制时间。",
         "no_entitled_chapter": "这本书没有可读章节：目录里的章都需要购买，账号当前没有已购或免费章。",
         "incomplete_book": "这本书的章节都没能取到正文，可能需要先在起点 App 内购买，或稍后重试。",
