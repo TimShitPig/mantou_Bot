@@ -43,6 +43,14 @@ except ImportError as exc:  # pragma: no cover
 
 from 功能文件.管理功能.小说功能.小说 import 疯狂追书小说
 from 功能文件.管理功能.小说功能.小说 import 番茄小说
+from 功能文件.管理功能.基础功能.运行状态数据库 import (
+    安全整数,
+    已配置运行状态数据库,
+    写入运行状态值,
+    读取运行状态值,
+    删除运行状态值,
+)
+from 功能文件.管理功能.基础功能.机器人作用域 import 获取当前机器人AppID
 
 FkzsError = 疯狂追书小说.FkzsError
 提取疯狂追书书籍编号 = 疯狂追书小说.提取疯狂追书书籍编号
@@ -1033,7 +1041,7 @@ async def 搜索起点小说(关键词: str, *, 最大页数: int = 1,
     """供找书统一调用的搜索入口。
 
     按 ``最大页数`` 翻页累积，直到凑够 ``需要数量`` 或页数用尽。
-    设备身份优先取已注册的提供者，否则从 ``配置`` 的 qidian_account_settings 读取。
+    设备身份优先取已注册的提供者，否则读控制台保存到数据库的起点账号。
 
     未配置设备时抛 ``起点接口错误("missing_device")``，让上层显示明确原因，
     而不是伪装成“没搜到”。
@@ -1222,8 +1230,175 @@ async def _跟随跳转取书号(链接: str, 最大跳转: int = 5) -> str | No
 
 
 _设备提供者: Any = None
-# 配置解析结果的短时缓存，避免每条消息都重建设备对象。
-_配置缓存: dict[str, Any] = {"key": None, "设备": None}
+# 设备缓存：键是「机器人 AppID|账号代次」，保存账号或切换机器人后自动失效。
+_配置缓存: dict[str, Any] = {}
+
+# 起点账号和 QQ阅读一致：只存放在运行状态数据库，由馒头控制台维护，
+# 不再出现在 AstrBot 插件配置里；保存后不需要重载插件即可生效。
+起点登录态命名空间 = "qidian_auth"
+起点登录态状态键 = "account"
+# 保存/删除后递增，让设备缓存失效，同时避免每条消息都读一次数据库。
+_账号代次: dict[str, int] = {"值": 0}
+
+
+def _起点账号信息(cookie: Any) -> dict[str, Any] | None:
+    """校验一份完整 Cookie 并整理成可入库的账号记录。
+
+    Cookie 必须能解出设备标识与账号 UID，否则起点接口会判身份不自洽；
+    解析不出来的内容直接拒绝，避免落库后反复失败。
+    """
+    cookie = str(cookie or "").strip()
+    if not cookie or "=" not in cookie or len(cookie) > 8192:
+        return None
+    if any(ord(ch) < 32 for ch in cookie):
+        return None
+    解析 = 解析起点Cookie(cookie)
+    qimei = str(解析.get("qimei") or "").strip()
+    uid = str(解析.get("uid") or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{16,64}", qimei):
+        return None
+    if not re.fullmatch(r"[1-9][0-9]*", uid):
+        return None
+    return {
+        "cookie": cookie,
+        "qimei": qimei,
+        "uid": uid,
+        "token": str(解析.get("token") or ""),
+        "yw_guid": str(解析.get("yw_guid") or ""),
+        "yw_key": str(解析.get("yw_key") or ""),
+        "updated_at": int(time.time()),
+    }
+
+
+def _旧配置Cookie(配置: Any) -> str:
+    """兼容 6.1.636 及更早版本写在插件配置里的整段 Cookie。"""
+    if 配置 is None:
+        return ""
+    try:
+        节点 = (配置.get("qidian_account_settings") if isinstance(配置, Mapping)
+                else getattr(配置, "qidian_account_settings", None))
+    except Exception:
+        return ""
+    if isinstance(节点, Mapping):
+        值 = 节点.get("qidian_cookie")
+    else:
+        值 = getattr(节点, "qidian_cookie", None) if 节点 is not None else None
+    return str(值 or "").strip()
+
+
+def 迁移旧配置账号(配置: Any) -> bool:
+    """把旧插件配置里的 Cookie 搬进数据库，成功后只认数据库。
+
+    升级后 AstrBot 可能清理已删除的配置项，因此插件启动时调用一次；
+    返回是否真的发生了迁移，未迁移时安静返回 False。
+    """
+    if 配置 is None or not 已配置运行状态数据库(配置):
+        return False
+    try:
+        if 读取运行状态值(配置, 起点登录态命名空间, 起点登录态状态键, ""):
+            return False
+    except Exception:
+        return False
+    信息 = _起点账号信息(_旧配置Cookie(配置))
+    if not 信息:
+        return False
+    try:
+        写入运行状态值(
+            配置, 起点登录态命名空间, 起点登录态状态键,
+            json.dumps(信息, ensure_ascii=True, separators=(",", ":")),
+        )
+    except Exception as exc:
+        logger.warning("起点旧配置迁移失败：错误类型=%s", type(exc).__name__)
+        return False
+    _账号代次["值"] += 1
+    _配置缓存.clear()
+    logger.info("起点账号已从插件配置迁移到运行状态数据库")
+    return True
+
+
+def _读取起点账号记录(配置: Any) -> dict[str, Any] | None:
+    """读取已保存的账号记录；数据库未配置或记录损坏时返回 None。"""
+    if 配置 is None:
+        return None
+    if not 已配置运行状态数据库(配置):
+        return _起点账号信息(_旧配置Cookie(配置))
+    try:
+        原始 = 读取运行状态值(配置, 起点登录态命名空间, 起点登录态状态键, "")
+    except Exception as exc:
+        logger.warning("起点账号读取失败：错误类型=%s", type(exc).__name__)
+        原始 = ""
+    if 原始:
+        try:
+            记录 = json.loads(原始)
+        except (TypeError, ValueError):
+            记录 = None
+        if isinstance(记录, dict):
+            信息 = _起点账号信息(记录.get("cookie"))
+            if 信息:
+                信息["updated_at"] = max(0, 安全整数(记录.get("updated_at"), 0)) or 信息["updated_at"]
+                return 信息
+        return None
+    return _起点账号信息(_旧配置Cookie(配置))
+
+
+def _起点设备标识展示(qimei: str) -> str:
+    """只展示首尾，便于确认是哪台设备，又不把完整设备标识铺在页面上。"""
+    qimei = str(qimei or "")
+    return f"{qimei[:6]}…{qimei[-4:]}" if len(qimei) > 12 else qimei
+
+
+def 读取起点账号摘要(配置: Any) -> dict[str, Any]:
+    """控制台用的账号摘要；不返回 Cookie 原文。"""
+    记录 = _读取起点账号记录(配置)
+    if not 记录:
+        return {"configured": False, "account": None}
+    return {
+        "configured": True,
+        "account": {
+            "uid": 记录["uid"],
+            "device": _起点设备标识展示(记录["qimei"]),
+            "has_token": bool(记录.get("token")),
+            "has_yuewen": bool(记录.get("yw_guid") and 记录.get("yw_key")),
+            "updated_at": int(记录.get("updated_at") or 0),
+        },
+    }
+
+
+def 保存起点账号(配置: Any, cookie: Any) -> dict[str, Any]:
+    """校验并保存一份完整 Cookie，返回最新摘要。
+
+    Cookie 无效时抛 ``ValueError``，由控制台转成可读提示。
+    """
+    if not 已配置运行状态数据库(配置):
+        raise ValueError("数据库未配置")
+    信息 = _起点账号信息(cookie)
+    if not 信息:
+        raise ValueError("起点 Cookie 无效")
+    写入运行状态值(
+        配置, 起点登录态命名空间, 起点登录态状态键,
+        json.dumps(信息, ensure_ascii=True, separators=(",", ":")),
+    )
+    _账号代次["值"] += 1
+    _配置缓存.clear()
+    return 读取起点账号摘要(配置)
+
+
+def 删除起点账号(配置: Any) -> dict[str, Any]:
+    """清除已保存的起点账号，返回空摘要。"""
+    try:
+        删除运行状态值(配置, 起点登录态命名空间, 起点登录态状态键)
+    except Exception as exc:
+        logger.warning("起点账号删除失败：错误类型=%s", type(exc).__name__)
+        raise ValueError("起点账号删除失败") from None
+    _账号代次["值"] += 1
+    _配置缓存.clear()
+    return {"configured": False, "account": None}
+
+
+def 读取起点Cookie(配置: Any) -> str:
+    """取已保存的 Cookie 原文，只供本模块构造设备使用。"""
+    记录 = _读取起点账号记录(配置)
+    return str((记录 or {}).get("cookie") or "")
 
 
 def 注册设备提供者(provider: Any) -> None:
@@ -1233,7 +1408,7 @@ def 注册设备提供者(provider: Any) -> None:
     """
     global _设备提供者
     _设备提供者 = provider
-    _配置缓存["key"] = None
+    _配置缓存.clear()
 
 
 def 解析起点Cookie(cookie: str) -> dict[str, str]:
@@ -1271,64 +1446,28 @@ def 解析起点Cookie(cookie: str) -> dict[str, str]:
 
 
 def 从配置构造设备(配置: Any) -> 起点设备 | None:
-    """构造设备身份。优先用一条完整 Cookie，其次用分项字段。
+    """按控制台保存的账号构造设备身份。
 
-    优先级：``qidian_cookie``（完整 Cookie）> 分项 qimei/uid/token/ywguid/ywkey。
-    机型与系统版本用内置默认值，不再让用户填。
+    账号只来自运行状态数据库（与 QQ阅读一致，保存即生效）；机型与
+    Android 版本使用内置默认值，不再让用户填写。
     """
     if 配置 is None:
         return None
-    try:
-        节点 = (配置.get("qidian_account_settings") if isinstance(配置, Mapping)
-                else getattr(配置, "qidian_account_settings", None))
-    except Exception:
+    记录 = _读取起点账号记录(配置)
+    if not 记录:
         return None
-    if isinstance(节点, Mapping):
-        取 = lambda k, d="": str(节点.get(k) or d).strip()
-    else:
-        取 = lambda k, d="": str(getattr(节点, k, d) or d).strip() if 节点 is not None else ""
-
-    qimei = uid = token = yw_guid = yw_key = ""
-
-    Cookie = 取("qidian_cookie")
-    if Cookie:
-        解析 = 解析起点Cookie(Cookie)
-        qimei = 解析.get("qimei", "")
-        uid = 解析.get("uid", "")
-        token = 解析.get("token", "")
-        yw_guid = 解析.get("yw_guid", "")
-        yw_key = 解析.get("yw_key", "")
-
-    # 分项字段作为补充或回退（旧配置兼容）
-    qimei = qimei or 取("qidian_qimei")
-    uid = uid or 取("qidian_uid")
-    token = token or 取("qidian_token")
-    yw_guid = yw_guid or 取("qidian_yw_guid")
-    yw_key = yw_key or 取("qidian_yw_key")
-
-    if not qimei or not uid:
-        return None
-    if not re.fullmatch(r"[0-9a-fA-F]{16,64}", qimei) or not re.fullmatch(r"[1-9][0-9]*", uid):
-        logger.warning("起点配置无效：qimei 或 uid 解析失败，起点书源不可用")
-        return None
-
-    # 机型与系统版本用内置值；仅当调用方显式覆盖时才使用配置。
     return 起点设备(
-        qimei=qimei, uid=uid,
-        model=取("qidian_model") or "PGBM10",
-        android_version=取("qidian_android_version") or "15",
-        token=token, yw_guid=yw_guid, yw_key=yw_key,
+        qimei=记录["qimei"], uid=记录["uid"],
+        token=记录.get("token", ""),
+        yw_guid=记录.get("yw_guid", ""),
+        yw_key=记录.get("yw_key", ""),
     )
 
 
 def _配置指纹(配置: Any) -> str:
-    """用关键字段做缓存键；配置变更后自动重建设备。"""
+    """用账号代次和机器人身份做缓存键；保存或切换后自动重建设备。"""
     try:
-        return "|".join((
-            str((配置.get("qidian_account_settings") or {}).get("qidian_qimei", ""))
-            if isinstance(配置, Mapping) else "",
-            str(getattr(配置, "qidian_account_settings", "") or ""),
-        ))
+        return f"{获取当前机器人AppID(配置)}|{_账号代次['值']}"
     except Exception:
         return ""
 
@@ -1343,27 +1482,29 @@ def _从全局配置取设备(配置: Any = None) -> 起点设备 | None:
         if isinstance(设备, 起点设备):
             return 设备
     指纹 = _配置指纹(配置)
-    if 指纹 and _配置缓存.get("key") == 指纹:
-        return _配置缓存.get("设备")
+    if 指纹 and 指纹 in _配置缓存:
+        return _配置缓存[指纹]
     设备 = 从配置构造设备(配置)
-    _配置缓存["key"] = 指纹
-    _配置缓存["设备"] = 设备
+    if 指纹:
+        # 多机器人各自一份设备；保留少量条目，避免切换机器人时反复读库。
+        if len(_配置缓存) >= 8:
+            _配置缓存.pop(next(iter(_配置缓存)))
+        _配置缓存[指纹] = 设备
     return 设备
 
 
 _未配置提示 = (
     "起点书源还没配置账号。\n\n"
-    "请在插件配置里填写 qidian_account_settings：\n"
-    "· qidian_qimei（设备标识，32 位十六进制）\n"
-    "· qidian_uid（起点账号 UID）\n\n"
-    "这两项填好就能搜书和下载；如需付费正文，再补 token / yw_guid / yw_key。"
+    "请打开馒头控制台 →「机器人配置」→「起点」页签，\n"
+    "粘贴一份起点 App 的完整 Cookie 后点保存即可。\n\n"
+    "Cookie 里会自动解出设备标识和账号 UID，保存后立即生效。"
 )
 
 
 def 生成起点下载回复流(event: Any, 来源: str, 配置: Any = None) -> AsyncIterator[Any]:
     设备 = _从全局配置取设备(配置)
     if 设备 is None:
-        logger.warning("起点下载被跳过：未配置 qidian_account_settings")
+        logger.warning("起点下载被跳过：控制台未保存起点账号")
         # 返回一条提示而不是抛异常：抛异常会中断整条消息处理链路。
         async def 提示() -> AsyncIterator[Any]:
             yield _未配置提示

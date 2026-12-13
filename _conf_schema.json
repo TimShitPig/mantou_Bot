@@ -272,41 +272,42 @@
     "invisible": true
   },
   "qidian_account_settings": {
-    "description": "起点中文网账号（粘贴一次完整 Cookie 即可，其余字段自动解析）",
+    "description": "起点账号（历史兼容项，仅用于升级迁移；请在馒头控制台「起点」页签维护）",
     "type": "object",
+    "hint": "新版把起点 Cookie 存在 MySQL 运行状态并按机器人隔离，由控制台「机器人配置 → 起点」页签管理。此分组只为升级时自动迁移旧值，不再出现在 AstrBot 配置页，也不再写入。",
     "items": {
       "qidian_cookie": {
-        "description": "起点完整 Cookie",
+        "description": "起点完整 Cookie（历史值，升级后自动迁移）",
         "type": "string",
         "default": "",
         "invisible": true
       },
       "qidian_qimei": {
-        "description": "设备标识（可从 Cookie 解析，通常无需填）",
+        "description": "设备标识（历史值）",
         "type": "string",
         "default": "",
         "invisible": true
       },
       "qidian_uid": {
-        "description": "账号 UID（可从 Cookie 解析，通常无需填）",
+        "description": "账号 UID（历史值）",
         "type": "string",
         "default": "",
         "invisible": true
       },
       "qidian_token": {
-        "description": "登录令牌（可从 Cookie 解析）",
+        "description": "登录令牌（历史值）",
         "type": "string",
         "default": "",
         "invisible": true
       },
       "qidian_yw_guid": {
-        "description": "ywguid（可从 Cookie 解析）",
+        "description": "ywguid（历史值）",
         "type": "string",
         "default": "",
         "invisible": true
       },
       "qidian_yw_key": {
-        "description": "ywkey（可从 Cookie 解析）",
+        "description": "ywkey（历史值）",
         "type": "string",
         "default": "",
         "invisible": true

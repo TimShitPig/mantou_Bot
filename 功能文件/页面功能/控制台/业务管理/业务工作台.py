@@ -1,6 +1,7 @@
 """机器人、小说服务与网盘配置的控制台页面。"""
 
 from ..知乎账号页面 import 知乎账号页签, 知乎账号分区
+from ..起点账号页面 import 起点账号页签, 起点账号分区
 
 业务页面 = """
         <section id="page-bot" class="page-view studio-service-page" data-page="bot" hidden>
@@ -34,7 +35,7 @@ from ..知乎账号页面 import 知乎账号页签, 知乎账号分区
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 19V5h4v14m0 0V7h5v12m0 0 1-13 5 1-1 12M3 19h18"/></svg>
                 ZLibrary
               </button>
-""" + 知乎账号页签 + """              <button id="bot-tab-stv" type="button" role="tab" aria-selected="false" aria-controls="bot-panel-stv" tabindex="-1">
+""" + 起点账号页签 + 知乎账号页签 + """              <button id="bot-tab-stv" type="button" role="tab" aria-selected="false" aria-controls="bot-panel-stv" tabindex="-1">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 6v14M3 5c4-1 6 0 9 2 3-2 5-3 9-2v13c-4-1-6 0-9 2-3-2-5-3-9-2z"/></svg>
                 STV
               </button>
@@ -71,7 +72,7 @@ from ..知乎账号页面 import 知乎账号页签, 知乎账号分区
               <div id="zlibrary-account-editor" aria-live="polite"><div class="empty">正在读取账号…</div></div>
               <div id="zlibrary-registration-config-editor" class="config-editor"><div class="empty">正在读取注册配置…</div></div>
             </section>
-""" + 知乎账号分区 + """            <section id="bot-panel-stv" class="studio-bot-panel" role="tabpanel" aria-labelledby="bot-tab-stv" tabindex="0" hidden>
+""" + 起点账号分区 + 知乎账号分区 + """            <section id="bot-panel-stv" class="studio-bot-panel" role="tabpanel" aria-labelledby="bot-tab-stv" tabindex="0" hidden>
               <header class="studio-service-head">
                 <div><h3>STV 账号</h3><p>Sáng Tác Việt · 登录、修为和背包。</p></div>
                 <div class="stv-page-actions"><button id="stv-refresh" class="outline-button" type="button">刷新资料</button><button id="stv-add" class="outline-button" type="button">登录账号</button></div>

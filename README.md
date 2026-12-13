@@ -1,15 +1,15 @@
-﻿# 馒头bot
+# 馒头bot
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，控制台集成在 AstrBot 工作台插件页中，并提供 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.633-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.637-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.633 |
+| 版本 | v6.1.637 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -98,6 +98,7 @@ AstrBot 插件配置页仅显示启动所需的 **9 项**：插件管理员、AP
 | 机器人配置 → ZLibrary | 账号导入与分组管理、邮箱 API Key 和注册 rx；注册设置独立保存，Key 留空保持原值 |
 | 网盘配置 | UC、夸克、百度账号、上传目录、默认账号及启停 |
 | QQ 阅读账号 | Cookie、App 扫码/手机验证码/阅文账号密码登录、账号选择和会员资料 |
+| 起点账号 | 粘贴一次起点 App 完整 Cookie，自动解析设备标识、账号 UID 与令牌；保存后立即生效，Cookie 只写入数据库、不回显 |
 | 知乎账号 | QQ 阅读同款头像卡片、启用开关、原账号重新登录、刷新资料及删除；每个机器人保存一个账号 |
 | 晋江账号 | 晋江 App 扫码、Token/读者编号添加、多账号选择、启停及资料刷新 |
 | 机器人配置 → QQ 阅读 → 开放接口 | 服务公共开关、随机生成与撤销多个 Key |

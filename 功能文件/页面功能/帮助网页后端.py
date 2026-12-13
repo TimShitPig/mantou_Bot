@@ -470,14 +470,6 @@ async def _刷新消息列表(键: _列表键, 版本: int) -> bytes:
         "secret": True,
         "hint": "可用手机号和密码登录；也兼容粘贴已有登录结果或会话 JSON。只保存用户 ID 和 logintoken，密码不保存；按机器人隔离，只写入、不回显，留空保留，自动获取已有草稿作品 ID。",
     },
-    "qidian_cookie": {
-        "category": "qidian_account_settings",
-        "label": "起点完整 Cookie",
-        "kind": "secret",
-        "secret": True,
-        "placeholder": "粘贴一次即可，自动解析设备与账号",
-        "hint": "从起点 App 或网页复制整段 Cookie 粘贴进来。会从中自动解析 qimei、UID、登录令牌与 ywguid/ywkey，无需逐项填写；只写入、不回显。",
-    },
     "uc_pan_upload_dir": {
         "category": "uc_pan_settings",
         "label": "UC 上传目录",
@@ -559,7 +551,6 @@ async def _刷新消息列表(键: _列表键, 版本: int) -> bytes:
     "qq_reader_api_settings": "QQ 阅读开放接口",
     "zlibrary_account_settings": "ZLibrary 账号注册",
     "shaoniandream_settings": "少年梦账号",
-    "qidian_account_settings": "起点账号",
     "basic_settings": "权限设置",
     "help_web_settings": "帮助网页",
     "uc_pan_settings": "UC 网盘",
@@ -3335,6 +3326,62 @@ async def _处理ZLibrary账号管理(request: web.Request) -> web.Response:
 
 def _QQ阅读JSON(数据: dict[str, Any]) -> web.Response:
     return web.json_response(数据, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+async def _处理起点账号(request: web.Request) -> web.Response:
+    if not _请求已授权(request):
+        return _控制台错误(401, "请先登录控制台")
+    配置 = _当前作用域配置()
+    try:
+        from 功能文件.管理功能.小说功能.小说 import 起点小说
+
+        摘要 = await _控制台线程执行(起点小说.读取起点账号摘要, 配置)
+        return _QQ阅读JSON({"ok": True, "editable": _数据库会话可用(配置), **摘要})
+    except Exception as exc:
+        logger.warning("帮助控制台 起点账号读取失败：错误类型=%s", type(exc).__name__)
+        return _控制台错误(500, "起点账号读取失败")
+
+
+async def _处理起点账号保存(request: web.Request) -> web.Response:
+    if not _请求已授权(request):
+        return _控制台错误(401, "请先登录控制台")
+    配置 = 获取控制台会话配置快照()
+    if not _数据库会话可用(配置):
+        return _控制台错误(409, "数据库未配置，账号未保存")
+    数据 = await _读取请求JSON(request)
+    if not isinstance(数据, dict):
+        return _控制台错误(400, "账号参数无效")
+    cookie = 数据.get("cookie")
+    if not isinstance(cookie, str) or not cookie.strip() or len(cookie) > 8192:
+        return _控制台错误(400, "请粘贴起点完整 Cookie")
+    try:
+        from 功能文件.管理功能.小说功能.小说 import 起点小说
+
+        摘要 = await _控制台线程执行(起点小说.保存起点账号, 配置, cookie)
+        return _QQ阅读JSON({"ok": True, "editable": True, "message": "起点账号已保存", **摘要})
+    except ValueError:
+        return _控制台错误(400, "Cookie 里解析不出设备标识或账号 UID，请确认复制完整")
+    except Exception as exc:
+        logger.warning("帮助控制台 起点账号保存失败：错误类型=%s", type(exc).__name__)
+        return _控制台错误(409, "起点账号保存失败")
+
+
+async def _处理起点账号删除(request: web.Request) -> web.Response:
+    if not _请求已授权(request):
+        return _控制台错误(401, "请先登录控制台")
+    配置 = 获取控制台会话配置快照()
+    if not _数据库会话可用(配置):
+        return _控制台错误(409, "数据库未配置，账号未保存")
+    try:
+        from 功能文件.管理功能.小说功能.小说 import 起点小说
+
+        摘要 = await _控制台线程执行(起点小说.删除起点账号, 配置)
+        return _QQ阅读JSON({"ok": True, "editable": True, "message": "起点账号已清除", **摘要})
+    except ValueError:
+        return _控制台错误(409, "起点账号清除失败，请稍后重试")
+    except Exception as exc:
+        logger.warning("帮助控制台 起点账号删除失败：错误类型=%s", type(exc).__name__)
+        return _控制台错误(409, "起点账号清除失败")
 
 
 async def _处理QQ阅读登录态(request: web.Request) -> web.Response:

@@ -365,9 +365,9 @@
         if (next !== previousView) { closeMsgHeadMenu(); clearSavedCredential(); }
         setMessagesWorkspace(next === 'messages');
         if (previousView === 'pans' && next !== 'pans') void stopQuarkWebScan();
-        if (previousView === 'bot' && next !== 'bot') { clearShaoniandreamLogin(); leaveQQReader(); leaveJinjiang(); leaveSTV(); leaveZhihu(); stopZLibraryAccount(); }
+        if (previousView === 'bot' && next !== 'bot') { clearShaoniandreamLogin(); leaveQQReader(); leaveJinjiang(); leaveSTV(); leaveZhihu(); leaveQidian(); stopZLibraryAccount(); }
         activeView = next;
-        if (next === 'bot') { void loadZLibraryAccount(); syncJinjiangTab(); syncSTVTab(); syncZhihuTab(); }
+        if (next === 'bot') { void loadZLibraryAccount(); syncJinjiangTab(); syncSTVTab(); syncZhihuTab(); syncQidianTab(); }
         if (push) { const nextParams = new URLSearchParams(location.search); nextParams.set('view', next); nextParams.set('appid', consoleAppid); history.pushState({view:next,appid:consoleAppid}, '', `${location.pathname}?${nextParams.toString()}`); }
         const meta = views[next];
         $('page-title').textContent = meta[0]; $('page-subtitle').textContent = meta[1];
@@ -1133,7 +1133,7 @@
         $('runtime-cpu').textContent = server.cpu || '--'; $('runtime-memory').textContent = server.memory || '--'; $('runtime-disk').textContent = server.disk || '--'; $('runtime-runtime').textContent = server.runtime || '--'; $('runtime-os').textContent = server.os || '--'; $('runtime-db').textContent = database.status || '--'; $('runtime-version').textContent = `v${data.version || '--'}`;
         const configList = $('config-list'); if (configList) configList.innerHTML = `<div class="config-item"><span>监听地址</span><strong>${esc(server.listen || '--')}</strong></div><div class="config-item"><span>访问地址</span><strong title="${esc(server.address)}">${esc(server.address || '--')}</strong></div><div class="config-item"><span>域名模式</span><strong>${data.config && data.config.custom_domain ? '自定义域名' : '自动服务器 IP'}</strong></div><div class="config-item"><span>登录方式</span><strong>${esc(data.config && data.config.auth_mode || '账号密码会话')}</strong></div>`;
         const configFields = data.config && data.config.fields || [];
-        renderConfigEditor('basic-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => ['basic_settings', 'help_web_settings', 'shaoniandream_settings', 'qidian_account_settings'].includes(field.category));
+        renderConfigEditor('basic-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => ['basic_settings', 'help_web_settings', 'shaoniandream_settings'].includes(field.category));
         renderConfigEditor('zlibrary-registration-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'zlibrary_account_settings');
         renderConfigEditor('qq-reader-api-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'qq_reader_api_settings');
         renderConfigEditor('database-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'database_settings');
@@ -10595,8 +10595,9 @@
   """
 
 
+from .起点账号页面 import 起点账号脚本
 from .知乎账号页面 import 知乎账号脚本
 _知乎脚本插入点 = "      const leaveQQReader = () => backQQReaderList(false);"
 if 控制台脚本.count(_知乎脚本插入点) != 1:
     raise RuntimeError("zhihu_script_anchor_invalid")
-控制台脚本 = 控制台脚本.replace(_知乎脚本插入点, 知乎账号脚本 + "\n" + _知乎脚本插入点, 1)
+控制台脚本 = 控制台脚本.replace(_知乎脚本插入点, 起点账号脚本 + "\n" + 知乎账号脚本 + "\n" + _知乎脚本插入点, 1)
