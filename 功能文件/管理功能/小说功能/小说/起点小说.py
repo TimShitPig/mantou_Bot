@@ -520,8 +520,10 @@ class 异步起点客户端:
     批量章节上限 = 450
     # 批间不再固定等待：请求之间已有真实网络往返做自然间隔。
     批量间隔 = 0.0
-    # 同时最多几个批次在飞（POST + ZIP 流水线）。App 自身也是多路并发。
-    批次并发 = 3
+    # 同时最多几个批次在飞。**必须为 1**：实测并发 3 时服务端稳定把其中一整批
+    # （450 章）判为限流拒绝，交付掉到 968/1419；并发 1 稳定交付 1417~1419/1419。
+    # 起点按「单位时间内的请求数」限流，并发只会更快撞线，串行反而是唯一稳妥解。
+    批次并发 = 1
     # 连续被风控这么多次就停止，避免把限制时间越拖越长。
     连续风控上限 = 6
 
@@ -1012,10 +1014,22 @@ class 异步起点客户端:
         await asyncio.gather(*(处理一批(批) for 批 in 批次列表),
                              return_exceptions=False)
 
-        # 解不开的章不再补取：任何失败都只发一次请求，不重试。
-        if 待补:
+        # 解密失败是唯一会重发的情形：服务端偶发下发坏密文，重发即换发正确密文。
+        # 限流/无权益/业务码一律不重试（见 处理一批 的 except 分支）。
+        # 只重发一次，避免在始终失败的章上反复请求。
+        # 已经被风控阻断时不再重发：重发只会加深限制。
+        if 待补 and not risk_state["blocked"]:
+            重发列表 = sorted(待补, key=lambda c: ids.index(c) if c in ids else 0)
+            待补.clear()
+            logger.info("起点整本下载：%d 章解密失败，重发一次", len(重发列表))
+            await asyncio.gather(
+                *(处理一批([cid]) for cid in 重发列表), return_exceptions=True)
+            if 待补:
+                logger.warning("起点整本下载：%d 章重发后仍解密失败，放弃", len(待补))
+                unauthorized.update(待补)
+        elif 待补:
+            logger.warning("起点整本下载：%d 章解密失败，但已触发风控，不重发", len(待补))
             unauthorized.update(待补)
-            logger.warning("起点整本下载：%d 章解密失败，按要求不重试", len(待补))
         risk_blocked = bool(risk_state["blocked"])
 
         missing = [cid for cid in requested if cid not in collected]
@@ -1037,7 +1051,8 @@ class 异步起点客户端:
                   keypool: str) -> tuple[list[tuple[str, str]], list[str]]:
         """在线程池里解一批 ``.qd``，返回 (成功列表, 失败章号)。
 
-        失败章由调用方重试：服务端按请求换发 FOCK 变体，重发同一章通常即可解开。
+        失败章由调用方重发一次：服务端偶发下发坏密文，重发会换发正确密文。
+        这是**唯一**会重试的情形——限流、无权益、业务码都不重试。
         """
         输出: list[tuple[str, str]] = []
         失败: list[str] = []
