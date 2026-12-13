@@ -1835,7 +1835,21 @@ def 生成起点下载回复流(event: Any, 来源: str, 配置: Any = None) -> 
                            f"本次可下载 {实际章数} 章，其余需在起点 App 内购买或稍后重试。")
                 # 复用番茄的文件生成器：输出格式、文件名、编码与番茄完全一致。
                 文件名, 内容 = 生成起点文本文件(来源, 信息, 目录, 章节)
-                yield {"file_name": 文件名, "file_bytes": 内容, "book": 信息}
+                # 交付必须走网盘 + 完成卡片：yield dict 不是项目里任何书源用的
+                # 格式，上层会把它当成消息段去 event.send，直接 AttributeError。
+                发送结果 = await 番茄小说.准备发送番茄文本文件(
+                    event, 文件名, 内容, 配置,
+                    书名=信息.get("title"), 作者=信息.get("author"))
+                if 发送结果.get("sent"):
+                    logger.info("起点文件已发送：%s", 文件名)
+                else:
+                    降级文本 = str(发送结果.get("fallback_text") or "")
+                    if 降级文本:
+                        yield 降级文本
+                    else:
+                        logger.warning("起点文件发送失败：%s",
+                                      发送结果.get("error") or "未知原因")
+                        yield "文件发送失败，请稍后再试。"
                 if 统计.get("risk_blocked"):
                     logger.info("起点下载期间触发过风控，已交付 %d/%d 章",
                                 实际章数, len(目录))
