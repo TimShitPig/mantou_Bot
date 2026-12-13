@@ -505,7 +505,11 @@ class 异步起点客户端:
     concurrency = 2
     timeout = 60.0
 
-    搜索关键词上限 = 30
+    # 单页最多取多少条：实测 pageSize=50 时服务端能回 49 条、100 回 99 条，
+    # 因此不再人为截到 30。取 50 兼顾单页响应体积与翻页次数。
+    搜索单页上限 = 50
+    # 找书一次最多返回多少条（跨页累计），防止翻页过多。
+    搜索关键词上限 = 100
     # 整本一次性下发会被服务端判为异常客户端并返回 -190021（风控），因此分批。
     # 实测（真实账号，890 章）单批 445 章仍全量放行、耗时仅 1.1s，故上限取 450：
     # 890 章只需 2 批，比 100 章/批的 12 批快得多。风控的真正诱因是「混入未授权
@@ -701,7 +705,7 @@ class 异步起点客户端:
         keyword = str(keyword or "").strip()
         if not keyword:
             return {"items": [], "total": 0}
-        size = max(1, min(int(page_size), self.搜索关键词上限))
+        size = max(1, min(int(page_size), self.搜索单页上限))
         payload = await self._get(SEARCH_PATH, [
             ("keyword", keyword), ("pageIndex", page), ("pageSize", size),
         ])
@@ -1291,6 +1295,9 @@ async def 搜索起点小说(关键词: str, *, 最大页数: int = 1,
         return []
     上限 = max(1, min(int(需要数量), 异步起点客户端.搜索关键词上限))
     页数 = max(1, int(最大页数))
+    # 每页固定按单页上限请求，不随已取数量递减：递减会让后面的页请求量越来越小，
+    # 加上服务端每页可能少回 1~2 条，跨页累计就凑不够需要数量。
+    每页条数 = min(异步起点客户端.搜索单页上限, max(10, 上限))
     结果: list[dict[str, Any]] = []
     已见: set[str] = set()
     不完整 = False
@@ -1299,7 +1306,7 @@ async def 搜索起点小说(关键词: str, *, 最大页数: int = 1,
             for 页 in range(1, 页数 + 1):
                 if len(结果) >= 上限:
                     break
-                搜索 = await client.search(关键词, page=页, page_size=min(20, 上限 - len(结果)))
+                搜索 = await client.search(关键词, page=页, page_size=每页条数)
                 条目 = 搜索.get("items") or []
                 if not 条目:
                     break
