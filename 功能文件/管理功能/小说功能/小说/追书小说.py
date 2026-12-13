@@ -39,8 +39,8 @@ except Exception as exc:
     百度网盘 = None
     logger.warning("百度网盘模块加载失败：错误=%s", type(exc).__name__)
 
-from 功能文件.管理功能.基础功能.权限工具 import 读取字段
-from 功能文件.管理功能.基础功能 import 文件缓存 as 文件缓存工具
+from 功能文件.管理功能.基础功能.插件运行.权限工具 import 读取字段
+from 功能文件.管理功能.基础功能.数据存储 import 文件缓存 as 文件缓存工具
 
 _平台缓存调用 = 创建平台缓存调用('追书', 文件缓存工具.删除小说缓存文件)
 from 功能文件.管理功能.小说功能.功能.文本处理 import 去除章节正文重复标题, 格式化小说字数

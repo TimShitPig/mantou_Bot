@@ -9,8 +9,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
 
-from 功能文件.管理功能.基础功能 import 帮助功能, 权限工具
-from 功能文件.管理功能.基础功能.QQ官方错误 import (
+from 功能文件.管理功能.基础功能.基础指令 import 帮助功能
+from 功能文件.管理功能.基础功能.插件运行 import 权限工具
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import (
     获取QQ官方错误码, 获取QQ官方异常说明, 提取QQ官方错误字段,
 )
 
@@ -188,7 +189,7 @@ async def 处理使用教程回调(event: Any, 文本: str, 配置: Any = None) 
     """四张本地原图转为 QQ 官方素材，在同一条 Markdown 中按原顺序发送。"""
     if 解析欢迎回调命令(文本) != "教程" or not 权限工具.是QQ官方机器人(event):
         return False
-    from 功能文件.管理功能.基础功能 import QQ官方素材
+    from 功能文件.管理功能.基础功能.QQ官方 import QQ官方素材
 
     http = _读取字段(_读取字段(_读取字段(event, "bot"), "api"), "_http")
     appid = str(_读取字段(_读取字段(http, "_token"), "app_id", "") or "").strip()

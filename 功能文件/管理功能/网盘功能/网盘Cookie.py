@@ -23,12 +23,12 @@ from astrbot.api.event import MessageChain
 from astrbot.api.message_components import Image, Plain
 from yarl import URL
 
-from 功能文件.管理功能.基础功能.权限工具 import (
+from 功能文件.管理功能.基础功能.插件运行.权限工具 import (
     是群文件清理管理员,
     获取配置字典,
     读取配置字段,
 )
-from 功能文件.管理功能.基础功能.运行状态数据库 import (
+from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
     写入运行状态值,
     删除运行状态值,
     已配置运行状态数据库,

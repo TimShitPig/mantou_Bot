@@ -28,7 +28,7 @@ try:
     from 功能文件.管理功能.网盘功能 import 小说网盘
 except ImportError:
     小说网盘 = None
-from 功能文件.管理功能.基础功能 import 文件缓存 as 文件缓存工具
+from 功能文件.管理功能.基础功能.数据存储 import 文件缓存 as 文件缓存工具
 
 from 功能文件.管理功能.小说功能.功能.平台隔离执行 import 创建平台同步调用, 创建平台缓存调用
 

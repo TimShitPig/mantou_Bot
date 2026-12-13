@@ -37,9 +37,10 @@ try:
 except Exception:
     小说网盘 = None
 
-from 功能文件.管理功能.基础功能 import 文件缓存 as 文件缓存工具
-from 功能文件.管理功能.基础功能 import 权限工具, 运行状态数据库
-from 功能文件.管理功能.基础功能.机器人作用域 import 获取当前机器人AppID
+from 功能文件.管理功能.基础功能.数据存储 import 文件缓存 as 文件缓存工具
+from 功能文件.管理功能.基础功能.插件运行 import 权限工具
+from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取当前机器人AppID
 
 
 ZLibrary允许域名 = {

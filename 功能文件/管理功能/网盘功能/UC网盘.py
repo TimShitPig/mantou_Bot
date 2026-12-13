@@ -903,11 +903,11 @@ async def 发送小说下载完成链接(
         return {"sent": False, "fallback_text": "", "error": "分享链接为空"}
 
     try:
-        from 功能文件.管理功能.基础功能.权限工具 import 是QQ官方机器人
+        from 功能文件.管理功能.基础功能.插件运行.权限工具 import 是QQ官方机器人
 
         if not 是QQ官方机器人(event):
             return {"sent": False, "fallback_text": "", "error": "仅支持 QQ 官方接口"}
-        from 功能文件.管理功能.基础功能.帮助功能 import 发送Markdown键盘消息
+        from 功能文件.管理功能.基础功能.基础指令.帮助功能 import 发送Markdown键盘消息
 
         完整文本 = f"{完成文本}\n\n{文字链接}"
         按钮已发送 = await 发送Markdown键盘消息(

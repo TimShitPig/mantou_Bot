@@ -14,14 +14,15 @@ from typing import Any
 
 from astrbot.api import logger
 
-from 功能文件.管理功能.基础功能.权限工具 import 是群文件清理管理员
-from 功能文件.管理功能.基础功能.运行状态数据库 import 写入运行状态值, 读取运行状态值
-from 功能文件.管理功能.基础功能 import 文件缓存, 机器人作用域
-from 功能文件.管理功能.基础功能.QQ官方错误 import (
+from 功能文件.管理功能.基础功能.插件运行.权限工具 import 是群文件清理管理员
+from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 写入运行状态值, 读取运行状态值
+from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
+from 功能文件.管理功能.基础功能.插件运行 import 机器人作用域
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import (
     获取QQ官方异常说明, 提取QQ官方错误字段,
 )
 from 功能文件.管理功能.网盘功能 import UC网盘, 夸克网盘, 百度网盘, 网盘Cookie
-from 功能文件.管理功能.网盘功能 import 网盘状态
+from 功能文件.管理功能.网盘功能 import 交付计时, 网盘状态
 
 状态命名空间 = "novel_share_pan"
 状态键 = "active"
@@ -399,7 +400,9 @@ async def _上传小说并获取分享链接内部(
             "error": "本地文件不存在",
         }
     if _指定网盘 in 网盘模块映射:
-        目标平台列表 = [str(_指定网盘)] if 主网盘是否启用(str(_指定网盘), 配置) else []
+        with 交付计时.阶段("网盘启用检查"):
+            已启用 = await asyncio.to_thread(主网盘是否启用, str(_指定网盘), 配置)
+        目标平台列表 = [str(_指定网盘)] if 已启用 else []
     else:
         目标平台列表 = [
             平台 for 平台 in 网盘顺序 if 主网盘是否启用(平台, 配置)
@@ -481,15 +484,16 @@ def _获取当前群上传网盘(配置: Any) -> tuple[str, int]:
     群选择 = 网盘Cookie.获取群网盘账号选择(配置, 群标识)
     if 群选择 and 群选择.get("mode") == "file":
         return "file", 0
-    可用账号 = {
-        平台: {
-            序号
-            for 序号, _ in 网盘Cookie.获取启用网盘账号列表(配置, 平台)
-        }
-        for 平台 in 网盘顺序
-        if 网盘状态.网盘开关是否开启(配置, 平台)
-    }
-    可用账号 = {平台: 序号集合 for 平台, 序号集合 in 可用账号.items() if 序号集合}
+    # 先检查群指定的平台，命中时不读取其他平台的账号。
+    开关 = 网盘状态.读取网盘开关批量(配置, 网盘顺序)
+    可用账号: dict[str, set[int]] = {}
+
+    def 可用序号(平台: str) -> set[int]:
+        if 平台 not in 可用账号:
+            可用账号[平台] = {
+                序号 for 序号, _ in 网盘Cookie.获取启用网盘账号列表(配置, 平台)
+            } if 开关.get(平台) else set()
+        return 可用账号[平台]
 
     if 群选择:
         平台 = str(群选择.get("platform") or "")
@@ -497,16 +501,16 @@ def _获取当前群上传网盘(配置: Any) -> tuple[str, int]:
             序号 = int(群选择.get("index") or 0)
         except (TypeError, ValueError):
             序号 = 0
-        if 平台 in 可用账号 and 序号 in 可用账号[平台]:
+        if 序号 in 可用序号(平台):
             return 平台, 序号
 
     平台 = 获取当前主网盘(配置)
-    if 平台 not in 可用账号:
-        平台 = next((名称 for 名称 in 网盘顺序 if 名称 in 可用账号), 平台)
+    if not 可用序号(平台):
+        平台 = next((名称 for 名称 in 网盘顺序 if 可用序号(名称)), 平台)
     序号 = 网盘Cookie.获取当前网盘账号序号按群标识(
         配置, 平台, 群标识
     )
-    if 平台 in 可用账号 and 序号 not in 可用账号[平台]:
+    if 可用账号[平台] and 序号 not in 可用账号[平台]:
         序号 = min(可用账号[平台])
     return 平台, max(1, int(序号 or 1))
 
@@ -525,9 +529,10 @@ async def 上传小说并获取分享链接(
     # TXT 已生成即登记，账号读取等待期间重载也能复用源文件。
     小说下载任务.登记当前小说上传(配置, 源缓存路径, 文件名, _指定网盘, _账号索引)
     if _指定网盘 not in {*网盘模块映射, "file"}:
-        _指定网盘, 默认账号序号 = await asyncio.to_thread(
-            _获取当前群上传网盘, 配置
-        )
+        with 交付计时.阶段("网盘选择"):
+            _指定网盘, 默认账号序号 = await asyncio.to_thread(
+                _获取当前群上传网盘, 配置
+            )
         if _账号序号 is None:
             _账号序号 = 默认账号序号
     if _指定网盘 == "file":
@@ -718,8 +723,8 @@ def _写入小说直发压缩包(源路径: Path, 压缩路径: Path, 文件名:
 
 async def _直接发送小说文件(event: Any, 交付结果: dict[str, Any]) -> dict[str, Any]:
     """先发送原文件；官方明确拒绝后才尝试 ZIP，未知发送结果不重放。"""
-    from 功能文件.管理功能.基础功能.权限工具 import 是QQ官方机器人
-    from 功能文件.管理功能.基础功能 import 消息记录
+    from 功能文件.管理功能.基础功能.插件运行.权限工具 import 是QQ官方机器人
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
     from 功能文件.管理功能.小说功能.功能 import 小说下载任务
 
     路径 = Path(交付结果["path"])

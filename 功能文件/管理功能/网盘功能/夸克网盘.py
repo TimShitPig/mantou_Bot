@@ -5,13 +5,15 @@ import base64
 import hashlib
 import json
 import mimetypes
+import os
 import re
+import stat
 import time
 import weakref
 import xml.etree.ElementTree as ET
 from email.utils import formatdate, parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator, BinaryIO
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -40,6 +42,7 @@ PDS_ID = "ccp-sz3-zjk-1609940055"
 分享链接重试次数 = 12
 查询失败重试次数 = 3
 OSS分片上传尝试次数 = 3
+OSS读取块字节 = 1024 * 1024
 上传鉴权尝试次数 = 3
 上传鉴权超时秒数 = 45
 上传鉴权可重试状态 = frozenset({408, 429, 500, 502, 503, 504})
@@ -207,10 +210,12 @@ class 夸克网盘客户端:
             # 不同文件共用账号并发额度，同名文件仍完整串行至分享确认。
             async with 获取夸克账号操作锁(self.cookie):
                 交付计时.记录排队(开始排队)
-                with 交付计时.阶段("夸克目录"):
-                    目录ID = await self.确保目录路径(上传目录)
+                with 交付计时.阶段("夸克准备"):
+                    目录ID, 文件信息 = await self._并行准备上传(Path(本地路径), 上传目录)
                 with 交付计时.阶段("夸克上传"):
-                    文件ID = await self.上传文件(本地路径, 目录ID, 文件名, 允许同名回查=False)
+                    文件ID = await self.上传文件(
+                        本地路径, 目录ID, 文件名, 允许同名回查=False, 文件信息=文件信息,
+                    )
                 if not 文件ID:
                     raise RuntimeError("夸克网盘上传后没有返回文件ID")
             with 交付计时.阶段("夸克分享"):
@@ -218,6 +223,23 @@ class 夸克网盘客户端:
             if not 分享链接:
                 raise RuntimeError("夸克网盘没有返回分享链接")
             return 分享链接
+
+    async def _并行准备上传(
+        self, 路径: Path, 上传目录: str,
+    ) -> tuple[str, tuple[os.stat_result, str, str]]:
+        async def 解析目录() -> str:
+            with 交付计时.阶段("夸克目录"):
+                return await self.确保目录路径(上传目录)
+
+        # 目录请求和本地读盘无依赖，仍在同名锁和账号额度内完成。
+        目录任务 = asyncio.create_task(解析目录())
+        try:
+            文件信息 = await _准备上传文件(路径)
+            return await 目录任务, 文件信息
+        except BaseException:
+            目录任务.cancel()
+            await asyncio.gather(目录任务, return_exceptions=True)
+            raise
 
     async def 确保目录路径(self, 上传目录: str) -> str:
         当前目录ID = "0"
@@ -448,32 +470,32 @@ class 夸克网盘客户端:
     async def 上传文件(
         self, 本地路径: str | Path, 父目录ID: str, 文件名: str,
         *, 允许同名回查: bool = True,
+        文件信息: tuple[os.stat_result, str, str] | None = None,
     ) -> str:
         路径 = Path(本地路径)
-        if not 路径.is_file():
-            raise RuntimeError("夸克网盘上传文件不存在")
-        MD5, SHA1 = await asyncio.to_thread(计算文件哈希, 路径)
-        文件大小 = 路径.stat().st_size
-        文件状态 = 路径.stat()
+        文件状态, MD5, SHA1 = 文件信息 or await _准备上传文件(路径)
+        _核对上传文件(文件状态, 路径.stat())
+        文件大小 = 文件状态.st_size
         内容类型 = mimetypes.guess_type(文件名)[0] or "application/octet-stream"
         if 文件大小 <= App单片上传最大字节:
             return await self.上传App单片文件(路径, 父目录ID, 文件名, MD5, SHA1, 文件状态, 内容类型)
         try:
-            预上传数据 = await self.请求JSON(
-                "POST",
-                "/file/upload/pre",
-                json_data={
-                    "ccp_hash_update": True,
-                    "parallel_upload": True,
-                    "pdir_fid": str(父目录ID),
-                    "dir_name": "",
-                    "size": 文件大小,
-                    "file_name": 文件名,
-                    "format_type": 内容类型,
-                    "l_updated_at": int(文件状态.st_mtime * 1000),
-                    "l_created_at": int(文件状态.st_ctime * 1000),
-                },
-            )
+            with 交付计时.阶段("夸克预上传"):
+                预上传数据 = await self.请求JSON(
+                    "POST",
+                    "/file/upload/pre",
+                    json_data={
+                        "ccp_hash_update": True,
+                        "parallel_upload": True,
+                        "pdir_fid": str(父目录ID),
+                        "dir_name": "",
+                        "size": 文件大小,
+                        "file_name": 文件名,
+                        "format_type": 内容类型,
+                        "l_updated_at": int(文件状态.st_mtime * 1000),
+                        "l_created_at": int(文件状态.st_ctime * 1000),
+                    },
+                )
             if not 接口成功(预上传数据):
                 raise RuntimeError(f"夸克网盘预上传失败：{限制文本长度(预上传数据)}")
         except Exception:
@@ -489,11 +511,12 @@ class 夸克网盘客户端:
         if not all((任务ID, 对象键, 存储桶, 上传ID)):
             raise RuntimeError(f"夸克网盘预上传参数不完整：{限制文本长度(预上传数据)}")
 
-        秒传数据 = await self.请求JSON(
-            "POST",
-            "/file/update/hash",
-            json_data={"task_id": 任务ID, "md5": MD5, "sha1": SHA1},
-        )
+        with 交付计时.阶段("夸克秒传检查"):
+            秒传数据 = await self.请求JSON(
+                "POST",
+                "/file/update/hash",
+                json_data={"task_id": 任务ID, "md5": MD5, "sha1": SHA1},
+            )
         秒传结果 = (
             秒传数据.get("data") if isinstance(秒传数据.get("data"), dict) else {}
         )
@@ -506,14 +529,15 @@ class 夸克网盘客户端:
             return 文件ID or await self.等待文件可见(文件名, 父目录ID, 文件大小)
 
         with 交付计时.阶段("OSS分片含授权"):
-            ETag = await self.上传OSS单分片(路径, MD5, 上传参数)
+            ETag = await self.上传OSS单分片(路径, MD5, 上传参数, 文件状态)
         with 交付计时.阶段("OSS合并含授权"):
             await self.完成OSS单分片(ETag, 上传参数)
-        完成数据 = await self.请求JSON(
-            "POST",
-            "/file/upload/finish",
-            json_data={"task_id": 任务ID, "obj_key": 对象键},
-        )
+        with 交付计时.阶段("夸克完成确认"):
+            完成数据 = await self.请求JSON(
+                "POST",
+                "/file/upload/finish",
+                json_data={"task_id": 任务ID, "obj_key": 对象键},
+            )
         if not 接口成功(完成数据):
             raise RuntimeError(f"夸克网盘完成上传失败：{限制文本长度(完成数据)}")
         文件ID = 读取文件ID(完成数据.get("data"))
@@ -641,7 +665,7 @@ class 夸克网盘客户端:
             await asyncio.sleep((3.0 if 错误.HTTP状态 == 429 else 1.0) * 2 ** (失败次数 - 1))
 
     async def 上传OSS单分片(
-        self, 路径: Path, MD5: str, 上传参数: dict[str, Any]
+        self, 路径: Path, MD5: str, 上传参数: dict[str, Any], 文件状态: os.stat_result,
     ) -> str:
         存储桶 = str(上传参数.get("bucket") or "")
         对象键 = str(上传参数.get("obj_key") or "")
@@ -664,20 +688,28 @@ class 夸克网盘客户端:
                 f"x-oss-user-agent:{OSS用户代理}\n"
                 f"/{PDS编号}/{存储桶}/{对象键}?partNumber=1&uploadId={上传ID}"
             )
-            鉴权键 = await self.获取上传鉴权(上传参数, 鉴权元数据)
+            with 交付计时.阶段("OSS分片授权"):
+                鉴权键 = await self.获取上传鉴权(上传参数, 鉴权元数据)
             请求头 = {
                 "authorization": 鉴权键,
+                "content-length": str(文件状态.st_size),
                 "x-oss-date": 当前时间,
                 "x-oss-user-agent": OSS用户代理,
                 "content-type": 内容类型,
             }
             try:
                 # UploadPart以uploadId+partNumber覆盖同一分片；每次重开文件，禁止重放预上传/合并/分享。
-                with 路径.open("rb") as 文件:
+                with 路径.open("rb") as 文件, 交付计时.阶段("OSS分片PUT"):
+                    _核对上传文件(文件状态, os.fstat(文件.fileno()))
+                    交付计时.记录OSS传输(文件状态.st_size)
                     async with 会话.put(
-                        地址, data=文件, headers=请求头, allow_redirects=False,
+                        地址, data=_读取OSS文件块(文件, 文件状态.st_size),
+                        headers=请求头, allow_redirects=False,
                     ) as 响应:
                         if 响应.status in (200, 201):
+                            _核对上传文件(文件状态, os.fstat(文件.fileno()))
+                            _核对上传文件(文件状态, 路径.stat())
+                            交付计时.确认OSS传输()
                             return 提取ETag(响应.headers) or MD5
                         OSS码 = await 读取OSS错误码(响应)
                         if not 已校准时间 and 响应.status == 403 and OSS码 == "RequestTimeTooSkewed":
@@ -701,7 +733,8 @@ class 夸克网盘客户端:
                 错误.阶段, 错误.HTTP状态, 错误.原因, 错误.OSS码 or "unknown",
                 失败次数, OSS分片上传尝试次数,
             )
-            await asyncio.sleep((3.0 if 错误.HTTP状态 == 429 else 1.0) * 2 ** (失败次数 - 1))
+            with 交付计时.阶段("OSS分片退避"):
+                await asyncio.sleep((3.0 if 错误.HTTP状态 == 429 else 1.0) * 2 ** (失败次数 - 1))
 
     async def 完成OSS单分片(self, ETag: str, 上传参数: dict[str, Any]) -> None:
         存储桶 = str(上传参数.get("bucket") or "")
@@ -735,7 +768,8 @@ class 夸克网盘客户端:
                 f"x-oss-user-agent:{OSS用户代理}\n"
                 f"/{PDS编号}/{存储桶}/{对象键}?uploadId={上传ID}"
             )
-            鉴权键 = await self.获取上传鉴权(上传参数, 鉴权元数据)
+            with 交付计时.阶段("OSS合并授权"):
+                鉴权键 = await self.获取上传鉴权(上传参数, 鉴权元数据)
             请求头 = {
                 "authorization": 鉴权键,
                 "content-md5": 内容MD5,
@@ -805,7 +839,8 @@ class 夸克网盘客户端:
                 错误.阶段, 错误.HTTP状态, 错误.业务码, 错误.原因,
                 尝试次数, 上传鉴权尝试次数,
             )
-            await asyncio.sleep((3.0 if 错误.HTTP状态 == 429 else 1.0) * 2 ** (尝试次数 - 1))
+            with 交付计时.阶段("OSS授权退避"):
+                await asyncio.sleep((3.0 if 错误.HTTP状态 == 429 else 1.0) * 2 ** (尝试次数 - 1))
 
     async def 等待文件可见(self, 文件名: str, 父目录ID: str, 文件大小: int) -> str:
         for 尝试次数 in range(1, 文件可见重试次数 + 1):
@@ -1040,7 +1075,9 @@ class 夸克网盘客户端:
 async def 上传小说并获取分享链接(
     配置: Any, 源缓存路径: str | Path, 文件名: str
 ) -> dict[str, Any]:
-    if not 夸克网盘是否启用(配置):
+    with 交付计时.阶段("夸克账号读取"):
+        Cookie = await asyncio.to_thread(_读取启用的夸克账号, 配置)
+    if not Cookie:
         return {
             "enabled": False,
             "success": False,
@@ -1058,7 +1095,6 @@ async def 上传小说并获取分享链接(
             "provider": "夸克网盘",
             "error": "本地文件不存在",
         }
-    Cookie = 读取夸克网盘Cookie(配置)
     客户端 = 夸克网盘客户端(Cookie)
     try:
         async with 客户端:
@@ -1082,13 +1118,19 @@ async def 上传小说并获取分享链接(
             "error": str(异常),
         }
     finally:
-        await asyncio.to_thread(
-            持久化刷新后的网盘Cookie, 配置, "夸克", Cookie, 客户端.cookie
-        )
+        if 客户端.cookie != Cookie:
+            with 交付计时.阶段("夸克账号回写"):
+                await asyncio.to_thread(
+                    持久化刷新后的网盘Cookie, 配置, "夸克", Cookie, 客户端.cookie
+                )
+
+
+def _读取启用的夸克账号(配置: Any) -> str:
+    return 读取夸克网盘Cookie(配置) if 网盘状态.网盘开关是否开启(配置, "夸克") else ""
 
 
 def 夸克网盘是否启用(配置: Any) -> bool:
-    return 网盘状态.网盘开关是否开启(配置, "夸克") and bool(读取夸克网盘Cookie(配置))
+    return bool(_读取启用的夸克账号(配置))
 
 
 def 读取夸克网盘Cookie(配置: Any) -> str:
@@ -1169,6 +1211,36 @@ def 解析App单片上传参数(参数: dict[str, Any], 文件大小: int) -> tu
                 raise 夸克网盘请求错误("/file/upload/pre", 原因="invalid_upload_headers")
             请求头[名称] = 值
     return 地址, 请求头
+
+
+def _核对上传文件(原始: os.stat_result, 当前: os.stat_result) -> None:
+    # Windows 上路径和已打开句柄的 st_ctime 语义可能不同。
+    if (not os.path.samestat(原始, 当前) or 原始.st_size != 当前.st_size
+            or 原始.st_mtime_ns != 当前.st_mtime_ns):
+        raise RuntimeError("夸克网盘上传期间源文件发生变化")
+
+
+async def _准备上传文件(路径: Path) -> tuple[os.stat_result, str, str]:
+    try:
+        状态 = 路径.stat()
+    except FileNotFoundError:
+        raise RuntimeError("夸克网盘上传文件不存在") from None
+    if not stat.S_ISREG(状态.st_mode):
+        raise RuntimeError("夸克网盘上传文件不存在")
+    with 交付计时.阶段("夸克文件哈希"):
+        MD5, SHA1 = await asyncio.to_thread(计算文件哈希, 路径)
+    return 状态, MD5, SHA1
+
+
+async def _读取OSS文件块(文件: BinaryIO, 文件大小: int) -> AsyncIterator[bytes]:
+    # 只放大本地读块，遵守写端背压，远端仍是一次定长 UploadPart。
+    剩余 = 文件大小
+    while 剩余:
+        块 = await asyncio.to_thread(文件.read, min(剩余, OSS读取块字节))
+        if not 块:
+            raise RuntimeError("夸克网盘上传源文件提前结束")
+        剩余 -= len(块)
+        yield 块
 
 
 def 计算文件哈希(路径: Path) -> tuple[str, str]:

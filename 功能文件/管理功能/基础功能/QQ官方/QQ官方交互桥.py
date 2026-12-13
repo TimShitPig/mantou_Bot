@@ -5,7 +5,7 @@ import inspect
 import json
 from typing import Any
 
-from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方异常说明, 提取QQ官方错误字段
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明, 提取QQ官方错误字段
 
 
 try:
@@ -80,7 +80,7 @@ def 安装QQ官方语音Silk兼容补丁() -> bool:
 
     if getattr(media_utils, "_mantou_qq_silk_patch_version", 0) == QQ官方语音Silk补丁版本:
         return True
-    from 功能文件.管理功能.基础功能 import 文件缓存
+    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
     原始音频魔数探测 = getattr(media_utils, "_mantou_原始音频魔数探测", None)
     if not callable(原始音频魔数探测):
         原始音频魔数探测 = getattr(media_utils, "_get_audio_magic_type", None)
@@ -436,7 +436,7 @@ def _安装好友事件回调(客户端类: Any) -> None:
             continue
         async def 好友事件回调(self: Any, 原始事件: Any, _原=原回调, _事件名=事件名) -> Any:
             try:
-                from 功能文件.管理功能.基础功能 import 消息记录
+                from 功能文件.管理功能.基础功能.消息管理 import 消息记录
                 消息记录.排队好友关系事件(self, _提取好友事件数据(原始事件), _事件名)
             except Exception as 异常:
                 logger.warning("QQ官方好友事件入队失败：event=%s，错误类型=%s", _事件名, type(异常).__name__)
@@ -695,7 +695,7 @@ async def _同步群成员人数变化(
             bool(成员),
         )
         return
-    from 功能文件.管理功能.基础功能 import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
     appid = 消息记录._平台实例appid(客户端)
     try:
@@ -962,7 +962,7 @@ def 安装QQ官方帮助交互(上下文: Any = None) -> bool:
 
         async def 新机器人入群回调(self: Any, 原始事件: Any) -> Any:
             try:
-                from 功能文件.管理功能.基础功能 import 消息记录
+                from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
                 事件数据 = _提取群成员加入数据(原始事件)
                 群号 = str(事件数据.get("group_openid") or "").strip()
@@ -1009,7 +1009,7 @@ def 安装QQ官方帮助交互(上下文: Any = None) -> bool:
 
         async def 新机器人退群回调(self: Any, 原始事件: Any) -> Any:
             try:
-                from 功能文件.管理功能.基础功能 import 消息记录
+                from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
                 事件数据 = _提取群成员加入数据(原始事件)
                 群标识 = 事件数据.get("group_openid")

@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any
-from 功能文件.管理功能.基础功能.机器人作用域 import 机器人作用域缓存键
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 机器人作用域缓存键
 
 try:
     from astrbot.api import logger
@@ -17,12 +17,12 @@ except Exception:
 
     logger = logging.getLogger(__name__)
 
-from 功能文件.管理功能.基础功能.权限工具 import (
+from 功能文件.管理功能.基础功能.插件运行.权限工具 import (
     获取发送者QQ,
     获取群文件清理管理员QQ列表,
     是群文件清理管理员,
 )
-from 功能文件.管理功能.基础功能.运行状态数据库 import (
+from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
     写入布尔运行状态值,
     读取运行状态命名空间,
 )

@@ -15,7 +15,7 @@ from typing import Any
 
 日志 = logging.getLogger(__name__)
 _进程活动临时缓存路径: set[str] = globals().get("_进程活动临时缓存路径", set())
-插件根目录 = Path(__file__).resolve().parents[3]
+插件根目录 = Path(__file__).resolve().parents[4]
 文件缓存目录 = 插件根目录 / "功能文件" / "文件缓存"
 旧本地小说缓存目录 = 插件根目录 / "功能文件" / "下载缓存"
 旧媒体缓存目录列表: tuple[Path, ...] = ()

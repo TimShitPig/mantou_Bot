@@ -14,8 +14,8 @@ from urllib.parse import urlsplit
 import aiohttp
 from PIL import Image
 
-from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方错误码, 获取QQ官方异常说明
-from .QQ官方频率限制 import QQ官方限流错误
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方错误码, 获取QQ官方异常说明
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方频率限制 import QQ官方限流错误
 
 
 图片大小上限 = 10 * 1024 * 1024

@@ -31,14 +31,14 @@ try:
 except Exception:
     Comp = None
 
-from 功能文件.管理功能.基础功能.消息工具 import 是本地系统消息
-from 功能文件.管理功能.基础功能.QQ官方频率限制 import QQ官方限流错误
-from 功能文件.管理功能.基础功能.权限工具 import (
+from 功能文件.管理功能.基础功能.消息管理.消息工具 import 是本地系统消息
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方频率限制 import QQ官方限流错误
+from 功能文件.管理功能.基础功能.插件运行.权限工具 import (
     是QQ官方机器人,
     是群文件清理管理员,
 )
-from 功能文件.管理功能.基础功能.机器人作用域 import 机器人作用域缓存键
-from 功能文件.管理功能.基础功能.运行状态数据库 import (
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 机器人作用域缓存键
+from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
     已配置运行状态数据库,
     读取布尔运行状态值,
     写入布尔运行状态值,
@@ -938,7 +938,7 @@ async def 发送撤回广告提醒(event: AstrMessageEvent) -> bool:
         return False
     文本 = 构造撤回广告提醒(event)
     try:
-        from 功能文件.管理功能.基础功能 import 帮助功能
+        from 功能文件.管理功能.基础功能.基础指令 import 帮助功能
 
         return bool(
             await 帮助功能.发送Markdown键盘消息(
@@ -1091,7 +1091,7 @@ async def 获取QQ官方群操作身份(
     """同一次操作固定认证 AppID/群/Token；不借用网页管理员身份。"""
     appid, http = _QQ官方操作通道(bot, 群号)
     from botpy.http import Route
-    from 功能文件.管理功能.基础功能 import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
     数据库键 = 消息记录._群成员状态上下文()[1]
     if 机器人身份 is not None:
@@ -1150,7 +1150,7 @@ def 校验QQ官方群操作权限(身份: dict, 操作: str, *, 自身消息: bo
 
 def _校验QQ官方固定权限(bot: Any, 群号: str, 身份: dict | None, 操作: str) -> dict:
     appid, http = _QQ官方操作通道(bot, 群号)
-    from 功能文件.管理功能.基础功能 import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
     if (not isinstance(身份, dict) or 身份.get("database_key") != 消息记录._群成员状态上下文()[1] or 身份.get("appid") != appid or 身份.get("group_id") != 群号
             or 身份.get("http") is not http or 身份.get("token") is not http._token
             or not 0 <= time.monotonic() - 身份.get("checked_at", -1000) <= 120):
@@ -1175,7 +1175,7 @@ async def 获取QQ官方机器人群角色(bot: Any, 群号: str) -> str:
         "/v2/groups/{group_openid}/bot_state",
         group_openid=群号文本,
     )
-    from 功能文件.管理功能.基础功能 import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
     响应 = await 消息记录._请求群资料GET(http客户端, 路由)
     角色 = 提取QQ官方机器人群角色(响应)
@@ -1743,7 +1743,7 @@ async def 尝试撤回指定群消息(bot: Any, 群号: str, 消息编号: str, 
     try:
         await 使用QQ官方消息撤回(bot, 消息编号, 群号, 权限上下文=权限上下文)
         try:
-            from 功能文件.管理功能.基础功能 import 消息记录
+            from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
             appid, _ = _QQ官方操作通道(bot, 群号)
             await 消息记录.异步标记群消息撤回(群号, 消息编号, appid)
@@ -1771,7 +1771,7 @@ async def 尝试撤回广告历史消息(event: AstrMessageEvent) -> None:
     http客户端 = getattr(getattr(bot, "api", None), "_http", None)
     appid = str(getattr(getattr(http客户端, "_token", None), "app_id", "") or "")
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         消息编号列表 = await 消息记录.获取群成员最近消息编号(
             群号, 用户标识, 当前消息, 广告联动撤回上限,
@@ -2042,7 +2042,7 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
 
 
 def 获取QQ官方撤回错误码(错误: Any) -> str:
-    from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方错误码
+    from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方错误码
     零码 = None
     for 字段 in ("err_code", "code", "error_code"):
         值 = 错误.get(字段) if isinstance(错误, dict) else getattr(错误, 字段, None)
@@ -2134,7 +2134,7 @@ async def 使用QQ官方成员禁言接口(
                 raise QQ官方撤回错误("invalid_response", 响应.status) from None
         if 响应.status != 200 or not 撤回响应成功(数据):
             raise QQ官方撤回错误("mute_failed", 响应.status, 获取QQ官方撤回错误码(数据))
-    from 功能文件.管理功能.基础功能 import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
     消息记录.失效群禁言状态(群OpenID, appid)
     return True
 

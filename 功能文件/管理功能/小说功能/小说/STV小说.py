@@ -1485,11 +1485,11 @@ except ImportError:
     import logging
     logger = logging.getLogger(__name__)
 
-from 功能文件.管理功能.基础功能 import 文件缓存 as 文件缓存工具
+from 功能文件.管理功能.基础功能.数据存储 import 文件缓存 as 文件缓存工具
 
 _平台缓存调用 = 创建平台缓存调用('STV', 文件缓存工具.删除小说缓存文件)
-from 功能文件.管理功能.基础功能.机器人作用域 import 获取当前机器人AppID
-from 功能文件.管理功能.基础功能.运行状态数据库 import (
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取当前机器人AppID
+from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
     已配置运行状态数据库, 读取运行状态值, 写入运行状态值, 获取数据库配置, 数据库连接错误,
     比较并更新运行状态值, 批量读取运行状态值,
 )

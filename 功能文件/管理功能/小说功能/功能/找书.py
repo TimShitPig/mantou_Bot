@@ -28,11 +28,11 @@ except Exception:
 
     logger = logging.getLogger(__name__)
 
-from 功能文件.管理功能.基础功能.权限工具 import 获取发送者QQ, 读取字段
+from 功能文件.管理功能.基础功能.插件运行.权限工具 import 获取发送者QQ, 读取字段
 from 功能文件.管理功能.小说功能.功能 import 小说功能开关
 
 try:
-    from 功能文件.管理功能.基础功能.权限工具 import 是QQ官方机器人
+    from 功能文件.管理功能.基础功能.插件运行.权限工具 import 是QQ官方机器人
 except Exception:
 
     def 是QQ官方机器人(event: Any) -> bool:  # type: ignore
@@ -591,7 +591,7 @@ def _收集事件对象(event: Any) -> list[Any]:
 
 
 def 获取找书会话键(event: Any) -> str:
-    from 功能文件.管理功能.基础功能.机器人作用域 import 获取事件机器人AppID
+    from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取事件机器人AppID
 
     appid = 获取事件机器人AppID(event)
     群号 = 获取群号(event)
@@ -3584,7 +3584,7 @@ def 生成找书翻页键盘(
     当前页, 页码, 总页 = _获取找书分页(会话)
     if not 当前页 or 总页 <= 1 or not 用户标识:
         return None
-    from 功能文件.管理功能.基础功能.帮助功能 import 帮助命令回调前缀
+    from 功能文件.管理功能.基础功能.基础指令.帮助功能 import 帮助命令回调前缀
 
     方向 = ([('search_prev', '上一页')] if 页码 > 1 else []) + (
         [('search_next', '下一页')] if 页码 < 总页 else []

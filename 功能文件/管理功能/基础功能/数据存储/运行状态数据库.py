@@ -10,7 +10,7 @@ import socket
 import ssl
 from typing import Any
 from urllib.parse import urlsplit
-from 功能文件.管理功能.基础功能.机器人作用域 import 获取当前机器人AppID
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取当前机器人AppID
 
 运行状态数据库表名 = "mantou_runtime_state"
 数据库配置分类名 = "database_settings"

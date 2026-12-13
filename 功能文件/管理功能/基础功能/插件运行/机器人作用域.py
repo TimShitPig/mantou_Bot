@@ -284,7 +284,7 @@ def 枚举机器人配置(配置: Any, 上下文: Any = None) -> list[Any]:
     appids = {规范化机器人AppID(值) for 值 in (数据.get("bot_profiles") or {})}
     if 上下文 is None:
         try:
-            from 功能文件.管理功能.基础功能 import 消息记录
+            from 功能文件.管理功能.基础功能.消息管理 import 消息记录
             上下文 = 消息记录.当前插件上下文
         except (ImportError, AttributeError):
             pass
@@ -292,7 +292,7 @@ def 枚举机器人配置(配置: Any, 上下文: Any = None) -> list[Any]:
     for 平台 in getattr(管理器, "platform_insts", ()) or ():
         appids.add(获取事件机器人AppID(平台))
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
         appids.update(消息记录.获取已配置机器人AppID列表(上下文))
     except (ImportError, AttributeError):
         pass

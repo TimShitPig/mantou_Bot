@@ -20,9 +20,9 @@ try:
 except ImportError:
     logger = logging.getLogger(__name__)
 
-from 功能文件.管理功能.基础功能 import 文件缓存
-from 功能文件.管理功能.基础功能.消息工具 import 读取字段
-from 功能文件.管理功能.基础功能.机器人作用域 import 获取当前机器人AppID
+from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
+from 功能文件.管理功能.基础功能.消息管理.消息工具 import 读取字段
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取当前机器人AppID
 from 功能文件.管理功能.小说功能.功能.文本处理 import 格式化小说字数
 from 功能文件.管理功能.小说功能.功能.平台隔离执行 import (
     创建平台同步调用, 创建平台缓存调用, 运行原脚本, 关闭平台原脚本,

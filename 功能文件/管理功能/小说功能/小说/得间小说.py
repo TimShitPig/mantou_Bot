@@ -41,7 +41,7 @@ except Exception as exc:
     百度网盘 = None
     logger.warning(f"百度网盘模块加载失败：错误类型={type(exc).__name__}")
 
-from 功能文件.管理功能.基础功能 import 文件缓存 as 文件缓存工具
+from 功能文件.管理功能.基础功能.数据存储 import 文件缓存 as 文件缓存工具
 from 功能文件.管理功能.小说功能.功能.文本处理 import 去除章节正文重复标题, 格式化小说字数
 
 TOKEN_KEY_BASE0 = bytes.fromhex("5a0b1252b41e6bf509dd542a66d25a47")

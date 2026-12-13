@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from 功能文件.管理功能.基础功能.QQ官方错误 import (
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import (
     获取QQ官方错误码, 获取QQ官方异常说明, 提取QQ官方错误字段,
 )
 

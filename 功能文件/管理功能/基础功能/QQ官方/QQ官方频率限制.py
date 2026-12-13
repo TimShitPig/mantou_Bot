@@ -67,7 +67,7 @@ if not isinstance(_状态, dict):
 _安装句柄 = globals().get("_安装句柄")
 # 热升级时此前核心请求没有完整计数，先保留一个旧资料窗口。
 _旧窗口截止 = globals().get("_旧窗口截止", time.monotonic() + 60 if
-    "功能文件.管理功能.基础功能.消息记录" in sys.modules else 0.0)
+    "功能文件.管理功能.基础功能.消息管理.消息记录" in sys.modules else 0.0)
 _桶上限 = 8192
 
 

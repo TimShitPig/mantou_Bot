@@ -19,8 +19,8 @@ from urllib.parse import quote
 
 from aiohttp import web
 
-from 功能文件.管理功能.基础功能 import 文件缓存
-from 功能文件.管理功能.基础功能.机器人作用域 import (
+from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import (
     绑定机器人作用域, 获取机器人配置, 规范化机器人AppID,
 )
 
@@ -89,7 +89,7 @@ def 读取接口密钥摘要(配置: Any) -> list[dict[str, str]]:
 
 async def _下载账号快照(配置: Any) -> tuple[str, dict[str, Any] | None]:
     # 调用方仍只提供 Key；按实际已选账号判断，不能把多机器人等同于匿名。
-    from 功能文件.管理功能.基础功能 import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
     from 功能文件.管理功能.小说功能.小说 import QQ阅读
     appids = sorted({规范化机器人AppID(x) for x in 消息记录.获取已配置机器人AppID列表()} - {""})
     快照 = [(appid, dict(获取机器人配置(配置, appid))) for appid in appids]

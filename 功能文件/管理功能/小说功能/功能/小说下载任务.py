@@ -55,7 +55,7 @@ def _捕获回复流工厂(回复流: Any) -> dict[str, Any] | None:
 
 
 def _获取任务键(event: Any, 工厂: dict[str, Any] | None) -> tuple[Any, ...]:
-    from 功能文件.管理功能.基础功能.机器人作用域 import 获取事件机器人AppID
+    from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取事件机器人AppID
 
     消息标识 = None
     获取标识 = getattr(event, "get_message_id", None)
@@ -175,7 +175,7 @@ async def _接管小说发送任务(记录: dict[str, Any]) -> None:
 
 
 async def _恢复小说上传(记录: dict[str, Any], 帮助功能: Any, 权限工具: Any) -> None:
-    from 功能文件.管理功能.基础功能 import 文件缓存
+    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
     from 功能文件.管理功能.网盘功能 import 小说网盘
 
     上传 = 记录["upload"]
@@ -352,7 +352,7 @@ async def _消费小说回复流(
     event: Any, 回复流: AsyncIterator[Any] | None,
     帮助功能: Any, 权限工具: Any, 记录: dict[str, Any],
 ) -> None:
-    from 功能文件.管理功能.基础功能.机器人作用域 import (
+    from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import (
         绑定机器人作用域, 获取事件机器人AppID,
     )
 
@@ -401,7 +401,7 @@ async def _消费小说回复流内部(
             await _接管小说发送任务(记录)
             if 记录.get("notified"):
                 if 记录.get("upload"):
-                    from 功能文件.管理功能.基础功能 import 文件缓存
+                    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
 
                     文件缓存.删除小说缓存文件(记录["upload"]["path"])
                 return
@@ -535,7 +535,7 @@ async def 停止小说下载任务(*, 保留待恢复: bool = True) -> None:
 
 def 保护中断小说缓存() -> int:
     """启动清理/迁移前保护同进程中断任务的 TXT；此时不执行下载。"""
-    from 功能文件.管理功能.基础功能 import 文件缓存
+    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
 
     已保护 = 0
     for 任务 in _小说任务记录.values():
@@ -560,7 +560,7 @@ def 恢复中断小说任务(帮助功能: Any, 权限工具: Any, 配置: Any =
         if 记录.get("state") != "suspended":
             continue
         if 记录.get("notified"):
-            from 功能文件.管理功能.基础功能 import 文件缓存
+            from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
 
             if 记录.get("upload"):
                 文件缓存.删除小说缓存文件(记录["upload"]["path"])
@@ -572,7 +572,7 @@ def 恢复中断小说任务(帮助功能: Any, 权限工具: Any, 配置: Any =
                     _已结束小说任务.pop(next(iter(_已结束小说任务)))
             continue
         if 配置 is not None:
-            from 功能文件.管理功能.基础功能.机器人作用域 import 获取事件配置
+            from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取事件配置
 
             原机器人配置 = 获取事件配置(记录["event"], 配置)
             if 记录.get("batch"):

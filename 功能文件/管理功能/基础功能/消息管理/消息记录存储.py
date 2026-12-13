@@ -25,7 +25,7 @@ except Exception:
 
     logger = logging.getLogger(__name__)
 
-from 功能文件.管理功能.基础功能.消息工具 import (
+from 功能文件.管理功能.基础功能.消息管理.消息工具 import (
     是本地系统消息, 本地系统消息来源, 本地系统消息编号前缀,
 )
 
@@ -266,7 +266,7 @@ _历史清理写锁 = globals().get("_历史清理写锁") or threading.RLock()
 def _运行状态表名() -> str:
     """返回与运行状态数据库相同的表名，避免消息面板读写另一张表。"""
     try:
-        from 功能文件.管理功能.基础功能 import 运行状态数据库
+        from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
         配置 = 运行状态数据库.获取数据库配置(_读取插件配置())
         表名 = str(配置.get("runtime_state_table") or 运行状态数据库.运行状态数据库表名).strip()
@@ -416,7 +416,7 @@ def _读取插件配置() -> Any:
 
 def _MySQL可用() -> bool:
     try:
-        from 功能文件.管理功能.基础功能 import 运行状态数据库
+        from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
         return 运行状态数据库.已配置运行状态数据库(_读取插件配置())
     except Exception:
@@ -426,7 +426,7 @@ def _MySQL可用() -> bool:
 def _打开连接() -> Any | None:
     """打开 MySQL 连接；失败返回 None。"""
     try:
-        from 功能文件.管理功能.基础功能 import 运行状态数据库
+        from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
         if not 运行状态数据库.已配置运行状态数据库(_读取插件配置()):
             return None
@@ -450,7 +450,7 @@ def _关闭连接(连接: Any | None) -> None:
 
 def 获取数据库配置快照(配置: Any) -> dict[str, Any]:
     """只固定数据库字段，避免复制 AstrBotConfig 附带的线程锁等对象。"""
-    from 功能文件.管理功能.基础功能 import 运行状态数据库
+    from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
     数据 = 运行状态数据库.获取数据库配置(配置)
     return {"database_settings": {
@@ -465,7 +465,7 @@ def 获取数据库配置快照(配置: Any) -> dict[str, Any]:
 
 def 获取数据库初始化键(配置: Any = None) -> str:
     """结构版本和完整连接配置共同决定缓存键，敏感值不直接存入键。"""
-    from 功能文件.管理功能.基础功能 import 运行状态数据库
+    from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
     数据库配置 = 运行状态数据库.获取数据库配置(
         配置 if 配置 is not None else _读取插件配置()
@@ -1020,7 +1020,7 @@ def 执行数据库配置快照操作(配置: Any, 操作: Any, *参数: Any) ->
 
 def 读取启动快照(配置: Any, 群状态命名空间: str, 未读命名空间: str) -> dict[str, Any] | None:
     """在线程内读取恢复快照，不修改消息模块的活动缓存或共享配置。"""
-    from 功能文件.管理功能.基础功能 import 运行状态数据库
+    from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
     原有配置 = getattr(_数据库线程配置, "配置", None)
     原有覆盖 = hasattr(_数据库线程配置, "配置")
@@ -2083,7 +2083,7 @@ def _图床存储错误(operation: str, stage: str, error: Exception) -> 图床�
             break
     分类 = "unknown"
     try:
-        from 功能文件.管理功能.基础功能 import 运行状态数据库
+        from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
         分类, 关联码 = 运行状态数据库._分类数据库连接异常(error)
         if 错误码 is None and type(关联码) is int:

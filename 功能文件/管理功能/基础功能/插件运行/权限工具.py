@@ -6,7 +6,7 @@ import re
 import threading
 import time
 from typing import Any
-from 功能文件.管理功能.基础功能.机器人作用域 import 获取机器人配置, 机器人作用域缓存键
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取机器人配置, 机器人作用域缓存键
 
 try:
     from astrbot.api import logger
@@ -62,7 +62,7 @@ def _读取管理员配置白名单(配置: Any) -> list[str]:
 
 def _读取数据库白名单状态(配置: Any) -> tuple[bool, str, str]:
     try:
-        from 功能文件.管理功能.基础功能 import 运行状态数据库
+        from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
         if not 运行状态数据库.已配置运行状态数据库(配置):
             return False, "", ""
@@ -83,7 +83,7 @@ def _读取数据库白名单状态(配置: Any) -> tuple[bool, str, str]:
 
 def _写入数据库白名单状态(配置: Any, 白名单: list[str]) -> bool:
     try:
-        from 功能文件.管理功能.基础功能 import 运行状态数据库
+        from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
         if not 运行状态数据库.已配置运行状态数据库(配置):
             return False

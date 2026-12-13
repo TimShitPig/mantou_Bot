@@ -41,7 +41,7 @@ def 读取网盘开关(配置: Any, 平台: Any) -> bool:
     if not 规范平台:
         return False
     try:
-        from 功能文件.管理功能.基础功能 import 运行状态数据库
+        from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
         return 运行状态数据库.读取布尔运行状态值(
             配置,
@@ -67,7 +67,7 @@ def 读取网盘开关批量(
 
     状态字典: dict[str, str] = {}
     try:
-        from 功能文件.管理功能.基础功能 import 运行状态数据库
+        from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
         if 运行状态数据库.已配置运行状态数据库(配置):
             状态字典 = 运行状态数据库.读取运行状态命名空间(配置, 状态命名空间)
@@ -89,7 +89,7 @@ def 写入网盘开关(配置: Any, 平台: Any, 启用: bool) -> None:
         raise ValueError("网盘平台无效")
     if not isinstance(启用, bool):
         raise ValueError("网盘开关参数无效")
-    from 功能文件.管理功能.基础功能 import 运行状态数据库
+    from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
     运行状态数据库.写入布尔运行状态值(
         配置,

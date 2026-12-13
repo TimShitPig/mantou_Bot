@@ -305,7 +305,8 @@ def 构造网页媒体字段(媒体: Any) -> Any:
 
 
 def _配置快照(配置: Any, appid: str) -> tuple[dict[str, Any], str]:
-    from . import 消息记录存储, 机器人作用域
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录存储
+    from 功能文件.管理功能.基础功能.插件运行 import 机器人作用域
     配置 = 机器人作用域.获取机器人配置(配置, appid)
     快照 = 消息记录存储.获取数据库配置快照(配置)
     return 快照, _数据库快照键(快照)
@@ -316,7 +317,7 @@ def _数据库快照键(快照: Any) -> str:
 
 
 def _配置令牌(参数: dict[str, Any]) -> str:
-    from . import 机器人作用域
+    from 功能文件.管理功能.基础功能.插件运行 import 机器人作用域
     配置 = 机器人作用域.获取机器人配置(参数["config_source"], 参数["appid"])
     基础 = 配置.get("basic_settings", {}) if isinstance(配置, dict) else {}
     return 基础.get("image_host_token", "") if isinstance(基础, dict) else ""
@@ -410,7 +411,7 @@ def _每项参数(值: Any, 索引: int) -> dict[str, Any] | None:
 
 
 def _安全缓存路径(值: Any) -> Path | None:
-    from . import 文件缓存
+    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
     if not isinstance(值, (str, Path)) or not str(值):
         return None
     try:
@@ -480,7 +481,7 @@ def 安排归档消息媒体(配置: Any, 记录: Any, 本地来源: Any = None,
 
 
 def _释放本地描述(描述: Any) -> None:
-    from . import 文件缓存
+    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
     if not isinstance(描述, dict) or 描述.get("owned") is not True:
         return
     路径 = _安全缓存路径(描述.get("path"))
@@ -590,7 +591,7 @@ def _作用域参数(参数: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _读取状态(参数: dict[str, Any]) -> dict[str, Any] | None:
-    from . import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
     try:
         结果 = await 消息记录.读取消息图床归档(*_记录参数(参数), **_作用域参数(参数))
     except asyncio.CancelledError:
@@ -601,7 +602,7 @@ async def _读取状态(参数: dict[str, Any]) -> dict[str, Any] | None:
 
 
 async def _保存状态(参数: dict[str, Any], 新归档: dict[str, Any]) -> None:
-    from . import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
     原归档 = 参数.get("archive")
     try:
         状态 = await 消息记录.更新消息图床归档(
@@ -702,7 +703,7 @@ async def _写文件块(文件: Any, 块: Any) -> None:
 
 async def _接管缓存文件(参数: dict[str, Any], 路径: Path) -> Path:
     """待确认文件放入专属子目录，普通临时缓存清理不删除这些原件。"""
-    from . import 文件缓存
+    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
     保存目录 = 文件缓存.临时缓存目录 / "图床待保存"
     await asyncio.to_thread(保存目录.mkdir, parents=True, exist_ok=True)
     if 路径.parent.resolve() == 保存目录.resolve():
@@ -778,7 +779,7 @@ async def _下载会话来源(会话: Any, 地址: str, 路径: Path, *, 允许�
 
 
 async def _准备本地文件(参数: dict[str, Any]) -> Path:
-    from . import 文件缓存
+    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
     _本地来源去旧大小标记(参数)
     已有 = 参数.get("archive")
     本地 = 参数.get("local")
@@ -843,7 +844,7 @@ async def _准备本地文件(参数: dict[str, Any]) -> Path:
 
 
 async def _执行归档(参数: dict[str, Any]) -> None:
-    from . import 自建图床
+    from 功能文件.管理功能.基础功能.媒体归档 import 自建图床
     已存 = await _读取状态(参数)
     if isinstance(已存, dict):
         参数["archive"] = 已存
@@ -928,7 +929,7 @@ async def _执行归档(参数: dict[str, Any]) -> None:
 
 
 async def _处理任务(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
-    from . import 机器人作用域
+    from 功能文件.管理功能.基础功能.插件运行 import 机器人作用域
     落库代次 = int(参数.get("message_commit_generation") or 0)
     try:
         _, 当前数据库键 = _配置快照(参数["config_source"], 参数["appid"])
@@ -1018,7 +1019,7 @@ def _任务完成(任务: asyncio.Task[Any]) -> None:
 
 async def _登记单项(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
     """先独立落待保存状态；大文件不阻塞后续元数据登记。"""
-    from . import 机器人作用域
+    from 功能文件.管理功能.基础功能.插件运行 import 机器人作用域
     落库代次 = int(参数.get("message_commit_generation") or 0)
     try:
         with 机器人作用域.绑定机器人作用域(参数["appid"]):
@@ -1038,7 +1039,7 @@ async def _登记单项(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
                 # 显式传入的本地描述保留其 owned 属性，不接管用户原路径。
                 if (isinstance(归档, dict) and 归档.get("local_complete") is True
                         and not isinstance(参数.get("local"), dict)):
-                    from . import 文件缓存
+                    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
                     路径 = _安全缓存路径(归档.get("local_path"))
                     专属目录 = (文件缓存.临时缓存目录 / "图床待保存").resolve()
                     if (路径 is not None and 路径.parent == 专属目录
@@ -1050,7 +1051,7 @@ async def _登记单项(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
             if isinstance(归档, dict):
                 路径 = _安全缓存路径(归档.get("local_path"))
                 if 路径 is not None and await asyncio.to_thread(路径.is_file):
-                    from . import 文件缓存
+                    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
                     文件缓存.标记临时缓存正在使用(路径)
                     参数.setdefault("local", {"path": str(路径), "owned": True,
                                                "complete": 归档.get("local_complete") is True,
@@ -1161,7 +1162,7 @@ def 启动媒体归档任务(配置: Any) -> None:
 
 
 async def _恢复待处理任务(配置: Any) -> None:
-    from . import 消息记录, 消息记录存储
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录, 消息记录存储
     已扫描 = set()
     for 会话表 in (getattr(消息记录, "作用域消息缓存", {}), getattr(消息记录, "消息缓存", {})):
         for 会话 in list(会话表.values()) if isinstance(会话表, dict) else []:

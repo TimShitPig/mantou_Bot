@@ -40,18 +40,18 @@ except Exception:
     logger = logging.getLogger(__name__)
 
 try:
-    from 功能文件.管理功能.基础功能 import 消息记录存储
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录存储
 
     _消息存储 = 消息记录存储
 except Exception as 导入异常:
     _消息存储 = None
     logger.warning("消息记录存储模块加载失败：错误类型=%s", type(导入异常).__name__)
 
-from 功能文件.管理功能.基础功能.消息工具 import 是本地系统消息
-from .QQ官方错误 import 获取QQ官方异常说明, 提取QQ官方错误字段
-from .QQ官方频率限制 import QQ官方限流错误
+from 功能文件.管理功能.基础功能.消息管理.消息工具 import 是本地系统消息
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明, 提取QQ官方错误字段
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方频率限制 import QQ官方限流错误
 
-from .QQ官方消息发送 import (
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方消息发送 import (
     主动消息权限被拒绝, 被动回复已过期, 被动回复ID无效,
     提交QQ消息, QQ消息错误分类, QQ发送结果未知,
 )
@@ -1496,7 +1496,7 @@ def _读取持久化未读数(会话标识: str) -> int:
     if not 会话标识:
         return 0
     try:
-        from 功能文件.管理功能.基础功能.运行状态数据库 import (
+        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
             已配置运行状态数据库,
             读取运行状态值,
         )
@@ -1515,7 +1515,7 @@ def _读取持久化未读数(会话标识: str) -> int:
 def _读取全部持久化未读数(限定键: tuple[str, ...] | None = None) -> dict[str, int]:
     """分页仅批量读取入选的键，全量刷新仍只查一次命名空间。"""
     try:
-        from 功能文件.管理功能.基础功能.运行状态数据库 import (
+        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
             已配置运行状态数据库,
             读取运行状态命名空间,
         )
@@ -1523,7 +1523,7 @@ def _读取全部持久化未读数(限定键: tuple[str, ...] | None = None) ->
         if not 已配置运行状态数据库(当前插件配置):
             return {}
         if 限定键 is not None:
-            from 功能文件.管理功能.基础功能.运行状态数据库 import 批量读取运行状态值
+            from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 批量读取运行状态值
 
             查询项 = tuple((未读状态命名空间, 键) for 键 in 限定键)
             记录 = 批量读取运行状态值(当前插件配置, 查询项)
@@ -1602,7 +1602,7 @@ def _消息数据库已配置() -> bool:
     ):
         return _消息数据库配置缓存
     try:
-        from 功能文件.管理功能.基础功能.运行状态数据库 import 已配置运行状态数据库
+        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 已配置运行状态数据库
 
         _消息数据库配置缓存 = bool(已配置运行状态数据库(当前插件配置))
     except Exception:
@@ -1740,7 +1740,7 @@ def _执行消息持久化批次(项目列表: list[tuple[str, Any]], 配置: An
     if not 未读表:
         return 成功
     try:
-        from 功能文件.管理功能.基础功能 import 运行状态数据库
+        from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
         if not 运行状态数据库.已配置运行状态数据库(配置):
             return 成功
@@ -1818,7 +1818,7 @@ async def _写入消息持久化子批次(
             if 结果 is not False:
                 if 项目类型 == "message" and 快照 is not None:
                     try:
-                        from 功能文件.管理功能.基础功能 import 图床媒体归档
+                        from 功能文件.管理功能.基础功能.媒体归档 import 图床媒体归档
 
                         图床媒体归档.通知消息已持久化([数据 for _, 数据 in 子批次 if isinstance(数据, dict)], 快照)
                     except Exception as 通知异常:
@@ -2628,7 +2628,7 @@ def _消息事件载荷(记录: dict[str, Any], 会话: dict[str, Any]) -> dict[
         消息["media"] = copy.deepcopy(消息["media"])
         _归一化记录媒体文字(消息)
         try:
-            from 功能文件.管理功能.基础功能 import 图床媒体归档
+            from 功能文件.管理功能.基础功能.媒体归档 import 图床媒体归档
 
             消息["media"] = 图床媒体归档.构造网页媒体字段(消息["media"])
         except Exception as exc:
@@ -4808,7 +4808,7 @@ def _恢复好友关系状态(快照: dict[str, Any], 基线: dict[str, Any]) ->
 
 
 def _读取好友关系启动快照(配置: Any) -> dict[str, Any] | None:
-    from 功能文件.管理功能.基础功能 import 运行状态数据库
+    from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
     快照 = _消息存储.读取启动快照(配置, 群机器人状态命名空间, 未读状态命名空间)
     if 快照 is not None:
         快照["friend_states"] = 运行状态数据库.读取运行状态命名空间(配置, 好友关系状态命名空间)
@@ -4817,7 +4817,7 @@ def _读取好友关系启动快照(配置: Any) -> dict[str, Any] | None:
 
 
 def _写入好友关系状态(项目: list[dict[str, Any]], 配置: Any) -> bool:
-    from 功能文件.管理功能.基础功能 import 运行状态数据库
+    from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
     if not 运行状态数据库.已配置运行状态数据库(配置):
         return True
     状态表 = {}
@@ -5292,7 +5292,7 @@ async def 更新消息图床归档(
 def _清理图床本地来源(来源: Any) -> None:
     if not isinstance(来源, dict):
         return
-    from 功能文件.管理功能.基础功能 import 文件缓存
+    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
 
     缓存目录 = 文件缓存.临时缓存目录.resolve()
     for 项 in 来源.values():
@@ -5310,7 +5310,7 @@ def _清理图床本地来源(来源: Any) -> None:
 
 async def _准备图床本地来源(来源: Any) -> dict[int, dict[str, Any]]:
     """异步保留发送源的独立副本，调用者删除文件不影响后台保存。"""
-    from 功能文件.管理功能.基础功能 import 文件缓存
+    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
 
     结果: dict[int, dict[str, Any]] = {}
     if not isinstance(来源, dict):
@@ -5368,7 +5368,7 @@ def _安排图床消息归档(记录: Any, 本地来源: Any = None, 已上传�
         _清理图床本地来源(本地来源)
         return False
     try:
-        from 功能文件.管理功能.基础功能 import 图床媒体归档
+        from 功能文件.管理功能.基础功能.媒体归档 import 图床媒体归档
 
         接收 = 图床媒体归档.安排归档消息媒体(当前插件配置, 记录, 本地来源=本地来源, 已上传结果=已上传结果)
         if 接收:
@@ -5386,7 +5386,7 @@ def _图床发送返回记录(记录: Any) -> Any:
     结果["id"] = _历史数据库序号(记录)
     if isinstance(结果.get("media"), dict):
         try:
-            from 功能文件.管理功能.基础功能 import 图床媒体归档
+            from 功能文件.管理功能.基础功能.媒体归档 import 图床媒体归档
 
             结果["media"] = 图床媒体归档.构造网页媒体字段(结果["media"])
         except Exception:
@@ -6916,7 +6916,7 @@ def _设置群机器人状态(
         _推送群状态事件(会话标识, 状态, appid)
     if 持久化 and _消息数据库已配置():
         try:
-            from 功能文件.管理功能.基础功能 import 运行状态数据库
+            from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
             值 = json.dumps(记录, ensure_ascii=False, separators=(",", ":"))
             _后台执行同步(
@@ -8518,7 +8518,7 @@ def _好友资料昵称(状态: dict[str, Any], 标识: str, *, 已从当前库�
 
 
 def _私聊资料数据库键() -> str:
-    from .运行状态数据库 import 读取数据库配置值
+    from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 读取数据库配置值
 
     字段列表 = (
         ("database_host", "user_activation_database_host"),
@@ -10089,7 +10089,9 @@ async def 发送消息(
     if 有本地图片 and 类型 in ("text", "markdown"):
         QQ官方素材 = None
         try:
-            from 功能文件.管理功能.基础功能 import QQ官方素材, 自建图床, 机器人作用域
+            from 功能文件.管理功能.基础功能.QQ官方 import QQ官方素材
+            from 功能文件.管理功能.基础功能.媒体归档 import 自建图床
+            from 功能文件.管理功能.基础功能.插件运行 import 机器人作用域
 
             素材原图 = 图片字节
             if 素材原图 is None and 图片路径来源:
@@ -10528,7 +10530,7 @@ async def 撤回消息(
         return {"ok": False, "message": "QQ官方平台未加载"}
     _, _http = 通道
     from 功能文件.管理功能.群聊功能 import 群管功能
-    from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方异常说明
+    from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明
     try:
         if 会话类型 == "user":
             from botpy.http import Route
@@ -10574,7 +10576,7 @@ async def 禁言群成员(
     if 获取HTTP通道(平台) is None:
         return {"ok": False, "message": "QQ官方平台未加载"}
     from 功能文件.管理功能.群聊功能 import 群管功能
-    from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方异常说明
+    from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明
     try:
         分钟数 = max(1, min(43200, int(分钟数)))
         await 群管功能.使用QQ官方成员禁言接口(_读取字段(平台, "client"), 会话标识, 成员标识, 分钟数 * 60, "add")
@@ -10599,7 +10601,7 @@ async def 解除群成员禁言(
     if 获取HTTP通道(平台) is None:
         return {"ok": False, "message": "QQ官方平台未加载"}
     from 功能文件.管理功能.群聊功能 import 群管功能
-    from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方异常说明
+    from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明
     try:
         await 群管功能.使用QQ官方成员禁言接口(_读取字段(平台, "client"), 会话标识, 成员标识, 0, "del")
         return {"ok": True, "message": "解除禁言成功"}

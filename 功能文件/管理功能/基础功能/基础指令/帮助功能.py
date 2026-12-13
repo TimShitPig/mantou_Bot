@@ -8,15 +8,15 @@ from typing import Any
 
 from astrbot.api import logger
 
-from 功能文件.管理功能.基础功能.权限工具 import (
+from 功能文件.管理功能.基础功能.插件运行.权限工具 import (
     获取发送者QQ,
     是群文件清理管理员,
     读取字段,
 )
 
-from .QQ官方错误 import 获取QQ官方异常说明
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明
 
-from .QQ官方消息发送 import (
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方消息发送 import (
     提交QQ消息, 提取QQ消息错误字段, QQ消息错误分类, 被动回复已过期,
 )
 
@@ -1209,7 +1209,7 @@ async def 发送Markdown键盘消息(
         logger.warning("QQ官方Markdown发送失败：stage=init, reason=invalid_event_reply")
         return False
     try:
-        from 功能文件.管理功能.基础功能.消息记录 import (
+        from 功能文件.管理功能.基础功能.消息管理.消息记录 import (
             主动消息是否允许,
             查询群主动消息权限,
             记录主动消息权限,
@@ -1381,7 +1381,7 @@ def _记录MD键盘发送(
 ) -> None:
     """机器人主动发送（MD 键盘/下载完成按钮）成功后写入消息记录，网页可查看。"""
     try:
-        from 功能文件.管理功能.基础功能.消息记录 import (
+        from 功能文件.管理功能.基础功能.消息管理.消息记录 import (
             记录发送消息,
             提取消息键盘按钮,
         )

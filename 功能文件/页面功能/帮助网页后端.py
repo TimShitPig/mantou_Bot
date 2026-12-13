@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
-from 功能文件.管理功能.基础功能.机器人作用域 import (
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import (
     获取机器人配置, 获取当前机器人AppID, 绑定机器人作用域,
     规范化机器人AppID, 机器人独立配置分类, 机器人独立帮助字段,
 )
@@ -200,7 +200,7 @@ async def 机器人作用域中间件(request: web.Request, handler: Any) -> web
             with 绑定机器人作用域(""):
                 return await handler(request)
         return _控制台错误(400, "请先选择机器人")
-    from 功能文件.管理功能.基础功能 import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
     if appid not in 消息记录.获取已配置机器人AppID列表():
         return _控制台错误(409, "机器人配置已变更，请重新选择")
     if 路径 == "/api/message/send" and request.content_type.startswith("multipart/"):
@@ -367,7 +367,7 @@ def _合并消息查询(
 
 
 async def _刷新消息列表(键: _列表键, 版本: int) -> bytes:
-    from 功能文件.管理功能.基础功能 import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
     def 查询() -> bytes:
         return _编码消息响应(消息记录.获取聊天列表(*键), 键[-1])
@@ -712,7 +712,7 @@ async def _持久化插件配置(配置: Any = None) -> None:
 def _读取插件配置摘要() -> dict[str, Any]:
     配置 = _当前作用域配置()
     try:
-        from 功能文件.管理功能.基础功能 import 权限工具
+        from 功能文件.管理功能.基础功能.插件运行 import 权限工具
 
         权限工具.同步管理员白名单(配置)
     except Exception as exc:
@@ -1074,7 +1074,7 @@ def _数据库会话可用(配置: Any = None) -> bool:
     if 数据库配置 is None:
         return False
     try:
-        from 功能文件.管理功能.基础功能.运行状态数据库 import 已配置运行状态数据库
+        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 已配置运行状态数据库
         return bool(已配置运行状态数据库(数据库配置))
     except Exception:
         return False
@@ -1082,7 +1082,7 @@ def _数据库会话可用(配置: Any = None) -> bool:
 
 def 获取控制台会话配置快照(配置: Any = None) -> dict[str, Any]:
     """在线程派发前固定认证及连接输入，不引用后续会变更的配置对象。"""
-    from 功能文件.管理功能.基础功能.运行状态数据库 import 读取数据库配置值, 获取数据库配置
+    from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 读取数据库配置值, 获取数据库配置
 
     来源 = 配置 if 配置 is not None else _当前作用域配置()
     用户名, 密码 = _读取控制台账号(来源)
@@ -1167,7 +1167,7 @@ def _写入持久化控制台会话(会话值: str, 到期时间: float, 用户�
     if not 会话值 or not _数据库会话可用(配置):
         return
     try:
-        from 功能文件.管理功能.基础功能.运行状态数据库 import 写入运行状态值
+        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 写入运行状态值
         指纹 = 获取控制台认证指纹(配置)
         with _控制台会话存储锁:
             if 会话值 in 控制台会话恢复排除 or not hmac.compare_digest(指纹, 控制台会话认证指纹):
@@ -1185,7 +1185,7 @@ def _删除持久化控制台会话(会话值: str, 配置: Any) -> None:
     if not 会话值 or not _数据库会话可用(配置):
         return
     try:
-        from 功能文件.管理功能.基础功能.运行状态数据库 import 删除运行状态值
+        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 删除运行状态值
         with _控制台会话存储锁:
             删除运行状态值(配置, 控制台会话命名空间, 会话值)
     except Exception as exc:
@@ -1196,7 +1196,7 @@ def _读取持久化控制台会话(配置: Any) -> dict[str, tuple[float, str]]
     """线程中只读取快照，合并和退出排除在事件循环中执行。"""
     数据库配置 = 配置
     try:
-        from 功能文件.管理功能.基础功能.运行状态数据库 import 读取运行状态命名空间, 已配置运行状态数据库
+        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 读取运行状态命名空间, 已配置运行状态数据库
         if not 已配置运行状态数据库(数据库配置):
             return {}
         记录 = 读取运行状态命名空间(数据库配置, 控制台会话命名空间)
@@ -1383,7 +1383,7 @@ async def _处理数据库连接测试(request: web.Request) -> web.Response:
         return _控制台错误(400, "数据库测试参数无效")
     认证 = 控制台会话认证指纹
     try:
-        from 功能文件.管理功能.基础功能.运行状态数据库 import 测试运行状态数据库连接
+        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 测试运行状态数据库连接
         结果 = await _控制台线程执行(测试运行状态数据库连接, 快照)
         if not _请求已授权(request) or 认证 != 控制台会话认证指纹:
             return _控制台错误(401, "登录状态已更新，请重新登录")
@@ -1432,7 +1432,7 @@ async def _处理聊天清理预览(request: web.Request) -> web.Response:
     appid, 认证 = 获取当前机器人AppID(), 控制台会话认证指纹
     所有者 = hashlib.sha256(_取得请求会话(request).encode()).hexdigest()
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
         结果 = await 消息记录.准备清理聊天记录(
             appid, 数据.get("chat_type", "") if 范围 == "chat" else "",
             数据.get("chat_id", "").strip() if 范围 == "chat" else "", 范围,
@@ -1459,7 +1459,7 @@ async def _处理聊天清理预览(request: web.Request) -> web.Response:
 
 
 async def _完成聊天记录清理(预览: dict[str, Any]) -> dict[str, Any]:
-    from 功能文件.管理功能.基础功能 import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
     结果 = await 消息记录.执行清理聊天记录(预览)
     if 结果.get("ok"):
         清理消息列表缓存()
@@ -1537,7 +1537,7 @@ async def _读取消息发送请求(request: web.Request) -> tuple[dict[str, Any
                         pass
                     continue
                 后缀 = re.sub(r'[^A-Za-z0-9.]', '', Path(文件名).suffix.lower())[:12]
-                from 功能文件.管理功能.基础功能 import 文件缓存
+                from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
 
                 临时路径 = 文件缓存.创建临时缓存文件("mantou-web-", 后缀)
                 try:
@@ -1925,7 +1925,7 @@ async def _处理消息媒体(request: web.Request) -> web.StreamResponse:
 
 def _默认本地发送媒体目录() -> Path:
     """返回统一文件缓存下的媒体分类目录。"""
-    from 功能文件.管理功能.基础功能 import 文件缓存
+    from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
 
     return 文件缓存.媒体缓存目录
 
@@ -2056,8 +2056,8 @@ async def _处理控制台退出(request: web.Request) -> web.Response:
 
 
 def _读取控制台数据(登录用户名: str = "") -> dict[str, Any]:
-    from 功能文件.管理功能.基础功能 import 状态功能
-    from 功能文件.管理功能.基础功能.运行状态数据库 import (
+    from 功能文件.管理功能.基础功能.基础指令 import 状态功能
+    from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
         已配置运行状态数据库,
         检查运行状态数据库,
     )
@@ -2245,7 +2245,7 @@ def _读取消息布局() -> dict[str, Any]:
     if not _数据库会话可用():
         return 默认布局
     try:
-        from 功能文件.管理功能.基础功能.运行状态数据库 import 读取运行状态命名空间
+        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 读取运行状态命名空间
 
         状态 = 读取运行状态命名空间(_当前作用域配置(), 消息布局命名空间)
         return _规范化消息布局({**默认布局, **状态})
@@ -2282,7 +2282,7 @@ async def _处理消息布局(request: web.Request) -> web.Response:
         return _控制台错误(409, "数据库未配置，布局无法保存")
 
     def _写入布局() -> dict[str, Any]:
-        from 功能文件.管理功能.基础功能.运行状态数据库 import 批量写入运行状态值
+        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 批量写入运行状态值
 
         当前布局 = _读取消息布局()
         合并布局 = _规范化消息布局({**当前布局, **更新})
@@ -2313,7 +2313,7 @@ async def _处理机器人资料(request: web.Request) -> web.Response:
         return _控制台错误(400, "机器人参数无效")
     仅缓存 = request.query.get("summary") == "1"
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         资料列表 = await 消息记录.获取机器人资料列表(仅缓存=仅缓存)
         字段 = ("appid", "platform_id", "id", "username", "avatar", "status", "profile_status")
@@ -2360,7 +2360,7 @@ async def _处理小说开关(request: web.Request) -> web.Response:
     enabled = bool(数据["enabled"])
 
     def _写入() -> None:
-        from 功能文件.管理功能.基础功能.运行状态数据库 import 写入布尔运行状态值
+        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 写入布尔运行状态值
         from 功能文件.管理功能.小说功能.功能 import 小说功能开关
 
         if 功能名 == "__global__":
@@ -2425,7 +2425,7 @@ async def _处理网盘切换(request: web.Request) -> web.Response:
         return _控制台错误(409, "网盘状态暂时不可用")
 
     def _写入() -> None:
-        from 功能文件.管理功能.基础功能.运行状态数据库 import 写入运行状态值
+        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 写入运行状态值
 
         写入运行状态值(_当前作用域配置(), "novel_share_pan", "active", 网盘名)
 
@@ -2733,7 +2733,7 @@ async def _处理当前机器人配置写入(request: web.Request) -> web.Respon
             raise RuntimeError("插件配置没有持久化接口")
         if "group_file_cleanup_admin_qq" in 已更新:
             阶段 = "同步管理员白名单"
-            from 功能文件.管理功能.基础功能 import 权限工具
+            from 功能文件.管理功能.基础功能.插件运行 import 权限工具
 
             权限工具.同步管理员白名单(_当前作用域配置(), 强制=True)
         return web.json_response(
@@ -4601,7 +4601,7 @@ async def _合并查询消息历史(
     before_origin: str = "", before_order: int = 0,
 ) -> bytes | None:
     """查询、媒体脱敏及编码只做一次；完成后不缓存历史。"""
-    from 功能文件.管理功能.基础功能 import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
     键 = (
         "历史", 消息列表缓存版本, 会话标识, 类型, before_date, limit, before_id, appid,
@@ -4624,7 +4624,7 @@ async def _合并查询消息历史(
             return None
         for 消息项 in 结果.get("messages") or []:
             if isinstance(消息项, dict) and isinstance(消息项.get("media"), dict):
-                from 功能文件.管理功能.基础功能 import 图床媒体归档
+                from 功能文件.管理功能.基础功能.媒体归档 import 图床媒体归档
                 媒体 = 图床媒体归档.构造网页媒体字段(消息项["media"])
                 消息项["media"] = 消息记录.清理网页媒体内部字段(媒体)
         return _编码消息响应(结果, appid)
@@ -4696,7 +4696,7 @@ async def _处理消息历史(request: web.Request) -> web.Response:
     ):
         return _控制台错误(400, "会话参数无效")
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         正文 = await _合并查询消息历史(
             会话标识, 类型, before_date, limit, before_id, appid, 引用标识, after_id, 历史窗口,
@@ -4721,7 +4721,7 @@ async def _处理消息事件(request: web.Request) -> web.StreamResponse:
         return web.Response(status=401, text="Unauthorized")
     当前任务: asyncio.Task[Any] | None = None
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         队列 = 消息记录.订阅消息事件()
         if 队列 is None:
@@ -4786,7 +4786,7 @@ async def _处理消息WebSocket(request: web.Request) -> web.StreamResponse:
         return web.Response(status=403, text="Forbidden")
     当前任务: asyncio.Task[Any] | None = None
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         队列 = 消息记录.订阅消息事件()
         if 队列 is None:
@@ -4863,7 +4863,7 @@ async def _处理消息发送(request: web.Request) -> web.Response:
         内容 = str(数据.get("content") or "")
         if not 会话标识 or len(会话标识) > 200:
             return _控制台错误(400, "会话参数无效")
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         发送处理已调用 = True
         结果 = await 消息记录.发送消息(
@@ -4931,7 +4931,7 @@ async def _处理消息撤回(request: web.Request) -> web.Response:
     if not 会话标识 or not 消息ID:
         return _控制台错误(400, "参数无效")
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         结果 = await 消息记录.撤回消息(
             会话标识,
@@ -4963,7 +4963,7 @@ async def _处理消息禁言(request: web.Request) -> web.Response:
     if not 会话标识 or not 成员标识:
         return _控制台错误(400, "参数无效")
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         结果 = await 消息记录.禁言群成员(会话标识, 成员标识, 分钟数, str((数据 or {}).get("appid") or ""))
         if not 结果.get("ok"):
@@ -4982,7 +4982,7 @@ def _读取网页群状态快照(
     类型: str, 会话标识: str, appid: str = "", 强制: bool = False,
 ) -> dict[str, Any]:
     """状态读取不等待官方接口；未取得资料时明确返回 pending。"""
-    from 功能文件.管理功能.基础功能 import 消息记录
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
     会话标识, appid = 消息记录._网页群状态作用域(会话标识, appid)
     if not 消息记录.群会话允许查询资料(会话标识, appid):
@@ -5120,7 +5120,7 @@ async def _处理消息解除禁言(request: web.Request) -> web.Response:
     if not 会话标识 or not 成员标识:
         return _控制台错误(400, "参数无效")
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         结果 = await 消息记录.解除群成员禁言(会话标识, 成员标识, appid)
         if not 结果.get("ok"):
@@ -5148,7 +5148,7 @@ async def _处理消息置顶(request: web.Request) -> web.Response:
     if not 会话标识 or 类型 not in {"group", "user"} or (appid and not re.fullmatch(r"[0-9]{4,32}", appid)):
         return _控制台错误(400, "参数无效")
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         if not await _控制台线程执行(消息记录.设置会话置顶, 会话标识, 置顶, 类型, appid):
             return _控制台错误(409, "数据库未保存，会话置顶未生效")
@@ -5171,7 +5171,7 @@ async def _处理消息已读(request: web.Request) -> web.Response:
     if not 会话标识 or 类型 not in {"group", "user"} or (appid and not re.fullmatch(r"[0-9]{4,32}", appid)):
         return _控制台错误(400, "参数无效")
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         消息记录.设置会话已读(会话标识, 类型, appid)
         # 已读值已进入消息记录后台队列；不要让浏览器等待 MySQL 提交，
@@ -5238,7 +5238,7 @@ async def _读取群设置请求(
     ):
         return None, _群设置错误(400, "群聊参数无效")
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         已知会话 = 消息记录._读取作用域会话缓存(群标识, "group", appid)
     except Exception as exc:
@@ -5302,7 +5302,7 @@ async def _调用群设置业务(
             }.get(原因, 失败提示) if isinstance(原因, str) else 失败提示
             错误码 = 结果.get("code")
             if type(错误码) is int:
-                from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方错误说明
+                from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方错误说明
                 阶段 = {"获取群成员列表": "group_members", "获取群成员信息": "group_member", "批量移除群成员": "group_remove", "获取群黑名单": "group_blacklist_get", "批量添加群黑名单": "group_blacklist_set", "批量移除群黑名单": "group_blacklist_set"}.get(函数名, "")
                 受控提示 = 获取QQ官方错误说明(错误码, 阶段)
             logger.warning(
@@ -5418,7 +5418,7 @@ async def _处理群备注(request: web.Request) -> web.Response:
     ):
         return _群设置错误(400, "备注参数无效")
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         if 操作 == "get":
             结果 = {
@@ -5453,7 +5453,7 @@ async def _处理私聊资料刷新(request: web.Request) -> web.Response:
     if not 标识 or len(标识) > 128 or 类型 != "user":
         return _控制台错误(400, "私聊参数无效")
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         仅补缺名 = (数据 or {}).get("only_missing") is True
         结果 = await 消息记录.刷新私聊资料(标识, request["机器人AppID"], 仅补缺名=仅补缺名)
@@ -5473,7 +5473,7 @@ async def _处理群信息刷新(request: web.Request) -> web.Response:
     if not 会话标识:
         return _控制台错误(400, "会话参数无效")
     try:
-        from 功能文件.管理功能.基础功能 import 消息记录
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
         # 网页按钮表示管理员明确要求更新，忽略 24 小时缓存和失败冷却。
         结果 = await 消息记录.刷新群信息(

@@ -31,7 +31,7 @@ try:
 except ImportError:
     logger = logging.getLogger(__name__)
 
-from 功能文件.管理功能.基础功能 import 文件缓存 as 文件缓存工具
+from 功能文件.管理功能.基础功能.数据存储 import 文件缓存 as 文件缓存工具
 from 功能文件.管理功能.小说功能.小说 import 番茄小说
 from 功能文件.管理功能.网盘功能 import 小说网盘
 

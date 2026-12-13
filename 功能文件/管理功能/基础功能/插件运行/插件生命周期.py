@@ -10,7 +10,11 @@ from typing import Any
 
 from astrbot.api import logger
 
-from . import QQ官方频率限制, QQ官方交互桥, 文件缓存, 权限工具, 消息日志防护, 消息记录, 机器人作用域, 图床媒体归档
+from 功能文件.管理功能.基础功能.QQ官方 import QQ官方频率限制, QQ官方交互桥
+from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
+from 功能文件.管理功能.基础功能.插件运行 import 权限工具, 机器人作用域
+from 功能文件.管理功能.基础功能.消息管理 import 消息日志防护, 消息记录
+from 功能文件.管理功能.基础功能.媒体归档 import 图床媒体归档
 from 功能文件.页面功能 import Bridge控制台, 帮助网页
 from 功能文件.管理功能.网盘功能 import 小说网盘
 from 功能文件.管理功能.小说功能.功能 import 小说下载任务, 小说功能开关, 平台隔离执行
@@ -225,7 +229,7 @@ async def 启动插件(
                 _当前句柄["plugin"] = 插件实例
             return _当前句柄
         await 停止插件(_当前句柄)
-    from . import 帮助功能
+    from 功能文件.管理功能.基础功能.基础指令 import 帮助功能
 
     开始 = time.monotonic()
     句柄 = {"context": 上下文, "config": 配置, "version": 版本, "plugin": 插件实例, "stopped": False,

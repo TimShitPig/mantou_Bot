@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import aiohttp
 from astrbot.api import logger
-from 功能文件.管理功能.基础功能 import 消息记录
-from 功能文件.管理功能.基础功能.QQ官方频率限制 import QQ官方限流错误
+from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方频率限制 import QQ官方限流错误
 from 功能文件.管理功能.群聊功能 import 群管功能
 
 
@@ -110,7 +110,7 @@ def _事件通道(event):
 
 
 def _受控失败(chat_id, appid, stage, status=None, code=None, error_type="response"):
-    from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方错误说明, 获取QQ官方HTTP说明
+    from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方错误说明, 获取QQ官方HTTP说明
     if code == 11253 or (stage == "remove" and code == 40103011):
         原因, 状态 = "api_permission", 403
     elif stage == "remove" and code == 40103012:
@@ -130,7 +130,7 @@ def _受控失败(chat_id, appid, stage, status=None, code=None, error_type="res
 
 
 def _整数错误码(响应):
-    from 功能文件.管理功能.基础功能.QQ官方错误 import 获取QQ官方错误码
+    from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方错误码
     for 字段 in ("err_code", "code"):
         值 = 响应.get(字段)
         if 值 in (None, ""):
@@ -203,7 +203,7 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
     except 群管功能.QQ官方群操作错误 as exc:
         return _错误(exc.reason, exc.message, 403)
     except Exception as exc:
-        from 功能文件.管理功能.基础功能.QQ官方错误 import 提取QQ官方错误字段
+        from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 提取QQ官方错误字段
         字段 = 提取QQ官方错误字段(exc)
         码 = 字段["err_code"] or 字段["code"]
         状态 = int(字段["http_status"]) if 字段["http_status"] else None
@@ -446,7 +446,7 @@ async def _执行批量移除(chat_id, appid, http, member_openids, add_to_membe
         except asyncio.CancelledError:
             raise
         except Exception as 异常:
-            from 功能文件.管理功能.基础功能.QQ官方错误 import 提取QQ官方错误字段, 获取QQ官方异常说明
+            from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 提取QQ官方错误字段, 获取QQ官方异常说明
 
             if isinstance(异常, 群管功能.QQ官方群操作错误) and 异常.reason != "identity_unknown":
                 return _错误(异常.reason, 异常.message, 403)

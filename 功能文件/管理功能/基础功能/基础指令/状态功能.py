@@ -8,8 +8,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from 功能文件.管理功能.基础功能.权限工具 import 是群文件清理管理员
-from 功能文件.管理功能.基础功能.运行状态数据库 import 检查运行状态数据库
+from 功能文件.管理功能.基础功能.插件运行.权限工具 import 是群文件清理管理员
+from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 检查运行状态数据库
 
 上次系统CPU采样: tuple[int, int] | None = None
 框架版本缓存: str | None = None

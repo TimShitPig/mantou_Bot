@@ -435,7 +435,7 @@ async def _上传文件() -> Any:
         return _json包装({"http_status": 400, "body": {"ok": False, "error": "缺少上传文件"}})
     if len(_UPLOADS) >= 128:
         return _json包装({"http_status": 429, "body": {"ok": False, "error": "上传队列繁忙"}})
-    cache = importlib.import_module("功能文件.管理功能.基础功能.文件缓存")
+    cache = importlib.import_module("功能文件.管理功能.基础功能.数据存储.文件缓存")
     path = cache.创建临时缓存文件("astrbot-view-upload-", ".upload")
     try:
         await upload.save(path)
