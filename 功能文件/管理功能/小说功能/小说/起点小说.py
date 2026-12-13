@@ -1058,7 +1058,8 @@ class 异步起点客户端:
 
         # 解密失败是唯一会重发的情形：服务端在大包请求里会给少数章下发另一种
         # 密文形态（实测同一章单独请求时改用已知变体、可 100% 解开），重发即换发。
-        # 最多 3 轮、轮间退避：实测单轮重发仍会剩 1~2 章，两三轮基本清零。
+        # 失败章**打包成一个多章请求**重发（不是逐章），最多 3 轮、轮间退避：
+        # 实测 20 章失败时，1 次请求就全部解开，没必要发 20 次。
         # 限流/无权益/业务码一律不重试（见 处理一批 的 except 分支）。
         if 待补 and not risk_state["blocked"]:
             for 轮次 in range(1, 4):
@@ -1066,10 +1067,11 @@ class 异步起点客户端:
                     break
                 重发列表 = sorted(待补, key=lambda c: ids.index(c) if c in ids else 0)
                 待补.clear()
-                logger.info("起点整本下载：第 %d 轮重发 %d 章（解密失败）",
+                logger.info("起点整本下载：第 %d 轮重发 %d 章（解密失败，单批请求）",
                             轮次, len(重发列表))
-                await asyncio.gather(
-                    *(处理一批([cid]) for cid in 重发列表), return_exceptions=True)
+                # 按批大小切片，失败章多时也只发必要的几个请求。
+                for i in range(0, len(重发列表), 批大小):
+                    await 处理一批(重发列表[i:i + 批大小])
                 if 待补:
                     await asyncio.sleep(1.0 * 轮次)
             if 待补:
