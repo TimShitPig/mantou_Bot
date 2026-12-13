@@ -2708,7 +2708,7 @@
       const msgHistoryRetryDelays = [300, 900];
       let msgHistoryEdgeIntent = null;
       const msgReturnLatest = {scope:'', pending:false};
-      const msgState = { selectedAppid:'', scopeGeneration:0, filter:'all', recalledOnly:false, search:'', chatId:'', chatType:'group', chatAppid:'', chatRemoved:false, chats:[], realtimeChats:new Map(), groupMembership:new Map(), messages:[], historyData:null, historyWindow:null, historyCache:new Map(), renderedChatId:'', messageRenderSignature:null, initialScrollChatId:'', positionToken:0, positionFrame:null, positionAbort:null, positionObserver:null, positionBody:null, positionTop:null, bottomFollowPaused:false, pendingNewMessages:0, historyRequest:0, historyOlderRequest:0, historyOlderLoading:false, historyScrollTop:0, historyScheduleFrame:null, historyScheduleToken:0, chatListRequest:0, chatListAbort:null, chatListPromise:null, chatListKey:'', chatListRendered:false, chatListServerLoaded:false, chatListComplete:false, chatListFailed:false, chatListTopPending:false, chatListScrollActive:false, chatListPointerActive:false, chatListScrollTimer:null, chatListPendingData:null, chatListRows:[], chatListOffsets:[0], chatListContentHeight:0, chatListRowHeight:52, chatListWindowStart:-1, chatListWindowEnd:-1, historyAbort:null, historyOlderAbort:null, readInFlight:new Set(), chatRenderTimer:null, chatRenderSignature:null, realtimeMessageTimer:null, realtimeMessageCount:0, realtimeToBottom:false, realtimeRenderChatId:'', quote:null, mute:{member:'',name:''}, mutes:new Map(), muteRequestAt:0, sendType:'text', sendMode:'default', muteMinutes:30, timer:null, muteTimer:null, eventSocket:null, eventSource:null, eventTransport:'', eventReconnect:null, eventRefreshTimer:null, eventKeys:new Set(), eventKeyOrder:[], eventKeyPrimaryIds:new Map(), adminByChat:new Map(), adminScanAttempted:new Set(), adminScanFailures:new Map(), adminCheckedAt:new Map(), adminRequestToken:0, lastRolesAt:0, lastRolesChatId:'', lastRolesAppid:'', botIsAdmin:false, botRole:'', adLoaded:false, adEnabled:false, adEditable:false, adLoading:false, adSaving:false, panSelectionData:null, panSelectionRequest:0, panSelectionLoading:false, panSelectionSaving:false, profiles:{}, pastedImage:null, pastedImageFile:null, pastedImageSource:'', composerAttachment:null, mediaData:null, mediaFile:null, mediaName:'', mediaType:0, mediaMime:'', composerSelection:null, sending:false, optimisticSends:new Map(), optimisticSeq:0, multi:false, selected:new Set(), ctxMsg:null, ctxUser:null };
+      const msgState = { selectedAppid:'', scopeGeneration:0, filter:'all', recalledOnly:false, search:'', chatId:'', chatType:'group', chatAppid:'', chatRemoved:false, chats:[], realtimeChats:new Map(), groupMembership:new Map(), messages:[], historyData:null, historyWindow:null, historyCache:new Map(), renderedChatId:'', messageRenderSignature:null, initialScrollChatId:'', positionToken:0, positionFrame:null, positionAbort:null, positionObserver:null, positionBody:null, positionTop:null, bottomFollowPaused:false, pendingNewMessages:0, historyRequest:0, historyOlderRequest:0, historyOlderLoading:false, historyScrollTop:0, chatListRequest:0, chatListAbort:null, chatListPromise:null, chatListKey:'', chatListRendered:false, chatListServerLoaded:false, chatListComplete:false, chatListFailed:false, chatListTopPending:false, chatListScrollActive:false, chatListPointerActive:false, chatListScrollTimer:null, chatListPendingData:null, chatListRows:[], chatListRowHeight:52, chatListWindowStart:-1, chatListWindowEnd:-1, historyAbort:null, historyOlderAbort:null, readInFlight:new Set(), chatRenderTimer:null, chatRenderSignature:null, realtimeMessageTimer:null, realtimeMessageCount:0, realtimeToBottom:false, realtimeRenderChatId:'', quote:null, mute:{member:'',name:''}, mutes:new Map(), muteRequestAt:0, sendType:'text', sendMode:'default', muteMinutes:30, timer:null, muteTimer:null, eventSocket:null, eventSource:null, eventTransport:'', eventReconnect:null, eventRefreshTimer:null, eventKeys:new Set(), eventKeyOrder:[], eventKeyPrimaryIds:new Map(), adminByChat:new Map(), adminScanAttempted:new Set(), adminScanFailures:new Map(), adminCheckedAt:new Map(), adminRequestToken:0, lastRolesAt:0, lastRolesChatId:'', lastRolesAppid:'', botIsAdmin:false, botRole:'', adLoaded:false, adEnabled:false, adEditable:false, adLoading:false, adSaving:false, panSelectionData:null, panSelectionRequest:0, panSelectionLoading:false, panSelectionSaving:false, profiles:{}, pastedImage:null, pastedImageFile:null, pastedImageSource:'', composerAttachment:null, mediaData:null, mediaFile:null, mediaName:'', mediaType:0, mediaMime:'', composerSelection:null, sending:false, optimisticSends:new Map(), optimisticSeq:0, multi:false, selected:new Set(), ctxMsg:null, ctxUser:null };
       const msgSearchInput = $('msg-search-input');
       const msgSearchToggle = $('msg-search-toggle');
       let msgSearchTimer = null;
@@ -2728,6 +2728,7 @@
       const msgReadAgain = new Set();
       const msgReadOverrides = new Map();
       const applyMsgReadOverride = (chat, snapshotId) => {
+        if (!msgReadOverrides.size) return chat;
         const scope = msgChatKey(chat);
         const override = msgReadOverrides.get(scope);
         if (!override) return chat;
@@ -3661,7 +3662,6 @@
         msgState.historyOlderRequest += 1;
         msgState.historyOlderLoading = false;
         discardMsgHistoryPrefetch();
-        msgState.historyScheduleToken += 1;
         msgState.initialScrollChatId = '';
         cancelMsgBottomPosition($('msg-body'), true);
         cancelMsgRealtimeMessageRender();
@@ -3951,8 +3951,7 @@
         msgMemberScopeGeneration += 1;
         msgMemberStateCache.clear();
         for (const key of ['historyAbort','historyOlderAbort','chatListAbort']) { msgState[key]?.abort(); msgState[key] = null; }
-        msgState.historyRequest += 1; msgState.historyOlderRequest += 1; msgState.chatListRequest += 1; msgState.historyScheduleToken += 1;
-        if (msgState.historyScheduleFrame != null) { cancelAnimationFrame(msgState.historyScheduleFrame); msgState.historyScheduleFrame = null; }
+        msgState.historyRequest += 1; msgState.historyOlderRequest += 1; msgState.chatListRequest += 1;
         cancelMsgQuoteJump(true); stopMsgGroupSnapshots(); cancelMsgRealtimeMessageRender(); closeComposerMentionPicker();
         if (autoScanAdminTimer) { clearTimeout(autoScanAdminTimer); autoScanAdminTimer = null; }
         if (msgState.chatRenderTimer) { clearTimeout(msgState.chatRenderTimer); msgState.chatRenderTimer = null; }
@@ -3962,11 +3961,11 @@
         hideMsgCtx();
         if (msgState.multi) exitMultiMode();
         Object.assign(msgState, {
-          selectedAppid:next, search:'', recalledOnly:false, chatId:'', chatType:'group', chatAppid:next, chatRemoved:false, chats:[], messages:[], profiles:{},
+          selectedAppid:next, filter:'all', search:'', recalledOnly:false, chatId:'', chatType:'group', chatAppid:next, chatRemoved:false, chats:[], messages:[], profiles:{},
           historyData:null, historyWindow:null, historyActiveScope:'', historyOlderLoading:false, renderedChatId:'', messageRenderSignature:null,
           initialScrollChatId:'', bottomFollowPaused:false, chatListPromise:null, chatListKey:'', chatListRendered:false, chatListServerLoaded:false, chatListComplete:false, chatListFailed:false,
           chatListTopPending:true, chatListScrollActive:false, chatListPointerActive:false, chatListPendingData:null,
-          chatListRows:[], chatListOffsets:[0], chatListContentHeight:0, chatListWindowStart:-1, chatListWindowEnd:-1, chatRenderSignature:null,
+          chatListRows:[], chatListWindowStart:-1, chatListWindowEnd:-1, chatRenderSignature:null,
           adminRequestToken:msgState.adminRequestToken + 1, lastRolesAt:0, lastRolesChatId:'', lastRolesAppid:'', botIsAdmin:false, botRole:'',
           panSelectionRequest:msgState.panSelectionRequest + 1, panSelectionData:null, panSelectionSaving:false, panSelectionLoading:false,
           adLoaded:false, adEnabled:false, adEditable:false, adLoading:false, adSaving:false, mute:{member:'',name:''}, mutes:new Map(), muteRequestAt:0,
@@ -3974,6 +3973,7 @@
         for (const key of ['realtimeChats','groupMembership','adminByChat','adminScanAttempted','adminScanFailures','adminCheckedAt']) msgState[key].clear();
         msgState.readInFlight.clear(); msgReadAgain.clear(); msgReadOverrides.clear();
         clearMsgNewMessages(); resetComposer(); resetMsgAdSwitch(); updateMsgPanSelector(); setMsgSearchOpen(false); syncMsgRecallFilter();
+        syncMsgFilterButtons();
         const body = $('msg-body');
         if (body) { cancelMsgBottomPosition(body, true); body.innerHTML = '<div class="msg-empty">请在左侧选择会话</div>'; }
         $('msg-head-name').textContent = '请选择会话'; $('msg-head-sub').textContent = '';
@@ -4237,7 +4237,9 @@
       const msgChatMatchesView = (chat) => {
         if (!msgInSelectedBot(chat)) return false;
         const type = String(chat.chat_type || 'group');
-        if (msgState.filter !== 'all' && msgState.filter !== type) return false;
+        const removedOnly = msgState.filter === 'removed';
+        if (removedOnly !== msgChatIsRemoved(chat)) return false;
+        if (!removedOnly && msgState.filter !== 'all' && msgState.filter !== type) return false;
         return !msgState.search || msgSearchMatches(chat.chat_id) || msgSearchMatches(chat.nickname) || msgSearchMatches(chat.remark)
           || (type === 'group' && (msgSearchMatches(chat.group_qq) || msgSearchMatches(chat.group_name)));
       };
@@ -4289,9 +4291,9 @@
         if (viewing && msgState.historyData) msgState.historyData = {...msgState.historyData, group_info:{...(msgState.historyData.group_info || {}), ...state}};
         return state;
       };
-      const msgChatIsRemoved = (chat) => String(chat?.chat_type || 'group') === 'user'
-        ? (String(chat?.friend_status || '').toLowerCase() === 'removed' || chat?.is_friend === false)
-        : readMsgGroupState(chat)?.membership_status === 'removed';
+      const msgChatIsRemoved = (chat) => chat?.chat_type === 'user'
+        ? (chat.friend_status ? chat.friend_status === 'removed' : chat.is_friend === false)
+        : (chat?.membership_status ? chat.membership_status === 'removed' : chat?.in_group === false);
       const msgChatRemovedText = (chat = {}) => {
         if (String(chat.chat_type || 'group') === 'user') return '对方已删除机器人好友';
         const state = readMsgGroupState(chat);
@@ -4319,7 +4321,9 @@
       const syncMsgFriendState = (chatId, incoming = {}, authoritative = false) => {
         chatId = String(chatId || '').trim();
         if (!chatId) return {};
-        const current = msgState.chats.find((chat) => String(chat.chat_id || '') === chatId && chat.chat_type === 'user');
+        const index = msgState.chats.findIndex((chat) => chat.chat_type === 'user'
+          && String(chat.chat_id || '') === chatId && msgInSelectedBot(chat));
+        const current = msgState.chats[index];
         const overlay = msgState.realtimeChats.get(msgScopeKey('user', chatId));
         const validOverlay = overlay?.chat_type === 'user' ? overlay : null;
         const viewing = msgState.chatId === chatId && msgState.chatType === 'user';
@@ -4331,7 +4335,10 @@
         let state = pickMsgFriendState(current, matches(validOverlay) ? validOverlay : {});
         state = pickMsgFriendState(state, history || {});
         if (matches(incoming)) state = pickMsgFriendState(state, incoming, authoritative);
-        msgState.chats = msgState.chats.map((chat) => String(chat.chat_id || '') === chatId && chat.chat_type === 'user' && matches(chat) ? {...chat, ...state} : chat);
+        if (current && matches(current)) {
+          msgState.chats[index] = {...current, ...state};
+          if (current.friend_status !== state.friend_status) scheduleMsgChatRender();
+        }
         const base = matches(validOverlay) ? validOverlay : current;
         if (base) msgState.realtimeChats.set(msgScopeKey('user', chatId), {...base, ...state});
         if (viewing) msgState.historyData = {...(msgState.historyData || {}), ...state};
@@ -4343,9 +4350,12 @@
         for (const chat of msgState.chats) {
           if (chat.chat_type === 'group' && msgInSelectedBot(chat)) currentGroups.set(msgChatKey(chat), chat);
         }
-        const byId = new Map((serverChats || []).filter(msgInSelectedBot).map((chat) => [msgChatKey(chat), {
-          ...chat, ...(chat.chat_type === 'group' ? syncMsgGroupState(chat.chat_id, chat, chat.appid, currentGroups) : {}),
-        }]));
+        const byId = new Map();
+        for (const chat of serverChats || []) {
+          if (!msgInSelectedBot(chat)) continue;
+          const state = chat.chat_type === 'group' ? syncMsgGroupState(chat.chat_id, chat, chat.appid, currentGroups) : null;
+          byId.set(msgChatKey(chat), state ? {...chat, ...state} : {...chat});
+        }
         const now = Math.floor(Date.now() / 1000);
         msgState.realtimeChats.forEach((overlay, chatKey) => {
           const chatId = String(overlay.chat_id || '');
@@ -4437,7 +4447,6 @@
           });
         }
         return [...byId.values()].map((chat) => applyMsgReadOverride(chat, snapshotId)).sort((left, right) =>
-          Number(msgChatIsRemoved(left)) - Number(msgChatIsRemoved(right)) ||
           Number(Boolean(right.pinned)) - Number(Boolean(left.pinned)) ||
           Number(right.last_ts || 0) - Number(left.last_ts || 0)
         );
@@ -4446,19 +4455,14 @@
         const id = String(chatId || '');
         if (!id) return false;
         const scope = msgScopeKey(chatType, id, appid);
-        let changed = false;
-        msgState.chats = msgState.chats.map((chat) => {
-          if (String(chat.chat_id || '') !== id || chat.chat_type !== chatType || String(chat.appid || '').trim() !== String(appid || '').trim() || Number(chat.unread || 0) <= 0) return chat;
-          changed = true;
-          return {...chat, unread:0};
-        });
-        msgState.chatListRows = msgState.chatListRows.map((row) => {
-          const chat = row.kind === 'chat' ? row.chat : null;
-          if (!chat || String(chat.chat_id || '') !== id || chat.chat_type !== chatType
-            || String(chat.appid || '').trim() !== String(appid || '').trim() || Number(chat.unread || 0) <= 0) return row;
-          return {...row, chat:{...chat, unread:0}};
-        });
-        const existing = msgState.realtimeChats.get(scope) || msgState.chats.find((chat) => String(chat.chat_id || '') === id && chat.chat_type === chatType && String(chat.appid || '').trim() === String(appid || '').trim());
+        const matches = (chat) => chat.chat_type === chatType && String(chat.chat_id || '') === id
+          && String(chat.appid || '').trim() === appid;
+        const current = msgState.chats.find(matches);
+        const visible = msgState.chatListRows.find(matches);
+        const changed = Number(current?.unread || 0) > 0;
+        if (current) current.unread = 0;
+        if (visible) visible.unread = 0;
+        const existing = msgState.realtimeChats.get(scope) || current;
         if (existing) msgState.realtimeChats.set(scope, {...existing, unread:0});
         document.querySelectorAll('[data-msg-chat]').forEach((node) => {
           if (node.dataset.msgKey === scope) node.querySelector('.msg-chat-badge')?.remove();
@@ -4699,10 +4703,8 @@
           }
         }, {root:$('msg-chats'), rootMargin:'96px 0px'})
         : null;
-      const renderMsgChatRow = (item, top) => {
-        const placement = `position:absolute;top:${top}px;left:0;right:0;height:${item.height}px;`;
-        if (item.kind === 'divider') return `<div class="msg-chat-divider" style="${placement}" data-msg-list-render-key="divider:${item.type}" role="separator">${item.type === 'user' ? '已删除好友' : '已移除群聊'}</div>`;
-        const chat = item.chat;
+      const renderMsgChatRow = (chat, top, height) => {
+        const placement = `position:absolute;top:${top}px;left:0;right:0;height:${height}px;`;
         const avatarSource = chat.chat_type === 'group'
           ? (chat.group_avatar || chat.group_avatar_url || '')
           : (chat.avatar || chat.avatar_url || '');
@@ -4714,9 +4716,9 @@
         const viewingAtBottom = viewing && !msgState.recalledOnly && !$('page-messages')?.hidden && msgState.pendingNewMessages === 0 && msgBodyNearBottom($('msg-body'));
         const unread = viewingAtBottom ? 0 : Number(chat.unread || 0);
         if (viewingAtBottom && Number(chat.unread || 0) > 0) queueMicrotask(() => markMsgRead(chat.chat_id, false, chat.chat_type, chat.appid));
-        const removedText = msgChatRemovedText(chat);
+        const removedText = removed ? msgChatRemovedText(chat) : '';
         let preview = removed ? removedText : (chatListPreview(chat.last_content) || '（无文本内容）');
-        if (msgState.search && !removed) {
+        if (msgState.search) {
           if (msgSearchMatches(chat.chat_id)) preview = `${chat.chat_type === 'group' ? '群 ID' : '用户 ID'}：${chat.chat_id}`;
           else if (chat.chat_type === 'group' && msgSearchMatches(chat.group_qq)) preview = `群号：${chat.group_qq}`;
         }
@@ -4731,25 +4733,15 @@
         const node = $('msg-chats');
         const rows = msgState.chatListRows;
         if (!node || !rows.length) return;
-        const offsets = msgState.chatListOffsets;
         const rowHeight = msgState.chatListRowHeight;
         const viewport = Math.max(0, node.clientHeight);
         if (!viewport) return;
         const paddingTop = Number.parseFloat(window.getComputedStyle(node).paddingTop) || 0;
         const scrollTop = Math.max(0, node.scrollTop - paddingTop);
-        const lowerBound = (value) => {
-          let low = 0;
-          let high = offsets.length;
-          while (low < high) {
-            const middle = (low + high) >> 1;
-            if (offsets[middle] < value) low = middle + 1;
-            else high = middle;
-          }
-          return low;
-        };
+        // 平铺列表的行高统一，直接算可视区，无需为每条会话建立偏移表。
         const overscan = Math.max(8, Math.ceil(viewport / rowHeight));
-        const firstVisible = Math.min(rows.length - 1, Math.max(0, lowerBound(scrollTop) - 1));
-        const lastVisible = Math.min(rows.length, lowerBound(scrollTop + viewport) + 1);
+        const firstVisible = Math.min(rows.length - 1, Math.floor(scrollTop / rowHeight));
+        const lastVisible = Math.min(rows.length, Math.ceil((scrollTop + viewport) / rowHeight) + 1);
         const margin = Math.floor(overscan / 2);
         if (msgState.chatListWindowStart >= 0
           && msgState.chatListWindowStart <= Math.max(0, firstVisible - margin)
@@ -4762,11 +4754,18 @@
           track = document.createElement('div');
           track.className = 'msg-chat-list-track';
           node.replaceChildren(track);
+          msgState.chatRenderSignature = null;
         }
-        track.style.height = `${msgState.chatListContentHeight}px`;
+        track.style.height = `${rows.length * rowHeight}px`;
         const visibleRows = rows.slice(start, end)
-          .map((row, index) => renderMsgChatRow(row, offsets[start + index] || 0))
+          .map((chat, index) => renderMsgChatRow(chat, (start + index) * rowHeight, rowHeight))
           .join('');
+        // 只比较窗口中的最终内容，屏外更新已保存在 chatListRows，滚入时再生成 DOM。
+        if (msgState.chatRenderSignature === visibleRows) {
+          msgState.chatListWindowStart = start;
+          msgState.chatListWindowEnd = end;
+          return;
+        }
         const template = document.createElement('template');
         template.innerHTML = visibleRows;
         const retained = new Set(Array.from(template.content.children, (row) => row.dataset.msgListRenderKey));
@@ -4774,6 +4773,7 @@
           if (!retained.has(row.dataset.msgListRenderKey)) row.remove();
         });
         reconcileMsgDomChildren(track, template.content);
+        msgState.chatRenderSignature = visibleRows;
         if (msgChatAvatarObserver) {
           msgChatAvatarObserver.disconnect();
           track.querySelectorAll('img[data-avatar-list-src]:not([src])')
@@ -4830,7 +4830,7 @@
         };
         let anchorChatId = '';
         let anchorOffset = 0;
-        if (!forceListTop) {
+        if (!forceListTop && !wasAtListTop) {
           const contentTop = listContentTop();
           const anchor = Array.from(node.querySelectorAll('[data-msg-chat]'))
             .find((item) => item.getBoundingClientRect().bottom > contentTop);
@@ -4887,81 +4887,32 @@
         const chats = msgState.chats;
         const visibleChats = chats.filter(msgChatMatchesView);
         const rowHeight = getMsgChatRowHeight(node);
-        // 手动切换展示条件时直接重建可视窗口，不为每次输入拼接整表摘要。
-        const chatRenderSignature = !data ? null : [msgState.filter, msgState.search, msgState.chatListComplete, msgState.chatListFailed, rowHeight].join(':') + '|' + visibleChats.map((chat) => {
-          // 普通摘要只在虚拟窗口内解析。提及依赖当前昵称，仍按展示值判断资料是否更新。
-          const text = String(chat.last_content || '').slice(0, 512);
-          const preview = /<@|<qqbot-at-user/i.test(text) ? chatListPreview(text) : text;
-          return [
-            chat.chat_id,
-            chat.chat_type,
-            chat.nickname || '',
-            chat.remark || '',
-            msgState.search ? chat.group_qq : '',
-            preview,
-            chat.last_ts,
-            chat.last_time || '',
-            chat.unread,
-            chat.msg_count,
-            chat.pinned ? 1 : 0,
-            chat.is_admin ? 1 : 0,
-            chat.friend_status,
-            chat.friend_checked_at,
-            chat.is_friend === null ? 'unknown' : chat.is_friend === false ? 0 : 1,
-            chat.membership_status,
-            chat.membership_revision,
-            chat.membership_source,
-            chat.membership_dismiss === null ? 'unknown' : chat.membership_dismiss === true ? 1 : chat.membership_dismiss === false ? 0 : 'unknown',
-            chat.in_group === false ? 0 : 1,
-            chat.group_avatar || chat.group_avatar_url || (chat.chat_type === 'group' ? '' : (chat.avatar || chat.avatar_url || '')),
-          ].join(':');
-        }).join('|');
-        if (data && msgState.chatRenderSignature === chatRenderSignature) {
-          if (forceListTop) {
-            node.scrollTop = 0;
-            if (msgState.chatListServerLoaded) msgState.chatListTopPending = false;
-          }
-          renderMsgChatVirtualWindow();
-          scheduleAutoScanAdminGroups(10000);
-          return;
-        }
-        msgState.chatRenderSignature = chatRenderSignature;
         msgState.chatListRendered = true;
         if (!visibleChats.length) {
           msgChatAvatarObserver?.disconnect();
           msgState.chatListRows = [];
-          msgState.chatListOffsets = [0];
-          msgState.chatListContentHeight = 0;
+          msgState.chatRenderSignature = null;
           msgState.chatListWindowStart = -1;
           msgState.chatListWindowEnd = -1;
-          const incomplete = msgState.search && !msgState.chatListComplete;
-          const hint = incomplete ? (msgState.chatListFailed ? '部分会话加载失败' : '正在搜索全部会话…')
-            : (msgState.search || chats.length ? '没有匹配的会话' : '暂无消息会话，机器人收到消息后会出现在这里');
+          const removedOnly = msgState.filter === 'removed';
+          const incomplete = !msgState.chatListComplete && (msgState.search || msgState.filter !== 'all');
+          let hint = msgState.search ? '没有匹配的会话' : removedOnly ? '暂无已移除会话'
+            : chats.length ? '暂无可显示的会话' : '暂无消息会话，机器人收到消息后会出现在这里';
+          if (incomplete) hint = msgState.chatListFailed ? '部分会话加载失败'
+            : msgState.search ? '正在搜索全部会话…' : '正在加载会话…';
           node.innerHTML = `<div class="msg-empty" role="status">${hint}</div>`;
           if (incomplete && msgState.chatListFailed) addMsgChatsRetry(node);
           settleListScroll();
           return;
         }
-        const rows = [];
-        const removedSections = new Set();
-        visibleChats.forEach((chat) => {
-          const type = String(chat.chat_type || 'group');
-          if (msgChatIsRemoved(chat) && !removedSections.has(type)) {
-            rows.push({kind:'divider', type, height:28});
-            removedSections.add(type);
-          }
-          rows.push({kind:'chat', chat, height:rowHeight});
-        });
         msgState.chatListRowHeight = rowHeight;
-        msgState.chatListRows = rows;
+        msgState.chatListRows = visibleChats;
         msgState.chatListWindowStart = -1;
         msgState.chatListWindowEnd = -1;
-        msgState.chatListOffsets = [0];
-        rows.forEach((row) => msgState.chatListOffsets.push(msgState.chatListOffsets[msgState.chatListOffsets.length - 1] + row.height));
-        msgState.chatListContentHeight = msgState.chatListOffsets[msgState.chatListOffsets.length - 1] || 0;
+        if (forceListTop && previousTop) node.scrollTop = 0;
         if (!forceListTop && !wasAtListTop && anchorChatId) {
-          const anchorIndex = rows.findIndex((row) => row.kind === 'chat' && msgChatKey(row.chat) === anchorChatId);
-          if (anchorIndex >= 0) node.scrollTop = Math.max(0, msgState.chatListOffsets[anchorIndex] - anchorOffset);
+          const anchorIndex = visibleChats.findIndex((chat) => msgChatKey(chat) === anchorChatId);
+          if (anchorIndex >= 0) node.scrollTop = Math.max(0, anchorIndex * rowHeight - anchorOffset);
         }
         renderMsgChatVirtualWindow();
         settleListScroll();
@@ -4988,7 +4939,8 @@
           });
           node.addEventListener('pointerdown', (event) => {
             const row = chatRowFor(event);
-            if (row && event.pointerType === 'touch' && event.isPrimary) queueMsgOpeningPrefetch(row);
+            // 鼠标主键按下就读首屏，触摸仍等待停留，避免滑动列表时发起请求。
+            if (row && event.isPrimary && event.button === 0) queueMsgOpeningPrefetch(row, event.pointerType !== 'touch');
           }, {passive:true});
           node.addEventListener('pointercancel', () => stopMsgOpeningIntent(), {passive:true});
           node.addEventListener('contextmenu', (e) => {
@@ -5016,7 +4968,7 @@
               if (!msgMatchesCurrent(chatType, chatId, appid)) {
                 selectMsgChat(chat);
                 if (!msgMatchesCurrent(chatType, chatId, appid)) return;
-                scheduleMsgHistoryLoad(chatId);
+                void loadMsgHistory(false, false, false, true);
               }
               openMsgClear({chatOnly:true});
             }});
@@ -5040,7 +4992,7 @@
               nickname: chatId,
             };
             selectMsgChat(chat);
-            scheduleMsgHistoryLoad(chatId);
+            void loadMsgHistory(false, false, false, true);
             markMsgRead(chatId, true, chatType, el.dataset.msgAppid);
           });
         }
@@ -5080,7 +5032,7 @@
         }
         // 切换会话时立即失效旧的管理员请求，避免旧群响应把当前群标成红色。
         msgState.adminRequestToken = Number(msgState.adminRequestToken || 0) + 1;
-        // 选中会话时立刻使旧历史请求失效，避免旧响应在下一帧前覆盖新会话。
+        // 选中会话时立刻使旧历史请求失效，避免迟到响应覆盖新会话。
         // 最新消息与“加载更早消息”使用独立请求，轮询不能取消用户的上翻页。
         if (msgState.historyAbort) {
           msgState.historyAbort.abort();
@@ -5150,25 +5102,6 @@
         updateMsgPanSelector();
         if (chatType === 'user') maybeRefreshMsgPrivateProfile(chat);
       };
-      const scheduleMsgHistoryLoad = (chatId) => {
-        const id = String(chatId || '').trim();
-        const scope = msgScopeKey(msgState.chatType, id, msgState.chatAppid);
-        if (!id) return;
-        msgState.historyScheduleToken = Number(msgState.historyScheduleToken || 0) + 1;
-        const token = msgState.historyScheduleToken;
-        if (msgState.historyScheduleFrame != null) {
-          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(msgState.historyScheduleFrame);
-          else clearTimeout(msgState.historyScheduleFrame);
-          msgState.historyScheduleFrame = null;
-        }
-        const run = () => {
-          msgState.historyScheduleFrame = null;
-          if (token !== msgState.historyScheduleToken || msgScopeKey(msgState.chatType, msgState.chatId, msgState.chatAppid) !== scope) return;
-          void loadMsgHistory(false, false, false, true);
-        };
-        if (typeof requestAnimationFrame === 'function') msgState.historyScheduleFrame = requestAnimationFrame(run);
-        else msgState.historyScheduleFrame = setTimeout(run, 0);
-      };
       $('msg-lightbox-close')?.addEventListener('click', () => closeMsgLightbox());
       $('msg-lightbox')?.addEventListener('click', (e) => { if (e.target === $('msg-lightbox') || e.target === $('msg-lightbox-img')) closeMsgLightbox(); });
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMsgLightbox(); });
@@ -5189,7 +5122,7 @@
       };
       const loadMsgChats = (force = false) => {
         if (!msgState.selectedAppid) return loadBotProfile().then(() => msgState.selectedAppid ? loadMsgChats(force) : undefined);
-        const params = {appid:msgState.selectedAppid, filter:'all', page:1};
+        const params = {appid:msgState.selectedAppid, filter:'snapshot', page:1};
         const paramsKey = JSON.stringify(params);
         if (!force && msgState.chatListPromise && msgState.chatListKey === paramsKey) return msgState.chatListPromise;
         const requestId = Number(msgState.chatListRequest || 0) + 1;
@@ -5260,7 +5193,7 @@
               node.innerHTML = `<div class="msg-empty" role="status">${esc(error.message || '消息会话加载失败')}</div>`;
               addMsgChatsRetry(node);
             } else {
-              if (msgState.chatListFailed && msgState.search) renderMsgChats();
+              if (msgState.chatListFailed && (msgState.search || msgState.filter !== 'all')) renderMsgChats();
               toast(error.message || '消息会话加载失败');
             }
           }
@@ -5291,12 +5224,6 @@
         if (msgState.realtimeMessageTimer) { clearTimeout(msgState.realtimeMessageTimer); msgState.realtimeMessageTimer = null; }
         msgState.realtimeMessageCount = 0; msgState.realtimeToBottom = false; msgState.realtimeRenderChatId = '';
         msgState.historyOlderLoading = false;
-        msgState.historyScheduleToken = Number(msgState.historyScheduleToken || 0) + 1;
-        if (msgState.historyScheduleFrame != null) {
-          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(msgState.historyScheduleFrame);
-          else clearTimeout(msgState.historyScheduleFrame);
-          msgState.historyScheduleFrame = null;
-        }
         if (msgState.chatListAbort) { msgState.chatListAbort.abort(); msgState.chatListAbort = null; }
         msgState.chatListPromise = null;
         msgState.chatListKey = '';
@@ -5437,9 +5364,8 @@
         msgState.chatListScrollActive = false; msgState.chatListPointerActive = false;
         if (msgState.chatRenderTimer) clearTimeout(msgState.chatRenderTimer); msgState.chatRenderTimer = null;
         if (msgState.chatId && affects(msgState.chatType, msgState.chatId, msgState.chatAppid)) {
-          msgState.historyRequest += 1; msgState.historyOlderRequest += 1; msgState.historyScheduleToken += 1;
+          msgState.historyRequest += 1; msgState.historyOlderRequest += 1;
           for (const key of ['historyAbort','historyOlderAbort']) { msgState[key]?.abort(); msgState[key] = null; }
-          if (msgState.historyScheduleFrame != null) cancelAnimationFrame(msgState.historyScheduleFrame); msgState.historyScheduleFrame = null;
           discardMsgHistoryPrefetch();
           msgState.historyOlderLoading = false; msgState.historyActiveScope = '';
           cancelMsgQuoteJump(true); cancelMsgRealtimeMessageRender(); closeMsgLightbox(); closeGroupSettings(); hideMsgCtx();
@@ -5852,7 +5778,8 @@
           ? `群聊 · ${msgState.chatId}${hasMemberCount ? ` · 群成员 ${gNum} 人` : ' · 人数未知'}${removed ? ` · ${msgChatRemovedText(groupState)}` : ''}`
           : `私聊 · ${msgState.chatId}${removed ? ' · 对方已删除机器人好友 · 保留聊天记录' : ''}`;
         $('msg-head-sub').textContent = msgState.chatType === 'group'
-          ? (removed ? msgChatRemovedText(groupState) : (hasMemberCount ? `${gNum}人` : '人数未知')) : '私聊';
+          ? (removed ? msgChatRemovedText(groupState) : (hasMemberCount ? `${gNum}人` : '人数未知'))
+          : (removed ? '对方已删除机器人好友' : '私聊');
         $('msg-head-sub').title = headDetails; nameEl.title = canOpenGroupInfo ? '查看群信息' : headDetails;
         $('msg-composer').hidden = removed;
         for (const id of ['msg-refresh-info','msg-remark','msg-group-settings-open']) $(id).hidden = msgState.chatType !== 'group' || removed;
@@ -8682,7 +8609,8 @@
         const chatType = String(payload.chat_type || message.chat_type || 'group');
         if (msgIsKnownCleared(message, chatType, chatId, payload.appid || message.appid)) return;
         const chatKey = msgScopeKey(chatType, chatId, payload.appid || message.appid);
-        const existing = msgState.realtimeChats.get(chatKey) || msgState.chats.find((chat) => msgChatKey(chat) === chatKey) || {};
+        const existing = msgState.realtimeChats.get(chatKey) || msgState.chats.find((chat) =>
+          chat.chat_type === chatType && String(chat.chat_id || '') === chatId && msgInSelectedBot(chat)) || {};
         const eventAppid = String(payload.appid || message.appid || existing.appid || '').trim();
         if (payload.chat_type && message.chat_type && String(payload.chat_type) !== String(message.chat_type)) return;
         if (payload.appid && message.appid && String(payload.appid).trim() !== String(message.appid).trim()) return;
@@ -8800,7 +8728,7 @@
         };
         msgState.realtimeChats.set(chatKey, overlay);
         if (friendChanged || contactNameChanged || isNewEvent || overlay.last_content !== existing.last_content || overlay.last_ts !== existing.last_ts
-          || !msgState.chats.some((chat) => msgChatKey(chat) === chatKey)) {
+          || !msgState.chats.some((chat) => chat.chat_type === chatType && String(chat.chat_id || '') === chatId && msgInSelectedBot(chat))) {
           scheduleMsgChatRender();
         }
         if (!isViewing) return;
@@ -8914,7 +8842,7 @@
         clearTimeout(entry.timer);
         entry.controller.abort();
       };
-      const queueMsgOpeningPrefetch = (row) => {
+      const queueMsgOpeningPrefetch = (row, immediate = false) => {
         const {msgChat:chatId, msgType:chatType, msgAppid:appid} = row.dataset;
         if (!chatId || !['group', 'user'].includes(chatType) || !appid || appid !== msgState.selectedAppid
           || msgMatchesCurrent(chatType, chatId, appid) || groupSettingsState.mutating
@@ -8922,10 +8850,9 @@
           || $('page-messages')?.hidden) return;
         const scope = msgScopeKey(chatType, chatId, appid);
         if (msgState.historyCache.get(scope)?.messages?.length || msgOpeningPrefetch.entry?.scope === scope
-          || msgOpeningPrefetch.pending?.scope === scope) return;
+          || (!immediate && msgOpeningPrefetch.pending?.scope === scope)) return;
         stopMsgOpeningIntent();
-        const pending = {row, scope, timer:0};
-        pending.timer = setTimeout(() => {
+        const start = () => {
           msgOpeningPrefetch.pending = null;
           if (!row.isConnected || appid !== msgState.selectedAppid || msgMatchesCurrent(chatType, chatId, appid)
             || groupSettingsState.mutating || document.visibilityState === 'hidden' || $('page-messages')?.hidden) return;
@@ -8939,8 +8866,9 @@
               data.chat_id === chatId && data.chat_type === chatType && String(data.appid || '') === appid
                 && data.recalled_only !== true ? data : null
             )).catch(() => null);
-        }, 80);
-        msgOpeningPrefetch.pending = pending;
+        };
+        if (immediate) start();
+        else msgOpeningPrefetch.pending = {row, scope, timer:setTimeout(start, 80)};
       };
       const takeMsgOpeningPrefetch = (scope) => {
         stopMsgOpeningIntent();
@@ -10005,12 +9933,22 @@
       };
       const refreshMsgChatView = () => {
         msgState.chatListTopPending = true;
+        stopMsgOpeningIntent();
         if (msgState.chatListServerLoaded || msgState.chats.length) renderMsgChats();
         else void loadMsgChats();
       };
-      $('msg-filter').querySelectorAll('[data-msg-filter]').forEach((el) => el.addEventListener('click', () => {
-        $('msg-filter').querySelectorAll('[data-msg-filter]').forEach((x) => x.classList.toggle('active', x === el));
+      const msgFilterButtons = $('msg-filter').querySelectorAll('[data-msg-filter]');
+      const syncMsgFilterButtons = () => {
+        msgFilterButtons.forEach((button) => {
+          const active = button.dataset.msgFilter === msgState.filter;
+          button.classList.toggle('active', active);
+          button.setAttribute('aria-pressed', String(active));
+        });
+      };
+      syncMsgFilterButtons();
+      msgFilterButtons.forEach((el) => el.addEventListener('click', () => {
         msgState.filter = el.dataset.msgFilter;
+        syncMsgFilterButtons();
         refreshMsgChatView();
       }));
       const applyMsgSearch = () => {
@@ -10073,7 +10011,7 @@
         clearMsgNewMessages();
         body.innerHTML = '<div class="msg-loading" role="status" aria-label="正在加载消息"><span></span><span></span><span></span></div>';
         body.scrollTop = 0;
-        scheduleMsgHistoryLoad(msgState.chatId);
+        void loadMsgHistory(false, false, false, true);
         scheduleMsgChatRender();
       });
       const msgHeadMenu = $('msg-head-menu-panel');

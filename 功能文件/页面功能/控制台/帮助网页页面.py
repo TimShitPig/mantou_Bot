@@ -73,10 +73,11 @@ from .帮助网页脚本 import 控制台脚本
               <button class="msg-panel-toggle msg-list-collapse" id="msg-list-collapse" type="button" aria-expanded="true" aria-label="收起会话列表" title="收起会话列表">‹</button>
               <div class="msg-list-head">
                 <div class="msg-list-tools">
-                  <div class="msg-filter" id="msg-filter" role="tablist" aria-label="消息过滤">
+                  <div class="msg-filter" id="msg-filter" role="group" aria-label="消息过滤">
                     <button type="button" data-msg-filter="all" class="active">全部</button>
                     <button type="button" data-msg-filter="group">群聊</button>
                     <button type="button" data-msg-filter="user">私聊</button>
+                    <button type="button" data-msg-filter="removed">已移除</button>
                   </div>
                   <button class="msg-panel-toggle msg-search-toggle" id="msg-search-toggle" type="button" aria-expanded="false" aria-controls="msg-search" aria-label="搜索会话" title="搜索群 ID 或用户 ID">
                     <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.75"/><path d="m16 16 5 5"/></svg>

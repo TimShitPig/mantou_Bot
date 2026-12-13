@@ -1461,7 +1461,11 @@ def _遍历作用域会话缓存() -> list[tuple[str, dict[str, Any]]]:
         if not isinstance(旧, dict):
             continue
         类型 = str(旧.get("chat_type") or "group")
-        应用列表 = {str(旧.get("appid") or "").strip()}
+        应用 = str(旧.get("appid") or "").strip()
+        # 正常收发的兼容入口与精确作用域共用对象，不必为枚举会话逐条扫描历史。
+        if 作用域消息缓存.get((应用, 类型, 标识)) is 旧:
+            continue
+        应用列表 = {应用}
         应用列表.update(str(项.get("appid") or "").strip() for 项 in (旧.get("messages") or []) if isinstance(项, dict))
         for 应用 in 应用列表:
             _读取作用域会话缓存(标识, 类型, 应用)
@@ -1508,8 +1512,8 @@ def _读取持久化未读数(会话标识: str) -> int:
         return 0
 
 
-def _读取全部持久化未读数() -> dict[str, int]:
-    """一次性读取全部会话未读数，避免聊天列表聚合时逐会话查库。"""
+def _读取全部持久化未读数(限定键: tuple[str, ...] | None = None) -> dict[str, int]:
+    """分页仅批量读取入选的键，全量刷新仍只查一次命名空间。"""
     try:
         from 功能文件.管理功能.基础功能.运行状态数据库 import (
             已配置运行状态数据库,
@@ -1518,14 +1522,20 @@ def _读取全部持久化未读数() -> dict[str, int]:
 
         if not 已配置运行状态数据库(当前插件配置):
             return {}
-        原始 = 读取运行状态命名空间(当前插件配置, 未读状态命名空间) or {}
+        if 限定键 is not None:
+            from 功能文件.管理功能.基础功能.运行状态数据库 import 批量读取运行状态值
+
+            查询项 = tuple((未读状态命名空间, 键) for 键 in 限定键)
+            记录 = 批量读取运行状态值(当前插件配置, 查询项)
+            原始 = {键: 记录.get((未读状态命名空间, 键), "0") for 键 in 限定键}
+        else:
+            原始 = 读取运行状态命名空间(当前插件配置, 未读状态命名空间) or {}
         结果 = {
             str(会话): max(0, int(值 or 0))
             for 会话, 值 in 原始.items()
             if str(会话 or "").strip()
         }
-        # 同一进程内最新状态可能仍在写库队列中，优先使用待写值，避免旧值回显。
-        结果.update({str(会话): max(0, int(值 or 0)) for 会话, 值 in _未读待写.items()})
+        # 聚合会话时按作用域优先取 _未读待写，这里无需复制跨机器人的待写表。
         return 结果
     except Exception as 异常:
         logger.debug("消息记录未读数批量读取失败：错误类型=%s", type(异常).__name__)
@@ -6528,13 +6538,13 @@ def _读取会话元数据项(表: dict[str, Any], 会话标识: str, 类型: st
 
 
 def 获取群备注(会话标识: str, appid: str = "") -> str:
-    数据 = _读取本地缓存文件()
+    数据 = _读取元数据快照()
     项 = _读取会话元数据项(数据.get("remarks") or {}, 会话标识, "group", appid) or {}
     return str(项.get("remark") or "")
 
 
 def 获取群QQ号(会话标识: str, appid: str = "") -> str:
-    数据 = _读取本地缓存文件()
+    数据 = _读取元数据快照()
     项 = _读取会话元数据项(数据.get("remarks") or {}, 会话标识, "group", appid) or {}
     return str(项.get("group_qq") or "")
 
@@ -6598,12 +6608,17 @@ _本地缓存时间: float = float(globals().get("_本地缓存时间", 0.0))
 
 
 def _读取本地缓存文件(强制刷新: bool = False) -> dict[str, Any]:
-    """读取置顶/备注/昵称元数据：优先 MySQL，未配置数据库时仅内存缓存。"""
+    """需要编辑元数据的调用方始终取得独立副本。"""
+    return copy.deepcopy(_读取元数据快照(强制刷新))
+
+
+def _读取元数据快照(强制刷新: bool = False) -> dict[str, Any]:
+    """只读快照。写入方在锁内整体替换字典，列表和历史只读取相应字段。"""
     global _本地缓存内存, _本地缓存时间
     with _元数据写入锁:
         now = time.time()
         if not 强制刷新 and _本地缓存内存 is not None and now - _本地缓存时间 < 5.0:
-            return copy.deepcopy(_本地缓存内存)
+            return _本地缓存内存
         try:
             if _消息存储 is not None:
                 元数据 = _消息存储.读取全部元数据()
@@ -6611,14 +6626,14 @@ def _读取本地缓存文件(强制刷新: bool = False) -> dict[str, Any]:
                 # 显示名计算都会重新建立数据库连接。
                 _本地缓存内存 = copy.deepcopy(元数据 or {})
                 _本地缓存时间 = time.time()
-                return copy.deepcopy(_本地缓存内存)
+                return _本地缓存内存
         except Exception as exc:
             logger.debug("消息记录 MySQL 元数据读取失败：错误类型=%s", type(exc).__name__)
             # 失败结果短暂缓存，避免同一请求内的会话循环触发 N+1 重试。
             if _本地缓存内存 is None:
                 _本地缓存内存 = {}
             _本地缓存时间 = time.time()
-        return copy.deepcopy(_本地缓存内存 or {})
+        return _本地缓存内存 or {}
 
 
 def _持久化元数据字段(字段名: str, 值: Any, 当前数据: dict[str, Any] | None = None) -> bool:
@@ -8270,7 +8285,8 @@ def 获取缓存的群信息(会话标识: str, appid: str = "") -> dict[str, An
     返回.pop("next_refresh_at", None)
     返回.setdefault("group_openid", 会话标识)
     返回.setdefault("appid", appid)
-    返回.setdefault("group_name", 获取群备注(会话标识, appid) or "")
+    if "group_name" not in 返回:
+        返回["group_name"] = 获取群备注(会话标识, appid) or ""
     返回.setdefault("group_finger_memo", "")
     返回.setdefault("group_class_text", "")
     返回.setdefault("group_tags", [])
@@ -8640,7 +8656,7 @@ def _聊天显示名(
 ) -> str:
     默认备注表 = 备注表 is None
     if 备注表 is None:
-        备注表 = _读取本地缓存文件().get("remarks") or {}
+        备注表 = _读取元数据快照().get("remarks") or {}
     if not isinstance(备注表, dict):
         备注表 = {}
     类型 = str(会话.get("chat_type") or "group")
@@ -8687,12 +8703,11 @@ def _聊天群成员状态(会话标识: str, 类型: str, appid: str = "") -> d
 
 
 def _聊天已移除(聊天: dict[str, Any]) -> bool:
-    """返回会话是否已确认机器人被移出群聊。"""
+    """只按已归一化的好友关系或机器人群状态区分已移除会话。"""
     if str(聊天.get("chat_type") or "group") != "group":
         return str(聊天.get("friend_status") or "") == "removed"
     状态 = str(聊天.get("membership_status") or "").strip().lower()
-    不在群 = 聊天.get("in_group") is False or str(聊天.get("in_group") or "").strip().lower() == "false"
-    return 状态 == "removed" or 不在群
+    return 状态 == "removed"
 
 
 def _会话列表头像(
@@ -8795,11 +8810,17 @@ def _数据库聚合聊天项(
         置顶键 = 作用域键
         if 作用域键 not in 置顶顺序 and 标识 in 置顶顺序 and _旧会话元数据可复用(标识, 类型, 应用):
             置顶键 = 标识
-        候选.append({"chat_id": 标识, "chat_type": 类型, "appid": 应用, "msg_count": 数量,
-                    "last_ts": max(int(索引.get("last_ts") or 0), int(会话.get("last_ts") or 0)),
-                    "group_qq": str(备注项.get("group_qq") or ""), "remark": 备注,
-                    "pinned": 置顶键 in 置顶顺序, "_pin_order": 置顶顺序.get(置顶键, 0),
-                    **_聊天群成员状态(标识, 类型, 应用)})
+        项 = {
+            "chat_id": 标识, "chat_type": 类型, "appid": 应用, "msg_count": 数量,
+            "last_ts": max(int(索引.get("last_ts") or 0), int(会话.get("last_ts") or 0)),
+            "group_qq": str(备注项.get("group_qq") or ""), "remark": 备注,
+            "pinned": 置顶键 in 置顶顺序, "_pin_order": 置顶顺序.get(置顶键, 0),
+            **_聊天群成员状态(标识, 类型, 应用),
+        }
+        # 网页用一份快照切换四个标签。直接查询则在计数和分页前分开普通与已移除会话。
+        if (过滤 != "snapshot" or 搜索) and _聊天已移除(项) != (过滤 == "removed"):
+            continue
+        候选.append(项)
 
     总数 = len(候选)
     # 首屏、翻页及全量刷新共用索引与热点的同一排序快照，不让摘要中的旧时间跨页移动会话。
@@ -8822,7 +8843,10 @@ def _数据库聚合聊天项(
             摘要表 = 读取摘要([值 for 值 in 编号 if 值 > 0])
         except Exception as 异常:
             logger.debug("消息记录作用域摘要读取失败：错误类型=%s", type(异常).__name__)
-    未读表 = _读取全部持久化未读数()
+    限定键 = None
+    if len(候选) <= 100:
+        限定键 = tuple(_会话作用域键(项["chat_id"], 项["chat_type"], 项["appid"]) for 项 in 候选)
+    未读表 = _读取全部持久化未读数(限定键)
     聊天项 = []
     for 项 in 候选:
         应用, 类型, 标识 = 项["appid"], 项["chat_type"], 项["chat_id"]
@@ -8842,6 +8866,7 @@ def _数据库聚合聊天项(
         if 类型 == "group":
             名称 = 备注 or str(信息.get("group_name") or 标识)
             头像 = _会话列表头像(标识, 类型, 最后, 信息)
+            是管理员 = bool(信息["is_admin"]) if "is_admin" in 信息 else 群机器人是否管理员(标识, 应用)
         else:
             # 热点会话直接复用同一对象，避免联系人资料将同一组消息扫描两遍。
             联系人会话 = 会话 if 会话.get("messages") else {
@@ -8864,7 +8889,7 @@ def _数据库聚合聊天项(
                     "last_content": _限制聊天列表预览(最后预览), "last_time": _格式化时间戳(项["last_ts"]),
                     "last_message_id": _规范消息ID(最后.get("message_id")), **预览身份,
                     "unread": max(0, int(未读 or 0)),
-                    "is_admin": bool(群机器人是否管理员(标识, 应用)) if 类型 == "group" else False,
+                    "is_admin": 是管理员 if 类型 == "group" else False,
                     "group_name": str(信息.get("group_name") or ""), "group_info_updated_at": int(信息.get("updated_at") or 0),
                     "member_num": _规范群成员人数(信息.get("member_num")) or _规范群成员人数(信息.get("group_member_num"))})
     # 搜索依赖联系人名称，补齐名称后才能确定总数和分页范围。
@@ -8891,7 +8916,7 @@ def 获取聊天列表(
         每页 = 0 if 每页 <= 0 else min(100, 每页)
     except (TypeError, ValueError):
         页码, 每页 = 1, 50
-    本地数据 = _读取本地缓存文件()
+    本地数据 = _读取元数据快照()
     置顶顺序 = {str(项): i for i, 项 in enumerate(本地数据.get("pinned") or [])}
     返回, 总数 = _数据库聚合聊天项(过滤, 搜索, 本地数据, 置顶顺序, appid, 页码, 每页)
     for 项 in 返回:
