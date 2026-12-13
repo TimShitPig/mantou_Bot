@@ -1,3 +1,8 @@
+## v6.1.655
+- 修复大书整本下载被 `response_too_large` 打断、整批丢章的问题。单次响应上限原为 32MB，而整本一次请求时 ZIP 会更大（实测 3386 章约 48MB），超出即判失败。上限提到 256MB，覆盖 2 万章级整本。
+- 实测《全职法师》（分享短链 `h5/share-link?id=...` 解析得 bookId 3489766）：3386 章、852 万字，交付 3374 章（99.6%）、16.11s，请求 20 批。
+- 顺带确认短链解析链路正常：`h5/share-link?id=xxx` → `getshareshortinfo` → `OriginText` 里取 `bookId`，无需额外算法。
+
 ## v6.1.654
 - 修复起点分享链接被 QQ 阅读书源抢走的问题。起点分享短链域名是 `acts.book.qq.com`（302 到起点分享页），它是 `book.qq.com` 的子域名，命中了 QQ 阅读的「子域名也算自己域名」规则，被 QQ 阅读 先认领后解析不出 book_id，回复「下载失败」，日志报 `QQ阅读分享链接解析失败：错误分类=book_id_missing`。
 - 双向修复：QQ 阅读域名判断排除 `acts.book.qq.com` 及其子域；起点在 `提取起点来源` / `提取起点短链` 中排除 QQ 阅读自己的页面（book.qq.com / reader.qq.com / wbook.qq.com 及子域），避免反向误认领。

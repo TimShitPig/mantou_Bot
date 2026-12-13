@@ -99,7 +99,9 @@ _固定密钥盐 = "2EEE1433A152E84B3756301D8FA3E69A"
 
 # 容器：尾部允许的最大 JSON 段数（图文混排章节会超过 3 段）。
 _MAX_TRAILER_FIELDS = 64
-_MAX_CACHE_BYTES = 32 * 1024 * 1024
+# 单次响应上限。整本一次请求时 ZIP 会很大：实测 3386 章约 48MB，原先 32MB
+# 上限直接判 response_too_large、整批丢章。放到 256MB 覆盖 2 万章级整本。
+_MAX_CACHE_BYTES = 256 * 1024 * 1024
 
 # 协议固定密钥：与 App 7.9.484 观测值一致，用于 QDInfo / QDSign 的 3DES。
 _信息KEY = b"0821CAAD409B84020821CAAD"
