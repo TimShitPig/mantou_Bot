@@ -723,6 +723,7 @@ def _快速规范化历史消息(记录: dict[str, Any], *, 允许成员缓存: 
     # 展示层会补齐媒体、合并撤回状态并截断原文，不能修改接收缓存或待写记录。
     # deepcopy 共享不可变正文字符串，只复制字典和媒体等可变结构。
     记录 = copy.deepcopy(记录)
+    记录["id"] = _历史数据库序号(记录)
     记录["message_id"] = _规范消息ID(记录.get("message_id"))
     来源 = str(记录.get("source") or "")
     if 来源.startswith("bot_") or 来源 == "web_panel":
@@ -873,27 +874,71 @@ def _消息列表摘要(记录: dict[str, Any]) -> str:
     )
 
 
+def _消息可更新会话摘要(会话: dict[str, Any], 记录: dict[str, Any]) -> bool:
+    消息ID = _规范消息ID(记录.get("message_id"))
+    if 消息ID and 消息ID == 会话.get("last_message_id"):
+        return True
+    顺序 = _历史消息排序键(记录)
+    当前时间 = _整数时间戳(会话.get("last_ts"))
+    if 顺序[0] != 当前时间:
+        return 顺序[0] > 当前时间
+    # 同秒迟到的旧回显可以补全原记录，不能把会话预览退回到该条。
+    当前顺序 = 会话.get("_last_history_key")
+    if not 当前顺序:
+        消息 = 会话.get("messages") or []
+        当前顺序 = _历史消息排序键(消息[-1]) if 消息 else (当前时间, False, 0)
+    return 顺序 >= 当前顺序
+
+
 def _更新会话摘要(会话: dict[str, Any], 记录: dict[str, Any]) -> None:
-    """新消息和当前最后消息的补全共用摘要，旧消息不回退列表。"""
-    时间 = int(记录.get("ts") or 0)
-    当前时间 = int(会话.get("last_ts") or 0)
-    消息ID = str(记录.get("message_id") or "")
-    if 时间 >= 当前时间 or (消息ID and 消息ID == 会话.get("last_message_id")):
+    if _消息可更新会话摘要(会话, 记录):
         会话["last_content"] = _消息列表摘要(记录)
         会话["last_nickname"] = str(记录.get("nickname") or "")
-        会话["last_message_id"] = 消息ID
-    会话["last_ts"] = max(当前时间, 时间)
+        会话["last_message_id"] = str(记录.get("message_id") or "")
+        会话["_last_history_key"] = _历史消息排序键(记录)
+        会话["_last_preview_identity"] = _消息预览身份(记录)
+        会话["last_ts"] = max(_整数时间戳(会话.get("last_ts")), _整数时间戳(记录.get("ts")))
 
 
-def _会话列表摘要(会话: dict[str, Any], 最后记录: dict[str, Any]) -> str:
-    """兼容重载前缓存，并避免迟到的旧记录覆盖最新摘要。"""
-    消息ID = str(最后记录.get("message_id") or "")
-    if 最后记录 and (
-        (消息ID and 消息ID == 会话.get("last_message_id"))
-        or int(最后记录.get("ts") or 0) >= int(会话.get("last_ts") or 0)
+def _消息预览身份(记录: dict[str, Any]) -> dict[str, Any]:
+    """仅返回预览来源的真实主键和完整接收标记。"""
+    身份: dict[str, Any] = {}
+    主键 = _历史数据库序号(记录)
+    if 主键:
+        身份["last_record_id"] = 主键
+    标记 = _历史接收标记(记录.get("history_origin"), 记录.get("history_order"))
+    if 标记:
+        身份["history_origin"], 身份["history_order"] = 标记
+    return 身份
+
+
+def _会话列表预览(会话: dict[str, Any], 末条: dict[str, Any], 库记录: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """正文、身份必须来自同一条预览，旧回显和迟到的尾项不能冒用最后消息身份。"""
+    if not 会话 or _整数时间戳(会话.get("last_ts")) < _整数时间戳(库记录.get("ts")):
+        return 库记录, _消息预览身份(库记录)
+    if 末条 and _消息可更新会话摘要(会话, 末条):
+        预览 = 末条
+        身份 = _消息预览身份(末条)
+    else:
+        预览 = {"content": 会话.get("last_content") or "", "nickname": 会话.get("last_nickname") or "",
+                "message_id": 会话.get("last_message_id") or "", "ts": 会话.get("last_ts") or 0,
+                "appid": 会话.get("appid") or "", "chat_type": 会话.get("chat_type") or "group"}
+        身份 = dict(会话.get("_last_preview_identity") or {})
+    if not 库记录:
+        return 预览, 身份
+    库身份 = _消息预览身份(库记录)
+    库ID, 热ID = _规范消息ID(库记录.get("message_id")), _规范消息ID(预览.get("message_id"))
+    同源 = bool(身份.get("history_origin")) and 身份.get("history_origin") == 库身份.get("history_origin")
+    if _整数时间戳(预览.get("ts")) == _整数时间戳(库记录.get("ts")):
+        if ((同源 and 库身份["history_order"] > 身份["history_order"])
+                or (not 同源 and 0 < 身份.get("last_record_id", 0) < 库身份.get("last_record_id", 0))):
+            return 库记录, 库身份
+    if (not 库ID or not 热ID or 库ID == 热ID) and (
+        (同源 and 库身份["history_order"] == 身份["history_order"])
+        or (库ID and 库ID == 热ID and not (身份.get("history_origin") and 库身份.get("history_origin")))
     ):
-        return _消息列表摘要(最后记录)
-    return str(会话.get("last_content") or "")
+        身份 = {**库身份, **身份}
+    return 预览, 身份
 
 
 def _规范化聊天摘要(记录: dict[str, Any]) -> dict[str, Any]:
@@ -951,13 +996,17 @@ def _规范化聊天摘要(记录: dict[str, Any]) -> dict[str, Any]:
     return 记录
 
 
-def _历史消息排序键(记录: dict[str, Any]) -> tuple[int, int, str]:
-    # 调用方在排序前已经完成规范化；这里仅取排序字段，避免每次比较都重复解析 raw_message。
-    try:
-        消息序号 = int(记录.get("id") or 0)
-    except (TypeError, ValueError):
-        消息序号 = 0
-    return int(记录.get("ts") or 0), 消息序号, _规范消息ID(记录.get("message_id"))
+def _历史数据库序号(记录: dict[str, Any]) -> int:
+    # 新接收记录的 id 是本地发送序号。只有存储层读回的主键才能用作数字游标。
+    if 记录.get("history_origin") == _聊天记录接收来源:
+        return max(0, _整数时间戳(记录.get("_history_db_id")))
+    return max(0, _整数时间戳(记录.get("_history_db_id") or 记录.get("id")))
+
+
+def _历史消息排序键(记录: dict[str, Any]) -> tuple[int, bool, int]:
+    # 同秒已落库和待写消息共用接收顺序。旧进程的主键在前，缺失顺序时保留原顺序。
+    顺序 = _整数时间戳(记录.get("history_order")) if 记录.get("history_origin") == _聊天记录接收来源 else 0
+    return _整数时间戳(记录.get("ts")), 顺序 > 0, 顺序 if 顺序 > 0 else _历史数据库序号(记录)
 
 
 def _规范消息ID(值: Any) -> str:
@@ -1016,7 +1065,7 @@ def _提取官方消息序号键(记录: dict[str, Any]) -> tuple[str, ...]:
     return tuple(键)
 
 
-def _消息去重键(记录: dict[str, Any]) -> tuple[str, ...]:
+def _消息去重键(记录: dict[str, Any], *, 历史身份: bool = False) -> tuple[str, ...]:
     """按消息 ID、QQ 序号或官方原始事件身份去重。"""
     if not isinstance(记录, dict):
         return ()
@@ -1024,6 +1073,14 @@ def _消息去重键(记录: dict[str, Any]) -> tuple[str, ...]:
     消息ID = _规范消息ID(记录.get("message_id"))
     if 消息ID:
         键.append(f"id:{消息ID}")
+    if 历史身份:
+        # 即使官方 ID 后到，仍可按接收标记或库主键找到同一行，不能按正文或时间合并。
+        标记 = _历史接收标记(记录.get("history_origin"), 记录.get("history_order"))
+        if 标记:
+            键.append(f"history:{标记[0]}:{标记[1]}")
+        主键 = _历史数据库序号(记录)
+        if 主键:
+            键.append(f"db:{主键}")
     键.extend(_提取官方消息序号键(记录))
     # 同一网关负载在全量/At 两条回调路径中可能携带不同的适配器字段，
     # 但 raw_message 完全一致；只对官方接收事件使用该高置信度键。
@@ -1042,6 +1099,12 @@ def _消息去重键(记录: dict[str, Any]) -> tuple[str, ...]:
 
 
 def _消息记录重复(已有记录: dict[str, Any], 新记录: dict[str, Any]) -> bool:
+    旧ID, 新ID = _规范消息ID(已有记录.get("message_id")), _规范消息ID(新记录.get("message_id"))
+    if 旧ID and 新ID:
+        return 旧ID == 新ID and _引用作用域匹配(已有记录, str(新记录.get("_session") or ""),
+            str(新记录.get("chat_type") or "group"), str(新记录.get("appid") or ""))
+    if not _历史身份兼容(已有记录, 新记录):
+        return False
     旧键 = set(_消息去重键(已有记录))
     新键 = set(_消息去重键(新记录))
     return (str(已有记录.get("appid") or "").strip() == str(新记录.get("appid") or "").strip()
@@ -1296,26 +1359,55 @@ def _消息资料签名(记录: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
+def _历史接收标记(来源: Any, 顺序: Any) -> tuple[str, int] | None:
+    if (isinstance(来源, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", 来源)
+            and type(顺序) is int and 0 < 顺序 < 2**63):
+        return 来源, 顺序
+    return None
+
+
+def _历史身份兼容(已有: dict[str, Any], 新项: dict[str, Any]) -> bool:
+    旧ID, 新ID = _规范消息ID(已有.get("message_id")), _规范消息ID(新项.get("message_id"))
+    if 旧ID and 新ID:
+        return 旧ID == 新ID
+    旧库, 新库 = _历史数据库序号(已有), _历史数据库序号(新项)
+    if 旧库 and 新库:
+        return 旧库 == 新库
+    旧标记 = _历史接收标记(已有.get("history_origin"), 已有.get("history_order"))
+    新标记 = _历史接收标记(新项.get("history_origin"), 新项.get("history_order"))
+    return not 旧标记 or not 新标记 or 旧标记 == 新标记
+
+
 def _去重消息列表(消息列表: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """按消息 ID、官方消息序号或原始事件去重，兼容历史重复记录。"""
+    """合并同作用域内可唯一定位的历史消息，冲突别名不跨消息 ID 合并。"""
     结果: list[dict[str, Any]] = []
     索引: dict[str, int] = {}
     for 消息 in 消息列表 or []:
         if not isinstance(消息, dict):
             continue
-        去重键 = _消息去重键(消息)
-        if not 去重键:
-            结果.append(消息)
-            continue
-        已有位置 = next((索引.get(键) for 键 in 去重键 if 键 in 索引), None)
-        if 已有位置 is None:
-            for 键 in 去重键:
-                索引[键] = len(结果)
-            结果.append(消息)
+        键组 = _消息去重键(消息, 历史身份=True)
+        消息ID = _规范消息ID(消息.get("message_id"))
+        候选 = {索引[键] for 键 in 键组 if 索引.get(键, -1) >= 0}
+        # 消息 ID 是首选身份。序号、原文等别名指向不同记录时，不用它们猜测。
+        同ID = {位 for 位 in 候选 if 消息ID and _规范消息ID(结果[位].get("message_id")) == 消息ID}
+        匹配 = 同ID or {位 for 位 in 候选 if _历史身份兼容(结果[位], 消息)}
+        if len(匹配) == 1:
+            位置 = next(iter(匹配))
+            已有 = 结果[位置]
+            主键 = _历史数据库序号(已有) or _历史数据库序号(消息)
+            _合并重复消息(已有, 消息)
+            if 主键:
+                已有["_history_db_id"] = 已有["id"] = 主键
+            if not _历史接收标记(已有.get("history_origin"), 已有.get("history_order")):
+                标记 = _历史接收标记(消息.get("history_origin"), 消息.get("history_order"))
+                if 标记:
+                    已有["history_origin"], 已有["history_order"] = 标记
         else:
-            _合并重复消息(结果[已有位置], 消息)
-            for 键 in 去重键:
-                索引[键] = 已有位置
+            位置 = len(结果)
+            结果.append(消息)
+        for 键 in 键组:
+            if 索引.setdefault(键, 位置) != 位置:
+                索引[键] = -1
     return 结果
 
 
@@ -1348,13 +1440,16 @@ def _读取作用域会话缓存(会话标识: str, 类型: str, appid: str = ""
     else:
         会话 = {**旧, "messages": 匹配消息, "appid": appid, "chat_type": 类型,
               "msg_count": len(匹配消息), "unread": 0, "last_ts": 0,
-              "last_content": "", "last_nickname": "", "last_message_id": ""}
+              "last_content": "", "last_nickname": "", "last_message_id": "",
+              "_last_history_key": None, "_last_preview_identity": {}}
         if str(旧.get("appid") or "").strip() != appid:
             会话.pop("private_author_nickname", None)
             会话.pop("private_author_nickname_blank", None)
             会话.pop("private_author_nickname_ts", None)
         if 匹配消息:
-            最后 = max(匹配消息, key=lambda 项: int(项.get("ts") or 0))
+            最后 = max(匹配消息, key=_历史消息排序键)
+            会话["_last_history_key"] = _历史消息排序键(最后)
+            会话["_last_preview_identity"] = _消息预览身份(最后)
             会话.update(last_ts=int(最后.get("ts") or 0), last_content=_替换消息提及名称(_消息列表摘要(最后), 最后, 会话标识),
                       last_nickname=str(最后.get("nickname") or ""), last_message_id=str(最后.get("message_id") or ""))
     会话["chat_id"] = 会话标识
@@ -2136,9 +2231,10 @@ async def 执行清理聊天记录(准备结果: dict[str, Any]) -> dict[str, An
                 未读 -= 本次移除未读
                 会话["_history_unread_removed"] = int(会话.get("_history_unread_removed") or 0) + 本次移除未读
             会话.update({"messages": 新消息, "msg_count": 剩余计数, "unread": 未读,
-                        "last_content": "", "last_nickname": "", "last_message_id": "", "last_ts": 0})
+                        "last_content": "", "last_nickname": "", "last_message_id": "", "last_ts": 0,
+                        "_last_history_key": None, "_last_preview_identity": {}})
             if 新消息:
-                _更新会话摘要(会话, max(新消息, key=lambda 项: (int(项.get("ts") or 0), int(项.get("history_order") or 0))))
+                _更新会话摘要(会话, max(新消息, key=_历史消息排序键))
             作用域键 = _会话作用域键(标识, 类型, 应用)
             _未读待写[作用域键] = 未读
             _持久化未读数(作用域键, 未读)
@@ -2154,9 +2250,10 @@ async def 执行清理聊天记录(准备结果: dict[str, Any]) -> dict[str, An
                 _记录位于清理边界(项, 边界))]
             if len(新消息) != len(原消息):
                 旧会话.update({"messages": 新消息, "msg_count": len(新消息), "unread": 0,
-                            "last_content": "", "last_nickname": "", "last_message_id": "", "last_ts": 0})
+                            "last_content": "", "last_nickname": "", "last_message_id": "", "last_ts": 0,
+                            "_last_history_key": None, "_last_preview_identity": {}})
                 if 新消息:
-                    _更新会话摘要(旧会话, max(新消息, key=lambda 项: int(项.get("ts") or 0)))
+                    _更新会话摘要(旧会话, max(新消息, key=_历史消息排序键))
         # 历史被热点淘汰的会话也清除旧的排队未读值，不创建新会话或删除备注。
         for 原键 in list(_未读待写):
             try:
@@ -2502,6 +2599,7 @@ def _消息事件载荷(记录: dict[str, Any], 会话: dict[str, Any]) -> dict[
         "history_origin", "history_order", "keyboard_buttons",
     )
     消息 = {字段名: 记录.get(字段名) for 字段名 in 字段}
+    消息["id"] = _历史数据库序号(记录)
     _补充记录机器人状态(消息, 记录.get("raw_message"))
     消息["_session"] = str(记录.get("_session") or "")
     消息["nickname_blank"] = bool(记录.get("nickname_blank"))
@@ -2539,6 +2637,7 @@ def _消息事件载荷(记录: dict[str, Any], 会话: dict[str, Any]) -> dict[
         "last_content": _替换消息提及名称(会话.get("last_content") or "", 记录, 会话标识),
         "last_nickname": str(会话.get("last_nickname") or ""),
         "last_message_id": str(会话.get("last_message_id") or ""),
+        **(会话.get("_last_preview_identity") or {}),
         "last_ts": int(会话.get("last_ts") or 0),
         **_聊天群成员状态(会话标识, str(记录.get("chat_type") or 会话.get("chat_type") or "group"), str(记录.get("appid") or 会话.get("appid") or "")),
         "member_profiles": 成员资料,
@@ -3391,10 +3490,9 @@ def _构造引用映射(
 
     for 项 in 消息列表:
         加入(项)
-    缓存会话 = 消息缓存.get(会话标识) or {}
-    if str(缓存会话.get("chat_type") or 类型) == 类型 and str(缓存会话.get("appid") or "").strip() == appid:
-        for 项 in list(缓存会话.get("messages") or []):
-            加入(项)
+    缓存会话 = _读取作用域会话缓存(会话标识, 类型, appid)
+    for 项 in list(缓存会话.get("messages") or []):
+        加入(项)
     缺失 = [标识 for 标识 in 引用标识 if 标识 not in 索引 and 标识 not in 冲突][:100]
     读取 = getattr(_消息存储, "批量读取引用消息", None) if 允许数据库 else None
     if 缺失 and callable(读取):
@@ -5275,6 +5373,7 @@ def _图床发送返回记录(记录: Any) -> Any:
     if not isinstance(记录, dict):
         return 记录
     结果 = copy.deepcopy(记录)
+    结果["id"] = _历史数据库序号(记录)
     if isinstance(结果.get("media"), dict):
         try:
             from 功能文件.管理功能.基础功能 import 图床媒体归档
@@ -8641,51 +8740,49 @@ def _旧会话元数据可复用(会话标识: str, 类型: str, appid: str) -> 
 
 def _数据库聚合聊天项(
     过滤: str, 搜索: str, 本地数据: dict[str, Any], 置顶顺序: dict[str, int],
-    appid: str | None = None,
-) -> list[dict[str, Any]]:
-    """数据库与热点副本以 AppID、类型、OpenID 合并，保留独立空 AppID 历史。"""
-    来源: dict[tuple[str, str, str], tuple[dict[str, Any], dict[str, Any], int]] = {}
+    appid: str | None = None, 页码: int = 1, 每页: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    """先合并精确作用域的索引和热点，再为入选会话补齐摘要。"""
+    来源: dict[tuple[str, str, str], tuple[dict[str, Any], dict[str, Any], dict[str, Any], int]] = {}
     if _消息存储 is not None:
         try:
             骨架 = _消息存储.聚合聊天列表(0, 类型过滤=过滤 if 过滤 in {"group", "user"} else "", appid=appid)
-            读取摘要 = getattr(_消息存储, "批量读取最后消息摘要", None) or _消息存储.批量读取最后消息
-            摘要表 = 读取摘要([int(项.get("last_id") or 0) for 项 in 骨架 if 项.get("last_id")])
             for 项 in 骨架:
                 标识, 类型, 应用 = str(项.get("会话标识") or ""), str(项.get("chat_type") or "group"), str(项.get("appid") or "").strip()
                 if not 标识 or (appid is not None and 应用 != appid):
                     continue
-                最后 = dict(摘要表.get(int(项.get("last_id") or 0)) or {})
-                if 最后 and (str(最后.get("appid") or "").strip() != 应用 or str(最后.get("chat_type") or "group") != 类型):
-                    continue
-                _规范化聊天摘要(最后)
-                来源[(应用, 类型, 标识)] = (最后, {}, int(项.get("msg_count") or 0))
+                来源[(应用, 类型, 标识)] = (项, {}, {}, int(项.get("msg_count") or 0))
         except Exception as 异常:
-            logger.debug("消息记录作用域摘要读取失败：错误类型=%s", type(异常).__name__)
+            logger.debug("消息记录作用域索引读取失败：错误类型=%s", type(异常).__name__)
     for 标识, 会话 in _遍历作用域会话缓存():
         类型, 应用 = str(会话.get("chat_type") or "group"), str(会话.get("appid") or "").strip()
         if appid is not None and 应用 != appid:
             continue
         键 = (应用, 类型, 标识)
-        旧最后, _, 旧数量 = 来源.get(键, ({}, {}, 0))
-        消息 = [项 for 项 in (会话.get("messages") or []) if isinstance(项, dict)
-                and str(项.get("appid") or "").strip() == 应用 and str(项.get("chat_type") or 类型) == 类型]
-        数量 = max(旧数量, int(会话.get("msg_count") or 0), len(消息))
-        if 数量 <= 0:
-            # 群资料、失败查询及清理后的空热点副本不独立构成消息会话。
-            # 媒体/系统消息即使没有正文，仍由真实记录数量保留。
-            continue
-        最后 = 消息[-1] if 消息 else {}
-        if int(会话.get("last_ts") or 0) >= int(旧最后.get("ts") or 0):
-            最后 = {**最后, "appid": 应用, "chat_type": 类型,
-                  "nickname": str(会话.get("last_nickname") or 最后.get("nickname") or ""),
-                  "content": _会话列表摘要(会话, 最后), "ts": int(会话.get("last_ts") or 0)}
-        else:
-            最后 = 旧最后
-        来源[键] = (最后, 会话, 数量)
-    未读表 = _读取全部持久化未读数()
+        索引, _, _, 旧数量 = 来源.get(键, ({}, {}, {}, 0))
+        消息 = 会话.get("messages") or []
+        数量 = max(旧数量, int(会话.get("msg_count") or 0), 0)
+        # 正常收发会维护计数，已覆盖缓存长度时只需倒查首条匹配记录。
+        # 旧缓存计数不足时按原作用域逐条计数，不能用混合缓存长度补齐。
+        需补计数 = 数量 < len(消息)
+        匹配数, 热点最后 = 0, {}
+        for 记录 in reversed(消息):
+            if (not isinstance(记录, dict) or str(记录.get("appid") or "").strip() != 应用
+                    or str(记录.get("chat_type") or 类型) != 类型):
+                continue
+            if not 匹配数:
+                热点最后 = 记录
+            if not 需补计数:
+                break
+            匹配数 += 1
+        数量 = max(数量, 匹配数)
+        # 群资料、失败查询及清理后的空热点副本不独立构成会话。
+        if 数量 > 0:
+            来源[键] = (索引, 会话, 热点最后, 数量)
+
     备注表 = 本地数据.get("remarks") or {}
-    聊天项 = []
-    for (应用, 类型, 标识), (最后, 会话, 数量) in 来源.items():
+    候选 = []
+    for (应用, 类型, 标识), (索引, 会话, _, 数量) in 来源.items():
         if 过滤 in {"group", "user"} and 类型 != 过滤:
             continue
         作用域键 = _会话作用域键(标识, 类型, 应用)
@@ -8695,6 +8792,52 @@ def _数据库聚合聊天项(
         备注 = str(备注项.get("remark") or "")
         if 过滤 == "remark" and not 备注:
             continue
+        置顶键 = 作用域键
+        if 作用域键 not in 置顶顺序 and 标识 in 置顶顺序 and _旧会话元数据可复用(标识, 类型, 应用):
+            置顶键 = 标识
+        候选.append({"chat_id": 标识, "chat_type": 类型, "appid": 应用, "msg_count": 数量,
+                    "last_ts": max(int(索引.get("last_ts") or 0), int(会话.get("last_ts") or 0)),
+                    "group_qq": str(备注项.get("group_qq") or ""), "remark": 备注,
+                    "pinned": 置顶键 in 置顶顺序, "_pin_order": 置顶顺序.get(置顶键, 0),
+                    **_聊天群成员状态(标识, 类型, 应用)})
+
+    总数 = len(候选)
+    # 首屏、翻页及全量刷新共用索引与热点的同一排序快照，不让摘要中的旧时间跨页移动会话。
+    起点, 终点 = (页码 - 1) * 每页, 页码 * 每页
+    if not 搜索 and 每页 and 起点 >= 总数:
+        return [], 总数
+    if not 搜索 and 每页 and 终点 < 总数:
+        from heapq import nsmallest
+
+        候选 = nsmallest(终点, 候选, key=_聊天列表排序键)[起点:]
+    else:
+        候选.sort(key=_聊天列表排序键)
+        if not 搜索 and 每页:
+            候选 = 候选[起点:终点]
+    摘要表 = {}
+    if _消息存储 is not None:
+        try:
+            编号 = [int(来源[(项["appid"], 项["chat_type"], 项["chat_id"])][0].get("last_id") or 0) for 项 in 候选]
+            读取摘要 = getattr(_消息存储, "批量读取最后消息摘要", None) or _消息存储.批量读取最后消息
+            摘要表 = 读取摘要([值 for 值 in 编号 if 值 > 0])
+        except Exception as 异常:
+            logger.debug("消息记录作用域摘要读取失败：错误类型=%s", type(异常).__name__)
+    未读表 = _读取全部持久化未读数()
+    聊天项 = []
+    for 项 in 候选:
+        应用, 类型, 标识 = 项["appid"], 项["chat_type"], 项["chat_id"]
+        索引, 会话, 热点最后, _ = 来源[(应用, 类型, 标识)]
+        最后 = dict(摘要表.get(int(索引.get("last_id") or 0)) or {})
+        if 最后 and (str(最后.get("appid") or "").strip() != 应用 or str(最后.get("chat_type") or "group") != 类型
+                   or str(最后.get("_session") or 标识) != 标识):
+            # 只保留本作用域索引，拒绝错误摘要，不能因补查结果改变分页边界。
+            最后 = {}
+        if 最后:
+            _规范化聊天摘要(最后)
+        if 热点最后 and not _引用作用域匹配(热点最后, 标识, 类型, 应用):
+            热点最后 = {}
+        最后, 预览身份 = _会话列表预览(会话, 热点最后, 最后)
+        备注 = 项["remark"]
         信息 = _读取群作用域信息(标识, 应用) if 类型 == "group" else {}
         if 类型 == "group":
             名称 = 备注 or str(信息.get("group_name") or 标识)
@@ -8705,28 +8848,34 @@ def _数据库聚合聊天项(
                 **会话, "chat_type": 类型, "appid": 应用, "messages": [最后] if 最后 else [],
             }
             联系人 = _私聊联系人资料(标识, 联系人会话)
-            名称 = 备注 or _聊天显示名(标识, 联系人会话, {标识: 备注项}, 联系人资料=联系人)
+            名称 = 备注 or _聊天显示名(标识, 联系人会话, {}, 联系人资料=联系人)
             头像 = str(联系人.get("avatar") or "")
         if 搜索 and 搜索 not in 名称 and 搜索 not in 标识:
             continue
-        置顶键 = 作用域键
-        if 作用域键 not in 置顶顺序 and 标识 in 置顶顺序 and _旧会话元数据可复用(标识, 类型, 应用):
-            置顶键 = 标识
+        作用域键 = _会话作用域键(标识, 类型, 应用)
         未读 = _未读待写.get(作用域键, max(int(会话.get("unread") or 0), int(未读表.get(作用域键) or 0)))
         最后预览 = _替换消息提及名称(_消息列表摘要(最后), 最后, 标识)
-        聊天项.append({"chat_id": 标识, "chat_type": 类型, "appid": 应用, "nickname": 名称,
+        聊天项.append({**项, "nickname": 名称,
                     "avatar": 头像 if 类型 == "user" else "", "group_avatar": 头像 if 类型 == "group" else "",
                     **({"nickname_blank": 联系人["nickname_blank"], "nickname_ts": 联系人["nickname_ts"],
                         "nickname_source": 联系人["nickname_source"]} if 类型 == "user" else {}),
-                    "group_qq": str(备注项.get("group_qq") or ""), "last_content": _限制聊天列表预览(最后预览),
-                    "last_time": _格式化时间戳(最后.get("ts")), "last_ts": int(最后.get("ts") or 0),
-                    "msg_count": 数量, "unread": max(0, int(未读 or 0)), "remark": 备注,
-                    "pinned": bool(置顶键 and 置顶键 in 置顶顺序), "_pin_order": 置顶顺序.get(置顶键, 0),
-                    **_聊天群成员状态(标识, 类型, 应用),
+                    "last_content": _限制聊天列表预览(最后预览), "last_time": _格式化时间戳(项["last_ts"]),
+                    "last_message_id": _规范消息ID(最后.get("message_id")), **预览身份,
+                    "unread": max(0, int(未读 or 0)),
                     "is_admin": bool(群机器人是否管理员(标识, 应用)) if 类型 == "group" else False,
                     "group_name": str(信息.get("group_name") or ""), "group_info_updated_at": int(信息.get("updated_at") or 0),
                     "member_num": _规范群成员人数(信息.get("member_num")) or _规范群成员人数(信息.get("group_member_num"))})
-    return 聊天项
+    # 搜索依赖联系人名称，补齐名称后才能确定总数和分页范围。
+    if 搜索:
+        总数 = len(聊天项)
+        if 每页:
+            聊天项 = 聊天项[起点:终点]
+    return 聊天项, 总数
+
+
+def _聊天列表排序键(项: dict[str, Any]) -> tuple:
+    return (_聊天已移除(项), not 项["pinned"], 项["_pin_order"] if 项["pinned"] else -项["last_ts"],
+            项["appid"], 项["chat_type"], 项["chat_id"])
 
 
 def 获取聊天列表(
@@ -8742,104 +8891,68 @@ def 获取聊天列表(
         页码, 每页 = 1, 50
     本地数据 = _读取本地缓存文件()
     置顶顺序 = {str(项): i for i, 项 in enumerate(本地数据.get("pinned") or [])}
-    聊天列表 = _数据库聚合聊天项(过滤, 搜索, 本地数据, 置顶顺序, appid)
-    聊天列表.sort(key=lambda 项: (1 if _聊天已移除(项) else 0, 0 if 项["pinned"] else 1,
-                              项.get("_pin_order", 0) if 项["pinned"] else -项["last_ts"], 项["appid"], 项["chat_type"], 项["chat_id"]))
-    总数 = len(聊天列表)
-    返回 = 聊天列表 if 每页 <= 0 else 聊天列表[(页码 - 1) * 每页:页码 * 每页]
+    返回, 总数 = _数据库聚合聊天项(过滤, 搜索, 本地数据, 置顶顺序, appid, 页码, 每页)
     for 项 in 返回:
         项.pop("_pin_order", None)
     return {"chats": 返回, "total": 总数, "page": 页码, "page_size": 每页, "has_more": 每页 > 0 and 页码 * 每页 < 总数, "appid": appid or ""}
 
 
-def _筛选历史热点合并项(
-    数据库页: list[dict[str, Any]], 热点记录: list[dict[str, Any]], 最小库ID: int, 页内最早时间: int,
-) -> list[dict[str, Any]]:
-    """已落库且确定位于本页之前的孤立记录，无须再准备其展示字段。"""
-    if 最小库ID <= 0 or 页内最早时间 <= 0:
-        return 热点记录
-
-    def 确认在页外(项: dict[str, Any]) -> bool:
-        # 保留未落库记录、异常时间、时间相同和撤回覆盖项。
-        return (
-            0 < _整数时间戳(项.get("id")) < 最小库ID
-            and 0 < _整数时间戳(项.get("ts")) < 页内最早时间
-            and bool(_规范消息ID(项.get("message_id")))
-            and not 项.get("recalled")
-        )
-
-    页外 = [确认在页外(项) for 项 in 热点记录]
-    if not any(页外):
-        return 热点记录
-    全部 = [*数据库页, *热点记录]
-    # 缺失发送者或消息来源时，合并可能补齐身份。此时仍走完整路径。
-    if any(not 项.get("user_id") or not 项.get("source") for 项 in 全部):
-        return 热点记录
-
-    def 别名(项: dict[str, Any]) -> set[str]:
-        键 = set(_消息去重键(项))
-        消息ID = _规范消息ID(项.get("message_id"))
-        if 消息ID:
-            键.add(f"message:{消息ID}")
-        if 有键盘 and str(项.get("source") or "").strip().lower() == "qq_official":
-            # 合并键盘时原文可能重新序列化，保留同一官方发送者的相关记录。
-            键.add(f"official-author:{_规范消息ID(项.get('user_id'))}")
-        return 键
-
-    已见身份: dict[str, tuple[bool, str]] = {}
-    for 项 in 全部:
-        消息ID = _规范消息ID(项.get("message_id"))
-        if not 消息ID:
-            continue
-        是官方 = str(项.get("source") or "").strip().lower() == "qq_official"
-        身份 = 是官方, _规范消息ID(项.get("user_id"))
-        if 已见身份.setdefault(消息ID, 身份) != 身份:
-            # 同一 ID 的来源或发送者冲突可能在合并原文后产生新的别名。
-            return 热点记录
-
-    有键盘 = any(项.get("keyboard_buttons") or "keyboard" in str(项.get("raw_message") or "") for 项 in 全部)
-    全部别名 = [别名(项) for 项 in 全部]
-    见过: set[str] = set()
-    重复: set[str] = set()
-    for 键组 in 全部别名:
-        重复.update(见过 & 键组)
-        见过.update(键组)
-    保留 = [
-        项 for 项, 在页外, 键组 in zip(热点记录, 页外, 全部别名[len(数据库页):])
-        if not 在页外 or bool(重复 & 键组)
-    ]
-    return 保留 if len(保留) < len(热点记录) else 热点记录
+def _历史分页顺序(项: dict[str, Any]) -> tuple[bool, int]:
+    # 数字页以连续主键划界，未落库页以同一进程的接收顺序划界。展示时间不参与裁页。
+    主键 = _历史数据库序号(项)
+    return not 主键, 主键 or _整数时间戳(项.get("history_order"))
 
 
 def _合并历史热点页(
-    返回消息: list[dict[str, Any]], 热点记录: list[dict[str, Any]],
-    before_date: str, before_id: int, before_ts: int, limit: int,
+    数据库页: list[dict[str, Any]], 热点记录: list[dict[str, Any]],
+    数据库有更多: bool, before_ts: int,
 ) -> list[dict[str, Any]]:
-    def 记录键(消息项: dict[str, Any]) -> tuple[str, str, int]:
-        return (
-            _规范消息ID(消息项.get("message_id")),
-            str(消息项.get("content") or ""),
-            int(消息项.get("ts") or 0),
-        )
-
-    已有记录键 = {记录键(项): 项 for 项 in 返回消息}
-    完整记录 = [_快速规范化历史消息(项) for 项 in 热点记录]
-    for 消息项 in 完整记录:
-        if not before_id and before_date and int(消息项.get("ts") or 0) >= before_ts:
+    """仅将页内副本和待写记录并入当前页，避免旧热点挤走迟到的大主键。"""
+    主键集 = {_历史数据库序号(项) for 项 in 数据库页}
+    消息ID集 = {_规范消息ID(项.get("message_id")) for 项 in 数据库页}
+    消息ID集.discard("")
+    首个顺序 = min((项["history_order"] for 项 in 数据库页
+        if 项.get("history_origin") == _聊天记录接收来源
+        and _历史接收标记(项.get("history_origin"), 项.get("history_order"))), default=0)
+    合并 = list(数据库页)
+    for 项 in 热点记录:
+        if before_ts and _整数时间戳(项.get("ts")) >= before_ts:
             continue
-        键 = 记录键(消息项)
-        if 键 in 已有记录键:
-            _合并重复消息(已有记录键[键], 消息项)
-        else:
-            返回消息.append(消息项)
-            已有记录键[键] = 消息项
-    返回消息 = _去重消息列表(返回消息)
-    返回消息.sort(key=_历史消息排序键)
-    return 返回消息[-limit:]
+        主键 = _历史数据库序号(项)
+        if 主键 and 主键 not in 主键集:
+            continue
+        if 数据库有更多 and not 主键 and _规范消息ID(项.get("message_id")) not in 消息ID集:
+            # 写入队列与缓存共用接收标记，前一页的同进程缓存没有数据库主键。
+            # 页内同标记及同消息 ID 的记录仍保留，用于补齐回显和撤回等状态。
+            标记 = _历史接收标记(项.get("history_origin"), 项.get("history_order"))
+            if 标记 and 标记[0] == _聊天记录接收来源 and 标记[1] < 首个顺序:
+                continue
+        合并.append(_快速规范化历史消息(项))
+    结果 = _去重消息列表(合并)
+    结果.sort(key=_历史分页顺序)
+    return 结果
+
+
+def _读取历史热点(
+    会话标识: str, 类型: str, appid: str, before_id: int = 0,
+    before_origin: str = "", before_order: int = 0,
+) -> list[dict[str, Any]]:
+    会话 = _读取作用域会话缓存(会话标识, 类型, appid)
+    if (会话.get("chat_type") != 类型 or str(会话.get("appid") or "").strip() != appid
+            or str(会话.get("chat_id") or 会话标识).strip() != 会话标识):
+        return []
+    return [
+        项 for 项 in list(会话.get("messages") or [])
+        if _引用作用域匹配(项, 会话标识, 类型, appid)
+        and (not before_id or 0 < _历史数据库序号(项) < before_id)
+        and (not before_origin or 项.get("history_origin") != before_origin
+             or _整数时间戳(项.get("history_order")) < before_order)
+    ]
 
 
 def _数据库历史消息(
     会话标识: str, 类型: str, before_date: str, limit: int, before_id: int = 0, appid: str = "",
+    before_origin: str = "", before_order: int = 0,
 ) -> dict[str, Any] | None:
     """对齐 ElainaBot：从 MySQL 分页读取会话历史；不可用时返回 None 由调用方回退内存。
 
@@ -8858,6 +8971,7 @@ def _数据库历史消息(
             返回额外=True,
             会话类型=类型,
             appid=appid,
+            before_origin=before_origin, before_order=before_order,
         )
         if not 行列表:
             return None
@@ -8868,28 +8982,10 @@ def _数据库历史消息(
         原始会话消息: list[dict[str, Any]] = [
             _快速规范化历史消息(x) for x in reversed(行列表)
         ]
-        会话消息: list[dict[str, Any]] = _去重消息列表(原始会话消息)
-        会话消息.sort(key=_历史消息排序键)
-        内存会话 = _读取作用域会话缓存(会话标识, 类型, appid)
-        热点记录 = [
-            项 for 项 in list(内存会话.get("messages") or [])
-            if isinstance(项, dict)
-            and str(项.get("appid") or "").strip() == appid
-            and str(项.get("chat_type") or 类型) == 类型
-            # 未持久化消息没有可比较的数据库序号，不能混入数字游标之前的历史。
-            and (not before_id or 0 < _整数时间戳(项.get("id")) < before_id)
-        ]
-        候选 = 热点记录
-        if not before_date and len(会话消息) >= limit and len(热点记录) > limit:
-            最小库ID = min(_整数时间戳(项.get("id")) for 项 in 行列表)
-            页内最早时间 = _整数时间戳(会话消息[0].get("ts"))
-            候选 = _筛选历史热点合并项(会话消息, 热点记录, 最小库ID, 页内最早时间)
-        返回消息 = _合并历史热点页(会话消息[-limit:], 候选, before_date, before_id, before_ts, limit)
-        if 候选 is not 热点记录 and len(返回消息) < limit:
-            # 重复回调可能让数据库页在合并后不足一页，回退到完整热点记录补齐。
-            会话消息 = _去重消息列表([_快速规范化历史消息(项) for 项 in reversed(行列表)])
-            会话消息.sort(key=_历史消息排序键)
-            返回消息 = _合并历史热点页(会话消息[-limit:], 热点记录, before_date, before_id, before_ts, limit)
+        热点记录 = _读取历史热点(会话标识, 类型, appid, before_id, before_origin, before_order)
+        返回消息 = _合并历史热点页(原始会话消息, 热点记录, 数据库有更多, before_ts)
+        有更多 = 数据库有更多 or len(返回消息) > limit
+        返回消息 = 返回消息[-limit:]
         _补齐群成员系统消息昵称(返回消息)
         最后消息 = 返回消息[-1] if 返回消息 else {}
         引用映射 = _构造引用映射(
@@ -8912,8 +9008,8 @@ def _数据库历史消息(
             "messages": 返回消息,
             "chat_id": 会话标识, "chat_type": 类型, "appid": appid,
             "last_msg_id": str(最后消息.get("message_id") or ""),
-            "oldest_date": str(会话消息[0].get("timestamp") or "") if 会话消息 else "",
-            "has_more": 数据库有更多,
+            "oldest_date": str(返回消息[0].get("timestamp") or "") if 返回消息 else "",
+            "has_more": 有更多,
             "chat_name": 显示名,
             "group_info": 获取缓存的群信息(会话标识, appid),
             "is_admin": bool(群机器人是否管理员(会话标识, appid)) if 类型 == "group" else False,
@@ -8931,10 +9027,9 @@ def _读取撤回历史窗口(
     before_id: int, after_id: int, before_message_id: str, after_message_id: str,
 ) -> dict[str, Any] | None:
     # 先筛热点记录与数据库，再合并分页。无数据库主键的热点消息排在持久记录之后。
-    def 数字ID(项: dict[str, Any]) -> int:
-        return max(0, _整数时间戳(项.get("id")))
+    数字ID = _历史数据库序号
 
-    def 游标顺序(项: dict[str, Any]) -> tuple[bool, int, tuple[int, int, str]]:
+    def 游标顺序(项: dict[str, Any]) -> tuple[bool, int, tuple[int, bool, int]]:
         序号 = 数字ID(项)
         return not 序号, 序号, _历史消息排序键(项)
 
@@ -9022,11 +9117,7 @@ def 获取引用定位历史(
         or (内存游标 and not appid)
     ):
         raise ValueError("invalid history window")
-    def 数字ID(项: dict[str, Any]) -> int:
-        try:
-            return max(0, int(项.get("id") or 0))
-        except (TypeError, ValueError):
-            return 0
+    数字ID = _历史数据库序号
 
     读取 = getattr(_消息存储, "读取引用定位窗口", None)
     窗口 = (
@@ -9148,9 +9239,36 @@ def 获取消息历史(
     limit: int = 100,
     before_id: int = 0,
     appid: str = "",
-) -> dict[str, Any]:
+    before_origin: str = "",
+    before_order: int = 0,
+) -> dict[str, Any] | None:
     会话标识 = str(会话标识 or "").strip()
     appid = str(appid or "").strip()
+    if before_origin != "" or before_order != 0:
+        标记 = _历史接收标记(before_origin, before_order)
+        if (not 标记 or before_date or before_id or not 会话标识 or len(会话标识) > 128
+                or not re.fullmatch(r"[0-9]{4,32}", appid) or 类型 not in ("group", "user")):
+            return None
+        热点锚点 = [
+            项 for 项 in _读取历史热点(会话标识, 类型, appid)
+            if 项.get("_session") == 会话标识 and 项.get("chat_type") == 类型
+            and _历史接收标记(项.get("history_origin"), 项.get("history_order")) == 标记
+        ]
+        if len(热点锚点) > 1:
+            return None
+        锚点 = 热点锚点[0] if 热点锚点 else {}
+        库ID = 0
+        if _消息存储 is not None:
+            库ID = _消息存储.读取历史锚点(
+                会话标识, 类型, appid, before_origin, before_order, _规范消息ID(锚点.get("message_id")),
+            )
+        if 库ID is None or _历史数据库序号(锚点) not in (0, 库ID):
+            return None
+        if 库ID:
+            # 等待翻页时已经写入，改用真实主键，不能使用进程内的临时发送序号。
+            before_id, before_origin, before_order = 库ID, "", 0
+        elif before_origin != _聊天记录接收来源 or not 锚点:
+            return None
     try:
         limit = max(1, min(100, int(limit)))
     except (TypeError, ValueError):
@@ -9161,7 +9279,9 @@ def 获取消息历史(
         标记群信息待刷新(会话标识, appid)
     # 对齐 ElainaBot：MySQL 分页查询优先，不可用时回退内存缓存
     if 类型 in ("group", "user"):
-        数据库结果 = _数据库历史消息(会话标识, 类型, before_date, limit, before_id, appid)
+        数据库结果 = _数据库历史消息(
+            会话标识, 类型, before_date, limit, before_id, appid, before_origin, before_order,
+        )
         if 数据库结果 is not None:
             return 数据库结果
     会话 = _读取作用域会话缓存(会话标识, 类型, appid)
@@ -9176,19 +9296,11 @@ def 获取消息历史(
             "group_info": 获取缓存的群信息(会话标识, appid),
             "is_admin": bool(群机器人是否管理员(会话标识, appid)) if 类型 == "group" else False,
         }
-    消息列表 = [项 for 项 in (会话.get("messages") or []) if isinstance(项, dict)
-            and str(项.get("appid") or "").strip() == appid and str(项.get("chat_type") or 类型) == 类型]
-    会话消息: list[dict[str, Any]] = _去重消息列表(
-        [_快速规范化历史消息(m) for m in 消息列表]
-    )
-    会话消息.sort(key=_历史消息排序键)
-    try:
-        before_id = max(0, int(before_id or 0))
-    except (TypeError, ValueError):
-        before_id = 0
-    if before_id:
-        会话消息 = [m for m in 会话消息 if 0 < _整数时间戳(m.get("id")) < before_id]
-    elif before_date:
+    before_id = max(0, _整数时间戳(before_id))
+    消息列表 = _读取历史热点(会话标识, 类型, appid, before_id, before_origin, before_order)
+    会话消息 = _去重消息列表([_快速规范化历史消息(m) for m in 消息列表])
+    会话消息.sort(key=_历史分页顺序)
+    if not before_id and before_date:
         before_date = str(before_date or "").strip()
         before_ts = int(_转数字时间戳(before_date) or 0)
         if before_ts:
@@ -9209,7 +9321,7 @@ def 获取消息历史(
         "messages": 返回消息,
         "chat_id": 会话标识, "chat_type": 类型, "appid": appid,
         "last_msg_id": str(最后消息.get("message_id") or ""),
-        "oldest_date": str(会话消息[0].get("timestamp") or "") if 会话消息 else "",
+        "oldest_date": str(返回消息[0].get("timestamp") or "") if 返回消息 else "",
         "has_more": 原始数量 > limit or (bool(before_id) and 原始数量 >= limit),
         "chat_name": _聊天显示名(会话标识, 会话),
         "group_info": 获取缓存的群信息(会话标识, appid),
@@ -11636,6 +11748,8 @@ def _从数据库恢复(快照: dict[str, Any], 基线: dict[str, Any]) -> None:
             会话["last_nickname"] = str(最后.get("nickname") or "")
             会话["last_message_id"] = str(最后.get("message_id") or "")
             会话["last_ts"] = 摘要时间
+            会话["_last_history_key"] = _历史消息排序键(最后)
+            会话["_last_preview_identity"] = _消息预览身份(最后)
         最大序号 = max(最大序号, 最后ID)
         恢复数 += 1
     # 元数据中的作用域 JSON 是身份键，不作为真实群 OpenID 创建占位。

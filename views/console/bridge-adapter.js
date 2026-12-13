@@ -30,71 +30,46 @@
     catch (_) { return nativeFetch(input, init); }
     if (url.origin !== pageOrigin || !url.pathname.startsWith('/api/')) return nativeFetch(input, init);
 
+    const signal = init.signal === undefined && input instanceof Request ? input.signal : init.signal;
+    const abortError = () => new DOMException('The operation was aborted.', 'AbortError');
+    if (signal?.aborted) throw abortError();
     const method = String(init.method || (input instanceof Request ? input.method : 'GET') || 'GET').toUpperCase();
     const bodySource = init.body === undefined && input instanceof Request ? input.clone().body : init.body;
     const requestId = newRequestId();
     const query = [...url.searchParams.entries()].map(([key, value]) => [key, value]);
     const envelope = {path:url.pathname, method, query, request_id:requestId};
     const files = [];
-    const cleanedUploadIds = new Set();
-    let cancellationPromise = Promise.resolve();
-    const uncleanedUploadIds = () => files.map((file) => String(file.id || ''))
-      .filter((id) => id && !cleanedUploadIds.has(id));
-    const sendCancel = (upload_ids) => {
-      upload_ids.forEach((id) => cleanedUploadIds.add(id));
-      cancellationPromise = bridge.apiPost('console/cancel', {request_id:requestId, upload_ids})
-        .catch(() => {});
-      return cancellationPromise;
-    };
-    const cleanupUploaded = async () => {
-      const upload_ids = uncleanedUploadIds();
-      if (upload_ids.length) await sendCancel(upload_ids);
-      else await cancellationPromise;
-    };
-    const cancel = () => {
-      const upload_ids = uncleanedUploadIds();
-      void sendCancel(upload_ids);
-    };
-    init.signal?.addEventListener('abort', cancel, {once:true});
+    const pendingUploads = new Set();
     let dispatchStarted = false;
+    const cancel = async () => {
+      if (!dispatchStarted && !pendingUploads.size) return;
+      const upload_ids = [...pendingUploads];
+      pendingUploads.clear();
+      try { await bridge.apiPost('console/cancel', {request_id:requestId, upload_ids}); }
+      catch (_) {}
+    };
+    // Bridge 取消回执可能迟到，前端等待只受当前请求的 signal 控制。
+    let onAbort;
+    const aborted = signal ? new Promise((resolve) => {
+      onAbort = resolve;
+      signal.addEventListener('abort', onAbort, {once:true});
+    }) : null;
+    const wait = (promise) => aborted ? Promise.race([promise, aborted]) : promise;
     try {
-      if (init.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
       if (bodySource instanceof FormData) {
         envelope.body = [];
         for (const [field, value] of bodySource.entries()) {
-          if (init.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+          if (signal?.aborted) throw abortError();
           if (value instanceof Blob) {
-            const uploadPromise = Promise.resolve(bridge.upload('console/upload', value));
-            let abortUpload;
-            const abortPromise = init.signal ? new Promise((_, reject) => {
-              abortUpload = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
-              init.signal.addEventListener('abort', abortUpload, {once:true});
-            }) : null;
-            let uploadedValue;
-            try {
-              const received = abortPromise ? await Promise.race([uploadPromise, abortPromise]) : await uploadPromise;
-              uploadedValue = unwrap(received);
-            } catch (error) {
-              if (init.signal?.aborted) {
-                void uploadPromise.then((received) => {
-                  const pending = unwrap(received);
-                  const uploadId = String(pending?.id || '');
-                  if (uploadId) {
-                    void sendCancel([uploadId]);
-                  }
-                }).catch(() => {});
-              }
-              throw error;
-            } finally {
-              if (abortUpload) init.signal?.removeEventListener('abort', abortUpload);
-            }
-            const uploadId = String(uploadedValue?.id || '');
-            if (!uploadId) throw new TypeError('upload_failed');
-            files.push({field, id:uploadId});
-            if (init.signal?.aborted) {
-              await cleanupUploaded();
-              throw new DOMException('The operation was aborted.', 'AbortError');
-            }
+            const upload = Promise.resolve(bridge.upload('console/upload', value)).then((received) => {
+              const id = String(unwrap(received)?.id || '');
+              if (!id) throw new TypeError('upload_failed');
+              pendingUploads.add(id);
+              // 上传在取消之后才返回时，仍需释放刚拿到的临时文件。
+              if (signal?.aborted) void cancel();
+              else files.push({field, id});
+            });
+            await wait(upload);
           } else {
             envelope.body.push({name:field, value:String(value)});
           }
@@ -111,20 +86,28 @@
         }
       }
 
-      if (init.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+      if (signal?.aborted) throw abortError();
       dispatchStarted = true;
-      const received = unwrap(await bridge.apiPost('console/dispatch', envelope));
+      const result = await wait(bridge.apiPost('console/dispatch', envelope));
+      if (signal?.aborted) throw abortError();
+      const received = unwrap(result);
       return asResponse(received?.http_status, received?.body);
     } catch (error) {
-      if (init.signal?.aborted || error?.name === 'AbortError') {
-        if (!dispatchStarted) await cleanupUploaded();
-        else cancel();
-        throw new DOMException('The operation was aborted.', 'AbortError');
+      // 附件上传失败时尚未提交消息，允许手动重试。调用方主动取消仍按取消处理。
+      const uploadFailed = !dispatchStarted && method === 'POST'
+        && url.pathname === '/api/message/send' && bodySource instanceof FormData;
+      if (signal?.aborted || (error?.name === 'AbortError' && !uploadFailed)) {
+        void cancel();
+        throw abortError();
       }
-      if (!dispatchStarted) await cleanupUploaded();
+      if (!dispatchStarted) {
+        await wait(cancel());
+        if (signal?.aborted) throw abortError();
+        if (uploadFailed) return asResponse(503, {ok:false, error:'附件上传失败', outcome_unknown:false});
+      }
       return asResponse(503, {ok:false, error:'服务暂不可用'});
     } finally {
-      init.signal?.removeEventListener('abort', cancel);
+      signal?.removeEventListener('abort', onAbort);
     }
   };
 })();

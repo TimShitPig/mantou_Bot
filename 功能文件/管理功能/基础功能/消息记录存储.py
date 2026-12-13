@@ -3284,7 +3284,7 @@ def 聚合聊天列表(
                 类型列 = "chat_type"
             else:
                 查询 = (f"SELECT COALESCE(appid,'') AS appid, COALESCE(消息类型,'group') AS chat_type, 会话标识, "
-                        f"MAX(id) AS last_id, MAX(ts) AS last_ts, COUNT(*) AS msg_count FROM `{消息记录表名}`")
+                        f"MAX(id) AS last_id, COUNT(*) AS msg_count FROM `{消息记录表名}`")
                 条件.append("会话标识<>''")
                 类型列 = "消息类型"
             if 类型过滤 in {"group", "user"}:
@@ -3296,9 +3296,13 @@ def 聚合聊天列表(
             查询 += " WHERE " + " AND ".join(条件)
             if not 就绪:
                 查询 += " GROUP BY COALESCE(appid,''), COALESCE(消息类型,'group'), 会话标识"
-            查询 += " ORDER BY last_ts DESC, last_id DESC"
+                # 与索引回填一致，以最大主键对应行的时间排序，不能独立取 MAX(ts)。
+                查询 = ("SELECT 汇总.appid, 汇总.chat_type, 汇总.会话标识, 汇总.last_id, "
+                        f"末条.ts AS last_ts, 汇总.msg_count FROM ({查询}) AS 汇总 "
+                        f"JOIN `{消息记录表名}` AS 末条 ON 末条.id=汇总.last_id")
+            # 启动快照需要最近 N 项。全量索引会合并热点和置顶顺序，只在业务层排序。
             if 上限:
-                查询 += " LIMIT %s"
+                查询 += " ORDER BY last_ts DESC, last_id DESC LIMIT %s"
                 参数.append(上限)
             游标.execute(查询, tuple(参数))
             return [{"appid": str(_行字段(行, 0, "appid", 默认值="") or ""),
@@ -3430,6 +3434,50 @@ def 批量读取最后消息摘要(id列表: list[int]) -> dict[int, dict[str, A
     return 结果
 
 
+def 读取历史锚点(
+    会话标识: str, 类型: str, appid: str, history_origin: str, history_order: int, 消息ID: str = "",
+) -> int | None:
+    """仅返回同一会话中唯一接收标记的主键。未落库返回 0，歧义或读取失败返回 None。"""
+    if (
+        not isinstance(会话标识, str) or not 会话标识.strip() or len(会话标识) > 128
+        or 类型 not in ("group", "user") or not isinstance(appid, str)
+        or (appid and not re.fullmatch(r"[0-9]{4,32}", appid))
+        or not isinstance(history_origin, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", history_origin)
+        or type(history_order) is not int or not 0 < history_order < 2**63
+    ):
+        return None
+    if not _MySQL可用():
+        return 0
+    连接 = None
+    try:
+        连接 = _打开连接()
+        if 连接 is None:
+            return None
+        with 连接.cursor() as 游标:
+            # 普通等值命中接收标记索引，BINARY 兼容旧表不区分大小写的排序规则。
+            游标.execute(
+                f"SELECT id,message_id FROM `{消息记录表名}` WHERE history_origin=%s AND history_order=%s "
+                "AND BINARY history_origin=BINARY %s AND BINARY 会话标识=BINARY %s "
+                "AND BINARY 消息类型=BINARY %s AND BINARY appid=BINARY %s LIMIT 2",
+                (history_origin, history_order, history_origin, 会话标识, 类型, appid),
+            )
+            行列表 = 游标.fetchall()
+        if not 行列表:
+            return 0
+        if len(行列表) != 1:
+            return None
+        库消息ID = _规范消息ID(_行字段(行列表[0], 1, "message_id", 默认值=""))
+        if 消息ID and 库消息ID and 消息ID != 库消息ID:
+            return None
+        主键 = int(_行字段(行列表[0], 0, "id", 默认值=0) or 0)
+        return 主键 if 主键 > 0 else None
+    except Exception as 异常:
+        logger.debug("消息记录历史锚点读取失败：错误类型=%s", type(异常).__name__)
+        return None
+    finally:
+        _关闭连接(连接)
+
+
 def 分页读取历史(
     会话标识: str,
     before_id: int = 0,
@@ -3438,11 +3486,9 @@ def 分页读取历史(
     返回额外: bool = False,
     会话类型: str = "",
     appid: str = "",
+    *, before_origin: str = "", before_order: int = 0,
 ) -> list[dict[str, Any]]:
-    """按 id 倒序分页读取某会话历史消息，对齐 ElainaBot 的分页查询。
-
-    before_id > 0 时取 id 更小的更早消息；否则按 before_ts（秒级）过滤更早消息。
-    """
+    """数字游标按主键翻页。未落库锚点按已核验的接收顺序保留同秒较早消息。"""
     if not _MySQL可用():
         return []
     会话标识 = str(会话标识 or "")
@@ -3456,12 +3502,22 @@ def 分页读取历史(
         return []
     try:
         with 连接.cursor() as 游标:
-            条件 = ["会话标识=%s", "appid=%s"]
-            参数列表: list[Any] = [会话标识, str(appid or "").strip()]
+            # 保留普通等值索引，同时拒绝旧表大小写不敏感排序规则命中的其他会话。
+            应用 = str(appid or "").strip()
+            条件 = ["会话标识=%s", "appid=%s", "BINARY 会话标识=BINARY %s", "BINARY appid=BINARY %s"]
+            参数列表: list[Any] = [会话标识, 应用, 会话标识, 应用]
             if 会话类型 in {"group", "user"}:
-                条件.append("消息类型=%s")
-                参数列表.append(会话类型)
-            if before_id:
+                条件.extend(("消息类型=%s", "BINARY 消息类型=BINARY %s"))
+                参数列表.extend((会话类型, 会话类型))
+            if before_origin or before_order:
+                if (before_id or before_ts or 会话类型 not in {"group", "user"}
+                        or not isinstance(before_origin, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", before_origin)
+                        or type(before_order) is not int or not 0 < before_order < 2**63):
+                    return []
+                # 核验后锚点可能已写入。按接收顺序在 LIMIT 前过滤，不能再按秒丢弃迟到的大主键。
+                条件.append("NOT (BINARY history_origin=BINARY %s AND history_order >= %s)")
+                参数列表.extend((before_origin, before_order))
+            elif before_id:
                 条件.append("id < %s")
                 参数列表.append(before_id)
             elif before_ts:

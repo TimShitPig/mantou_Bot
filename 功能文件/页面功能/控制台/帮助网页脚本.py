@@ -383,7 +383,9 @@
             msgState.chatListTopPending = true;
             const chatList = $('msg-chats');
             if (chatList) chatList.scrollTop = 0;
-            loadMsgChats();
+            // 首次进入已经加载列表和当前历史，避免轮询器在五秒内重复校准。
+            msgLastPollAt = Date.now();
+            void loadMsgChats();
           }
           if (previousView !== 'messages' && msgState.chatId) {
             msgState.initialScrollChatId = msgState.chatId;
@@ -2718,10 +2720,14 @@
       const msgInSelectedBot = (source) => Boolean(msgState.selectedAppid) && String(source?.appid || '').trim() === msgState.selectedAppid;
       const msgReadAgain = new Set();
       const msgReadOverrides = new Map();
-      const applyMsgReadOverride = (chat) => {
+      const applyMsgReadOverride = (chat, snapshotId) => {
         const scope = msgChatKey(chat);
         const override = msgReadOverrides.get(scope);
         if (!override) return chat;
+        // 已读前发出的列表可能在点击后才返回，甚至带有本地尚未显示的时间戳。
+        if (snapshotId && (snapshotId <= override.throughRequest || msgState.readInFlight.has(scope))) {
+          return Number(chat.unread || 0) > 0 ? {...chat, unread:0} : chat;
+        }
         const lastTs = Number(chat?.last_ts || 0);
         if (Number(chat?.unread || 0) > 0 && lastTs > Number(override.lastTs || 0)) {
           msgReadOverrides.delete(scope);
@@ -2743,6 +2749,7 @@
         msgReadOverrides.delete(scope);
         msgReadOverrides.set(scope, {
           lastTs:Number(latest?.last_ts || 0),
+          throughRequest:msgState.chatListRequest,
         });
         while (msgReadOverrides.size > 2048) msgReadOverrides.delete(msgReadOverrides.keys().next().value);
       };
@@ -3206,7 +3213,7 @@
           const blank = !message?.is_self && !String(message?.source || '').startsWith('bot_') && Boolean(message?.nickname_blank || isBlankMsgNickname(message?.nickname));
           const botKnown = typeof message?.is_bot === 'boolean';
           if (!id || (!nickname && !avatar && !role && !blank && !botKnown) || !mentionIdPattern.test(id)) return;
-          merged[id] = mergeMsgProfileMaps(merged, {[id]: {
+          merged[id] = mergeMsgProfileMaps({[id]:merged[id]}, {[id]: {
             ...(nickname && nickname !== '未知用户' && nickname !== '未知' ? {nickname} : {}),
             ...(avatar ? {avatar} : {}),
             ...(role ? {role} : {}),
@@ -3232,10 +3239,12 @@
         if (!key || !data || data.recalled_only === true) return;
         msgState.historyCache.delete(key);
         const messages = Array.isArray(data.messages) ? data.messages : [];
+        const preview = messages.length > msgHistoryInitialPageSize
+          ? sortMsgMessagesForPaging(messages).slice(-msgHistoryInitialPageSize) : messages.slice();
         msgState.historyCache.set(key, {
           ...data,
-          messages:messages.slice(-msgHistoryInitialPageSize),
-          references:msgHistoryReferences(messages.slice(-msgHistoryInitialPageSize), data.references),
+          messages:preview,
+          references:msgHistoryReferences(preview, data.references),
           has_more:Boolean(data.has_more) || messages.length > msgHistoryInitialPageSize,
         });
         while (msgState.historyCache.size > 6) {
@@ -3711,10 +3720,11 @@
         const idField = older ? 'oldest_id' : 'newest_id';
         const windowState = msgState.historyWindow;
         const messages = msgState.messages;
-        const edge = older ? messages[0] : messages.at(-1);
         const id = windowState?.[idField] || 0;
         if (id > 0) return {[direction + '_id']:id};
-        const key = msgMessageKey(edge);
+        if (older && windowState?.browsing && !msgState.recalledOnly) return msgOlderHistoryKey(messages[0]);
+        const edge = older ? messages[0] : (windowState?.browsing ? sortMsgMessagesForPaging(messages) : messages).at(-1);
+        const key = msgExplicitMessageId(edge);
         return key ? {[direction + '_message_id']:key} : null;
       };
       const updateMsgWindowCursors = (windowState, messages) => {
@@ -3739,7 +3749,8 @@
       const requestMsgWindowPage = (cursor, limit, signal) => api('message/history', {
         method:'POST', signal, body:JSON.stringify({
           chat_id:msgState.chatId, chat_type:msgState.chatType, appid:msgState.chatAppid,
-          history_window:true, ...(msgState.recalledOnly ? {recalled_only:true} : {}), ...cursor, limit,
+          ...(cursor.before_origin ? {} : {history_window:true}),
+          ...(msgState.recalledOnly ? {recalled_only:true} : {}), ...cursor, limit,
         }),
       });
       const msgHistoryEdgeSuppressesWarm = (direction) => {
@@ -3784,6 +3795,7 @@
         try {
           let data = prefetched ? await prefetched.promise : null;
           if (!current()) return;
+          if (timedOut) throw new DOMException('消息加载超时', 'TimeoutError');
           if (controller.signal.aborted) return automatic ? 'retry' : undefined;
           if (!data) data = await requestMsgWindowPage(cursor, limit, controller.signal);
           requesting = false;
@@ -3794,7 +3806,8 @@
             if (prefetched && msgHistoryEdgeScopeMatches(automatic)) rememberMsgHistoryPrefetch(direction, prefetched);
             return;
           }
-          const {page, remainder} = splitMsgHistoryPage(data, direction, cursor, limit, chatType, chatId, chatAppid);
+          const {page, remainder} = splitMsgHistoryPage(data, direction, cursor, limit, chatType, chatId, chatAppid,
+            prefetched?.local === data);
           data = page;
           const incoming = mergeMsgRecalledStates(data.messages);
           const previousTop = body.scrollTop;
@@ -3868,20 +3881,31 @@
           }
         }
       };
+      const msgSummaryIsNewer = (left, right) => {
+        const delta = Number(left.last_ts || 0) - Number(right.last_ts || 0);
+        if (delta) return delta > 0;
+        if (msgHasHistoryOrder(left) && msgHasHistoryOrder(right) && left.history_origin === right.history_origin) {
+          return left.history_order > right.history_order;
+        }
+        return Number(right.last_record_id) > 0 && Number(left.last_record_id) > Number(right.last_record_id);
+      };
       const msgRealtimeChatSummary = (payload, message, existing) => {
-        const lastTs = Number(existing.last_ts || 0);
-        const eventTs = Number(payload.last_ts || message.ts || 0) || lastTs || Math.floor(Date.now() / 1000);
-        if (eventTs < lastTs) return {last_content:existing.last_content || '',last_ts:lastTs,last_time:existing.last_time || '',last_message_id:existing.last_message_id || ''};
+        // 迟到事件可以补充原消息，列表摘要则以服务端给出的最后一条记录为准。
+        const eventTs = Number(payload.last_ts || message.ts || existing.last_ts || 0) || Math.floor(Date.now() / 1000);
+        const source = msgHasHistoryOrder(payload) || payload.last_record_id ? payload
+          : (!payload.last_message_id || payload.last_message_id === message.message_id ? message : {});
+        const cursor = {
+          last_ts:eventTs, last_record_id:Number(source.last_record_id || source.id || 0),
+          history_origin:String(source.history_origin || ''), history_order:Number(source.history_order || 0),
+        };
+        if (msgSummaryIsNewer(existing, cursor)) return {};
         const preview = msgAnnouncementText(message)
           || (Object.prototype.hasOwnProperty.call(payload, 'last_content') ? String(payload.last_content || '') : msgMessagePreview(message));
         return {
+          ...cursor,
           last_content:replaceMsgMentions(preview),
-          last_ts:eventTs,
           last_time:String(payload.last_time || (Number(message.ts || 0) === eventTs ? message.timestamp : '') || new Date(eventTs * 1000).toISOString()),
           last_message_id:String(payload.last_message_id || message.message_id || ''),
-          last_record_id:Number(message.id || 0),
-          history_origin:String(message.history_origin || ''),
-          history_order:Number(message.history_order || 0),
         };
       };
       const avatarUrl = (openid, type, appid) => {
@@ -3941,6 +3965,7 @@
           adLoaded:false, adEnabled:false, adEditable:false, adLoading:false, adSaving:false, mute:{member:'',name:''}, mutes:new Map(), muteRequestAt:0,
         });
         for (const key of ['realtimeChats','groupMembership','adminByChat','adminScanAttempted','adminScanFailures','adminCheckedAt']) msgState[key].clear();
+        msgState.readInFlight.clear(); msgReadAgain.clear(); msgReadOverrides.clear();
         clearMsgNewMessages(); resetComposer(); resetMsgAdSwitch(); updateMsgPanSelector(); syncMsgGroupingToggle(); syncMsgRecallFilter();
         const body = $('msg-body');
         if (body) { cancelMsgBottomPosition(body, true); body.innerHTML = '<div class="msg-empty">请在左侧选择会话</div>'; }
@@ -3949,7 +3974,7 @@
         $('msg-head-name').disabled = true; $('msg-head-name').setAttribute('aria-expanded','false'); $('msg-head-name').removeAttribute('aria-label');
         for (const id of ['msg-composer','msg-refresh-info','msg-remark','msg-group-settings-open','msg-ad-switch']) $(id).hidden = true;
         $('msg-chats').innerHTML = next ? '<div class="msg-empty">正在加载会话…</div>' : '<div class="msg-empty">请先选择机器人</div>';
-        window.msgGroupQQ = {}; msgLastPollAt = 0;
+        window.msgGroupQQ = {}; msgLastPollAt = 0; msgLastListAt = 0;
         if (next && !$('page-messages')?.hidden) void loadMsgChats(true);
       };
       const showBotPicker = (message = '') => {
@@ -3986,7 +4011,7 @@
         if ($('jinjiang-summary')) $('jinjiang-summary').textContent = '正在读取账号…';
         if ($('jinjiang-detail')) $('jinjiang-detail').replaceChildren();
         switchMsgBotScope(''); setMsgMobileChatOpen(false);
-        msgState.historyCache.clear(); msgState.readInFlight.clear(); msgReadAgain.clear(); msgReadOverrides.clear(); msgState.optimisticSends.clear();
+        msgState.historyCache.clear(); msgState.optimisticSends.clear();
         msgState.eventKeys.clear(); msgState.eventKeyOrder = []; msgState.eventKeyPrimaryIds.clear(); msgState.sending = false;
         if (msgLayout.saveTimer) clearTimeout(msgLayout.saveTimer);
         msgLayout.saveTimer = null; msgLayout.loaded = false; msgLayout.persisted = false; applyMsgLayout();
@@ -4236,14 +4261,16 @@
         if (next.membership_revision === previous.membership_revision && previous.membership_status !== 'unknown') return previous;
         return next;
       };
-      const syncMsgGroupState = (chatId, incoming = {}, appid = msgState.selectedAppid) => {
+      const syncMsgGroupState = (chatId, incoming = {}, appid = msgState.selectedAppid, currentGroups = null) => {
         chatId = String(chatId || '').trim(); appid = String(appid || '').trim();
         if (!chatId || !appid || appid !== msgState.selectedAppid) return pickMsgGroupState();
         const matches = (source) => source && (!source.chat_id || String(source.chat_id) === chatId)
           && (!source.chat_type || source.chat_type === 'group') && (!source.appid || String(source.appid).trim() === appid)
           && (!source.group_openid || String(source.group_openid) === chatId);
         const scope = msgScopeKey('group', chatId, appid);
-        const current = msgState.chats.find((chat) => chat.chat_type === 'group' && String(chat.chat_id || '') === chatId && matches(chat));
+        const previous = currentGroups ? currentGroups.get(scope)
+          : msgState.chats.find((chat) => chat.chat_type === 'group' && String(chat.chat_id || '') === chatId && matches(chat));
+        const current = matches(previous) ? previous : null;
         const overlay = msgState.realtimeChats.get(scope);
         const viewing = msgState.chatType === 'group' && msgState.chatId === chatId && msgState.chatAppid === appid;
         let state = pickMsgGroupState(msgState.groupMembership.get(scope), current);
@@ -4304,9 +4331,14 @@
         if (viewing) msgState.historyData = {...(msgState.historyData || {}), ...state};
         return state;
       };
-      const mergeMsgRealtimeChats = (serverChats, {serverSnapshot = false} = {}) => {
+      const mergeMsgRealtimeChats = (serverChats, {serverSnapshot = false, snapshotId = 0} = {}) => {
+        // 一轮合并只遍历一次旧列表，避免每个群都从头查找原成员状态。
+        const currentGroups = new Map();
+        for (const chat of msgState.chats) {
+          if (chat.chat_type === 'group' && msgInSelectedBot(chat)) currentGroups.set(msgChatKey(chat), chat);
+        }
         const byId = new Map((serverChats || []).filter(msgInSelectedBot).map((chat) => [msgChatKey(chat), {
-          ...chat, ...(chat.chat_type === 'group' ? syncMsgGroupState(chat.chat_id, chat, chat.appid) : {}),
+          ...chat, ...(chat.chat_type === 'group' ? syncMsgGroupState(chat.chat_id, chat, chat.appid, currentGroups) : {}),
         }]));
         const now = Math.floor(Date.now() / 1000);
         msgState.realtimeChats.forEach((overlay, chatKey) => {
@@ -4315,7 +4347,7 @@
           const current = byId.get(chatKey);
           if (!current) {
             if (msgChatMatchesView(overlay, {ignoreTypeFilter:true})) byId.set(chatKey, {...overlay,
-              ...(overlay.chat_type === 'group' ? syncMsgGroupState(chatId, overlay, overlay.appid) : {})});
+              ...(overlay.chat_type === 'group' ? syncMsgGroupState(chatId, overlay, overlay.appid, currentGroups) : {})});
             return;
           }
           const currentAppid = String(current.appid || '').trim();
@@ -4327,7 +4359,7 @@
           }
           const isPrivate = String(current.chat_type || 'group') === 'user';
           const friendState = isPrivate ? pickMsgFriendState(current, overlay) : {};
-          const groupState = isPrivate ? {} : syncMsgGroupState(chatId, overlay, overlayAppid || currentAppid);
+          const groupState = isPrivate ? {} : syncMsgGroupState(chatId, overlay, overlayAppid || currentAppid, currentGroups);
           const keepFriendOverlay = isPrivate && (Number(friendState.friend_checked_at || 0) > Number(current.friend_checked_at || 0)
             || (Number(friendState.friend_checked_at || 0) === Number(current.friend_checked_at || 0) && Number(friendState._friend_live_order || 0) > Number(current._friend_live_order || 0)));
           let liveContactName = isPrivate ? msgLivePrivateNickname(overlay, chatId) : '';
@@ -4350,9 +4382,8 @@
           const contactName = isPrivate && contactState
             ? (contactState.nickname_blank ? '\u00a0' : contactState.nickname) : '';
           const contactAvatar = isPrivate ? String(current.avatar || overlay.avatar || '') : '';
-          const serverTs = Number(current.last_ts || 0);
-          const eventTs = Number(overlay.last_ts || 0);
-          if (serverTs > eventTs && Number(current.group_info_updated_at || 0) >= Number(overlay.group_info_updated_at || 0)
+          const serverNewer = msgSummaryIsNewer(current, overlay);
+          if (serverNewer && Number(current.group_info_updated_at || 0) >= Number(overlay.group_info_updated_at || 0)
             && (isPrivate || msgKnownGroupMemberCount(current.member_num, current.group_member_num) !== null
               || msgKnownGroupMemberCount(overlay.member_num, overlay.group_member_num) === null)) {
             if (isPrivate && (keepFriendOverlay || keepContactOverlay || (!validMsgNickname(current.nickname, chatId) && contactName)
@@ -4374,7 +4405,7 @@
             current.member_num, current.group_member_num, overlay.member_num, overlay.group_member_num);
           byId.set(chatKey, {
             ...current,
-            ...(serverTs > eventTs ? {} : overlay),
+            ...(serverNewer ? {} : overlay),
             group_name:groupName,
             group_info_updated_at:Math.max(Number(current.group_info_updated_at || 0), Number(overlay.group_info_updated_at || 0)),
             member_num:memberNum,
@@ -4399,7 +4430,7 @@
             }
           });
         }
-        return [...byId.values()].map(applyMsgReadOverride).filter((chat) => msgChatMatchesView(chat, {ignoreTypeFilter:true})).sort((left, right) =>
+        return [...byId.values()].map((chat) => applyMsgReadOverride(chat, snapshotId)).filter((chat) => msgChatMatchesView(chat, {ignoreTypeFilter:true})).sort((left, right) =>
           Number(msgChatIsRemoved(left)) - Number(msgChatIsRemoved(right)) ||
           Number(Boolean(right.pinned)) - Number(Boolean(left.pinned)) ||
           Number(right.last_ts || 0) - Number(left.last_ts || 0)
@@ -4436,33 +4467,28 @@
         rememberMsgRead(chatType, id, appid);
         const changed = clearMsgChatUnread(id, chatType, appid);
         if (!force && !changed) return;
-        // A list snapshot started before this read can arrive later and restore the old badge.
-        msgState.chatListRequest = Number(msgState.chatListRequest || 0) + 1;
-        if (msgState.chatListAbort) { msgState.chatListAbort.abort(); msgState.chatListAbort = null; }
-        msgState.chatListPromise = null;
-        msgState.chatListKey = '';
-        msgState.chatListPendingData = null;
         if (msgState.readInFlight.has(scope)) {
           msgReadAgain.add(scope);
           return;
         }
+        const generation = msgState.scopeGeneration;
+        const current = () => generation === msgState.scopeGeneration && appid === msgState.selectedAppid;
         msgState.readInFlight.add(scope);
         try {
-          let succeeded = false;
-          while (true) {
+          do {
             msgReadAgain.delete(scope);
             try {
-              await api('message/read', {method:'POST', body:JSON.stringify({chat_id:id, chat_type:chatType, appid})});
-              succeeded = true;
+              await api('message/read', {method:'POST', botAppid:appid, body:JSON.stringify({chat_id:id, chat_type:chatType, appid})});
+              if (!current()) return;
+              const override = msgReadOverrides.get(scope);
+              if (override) override.throughRequest = msgState.chatListRequest;
             } catch (_) {
-              if (!msgReadAgain.has(scope)) break;
+              if (!current()) return;
             }
-            if (!msgReadAgain.has(scope)) break;
-          }
-          if (succeeded && appid === msgState.selectedAppid && !$('page-messages')?.hidden) void loadMsgChats(true);
+          } while (msgReadAgain.has(scope));
+        } finally {
+          if (current()) { msgState.readInFlight.delete(scope); msgReadAgain.delete(scope); }
         }
-        catch (_) {}
-        finally { msgState.readInFlight.delete(scope); msgReadAgain.delete(scope); }
       };
       const getLocalAdminGroups = () => {
         try { return new Set(JSON.parse(localStorage.getItem('mantou_bot_admin_groups:' + msgState.selectedAppid) || '[]')); }
@@ -4687,7 +4713,7 @@
         const unread = viewingAtBottom ? 0 : Number(chat.unread || 0);
         if (viewingAtBottom && Number(chat.unread || 0) > 0) queueMicrotask(() => markMsgRead(chat.chat_id, false, chat.chat_type, chat.appid));
         const removedText = msgChatRemovedText(chat);
-        const preview = removed ? removedText : (item.preview || '（无文本内容）');
+        const preview = removed ? removedText : (chatListPreview(chat.last_content) || '（无文本内容）');
         return `<button type="button" class="msg-chat ${chat.pinned ? 'pinned' : ''} ${viewing ? 'active' : ''}${removed ? ' removed' : ''}" style="${placement}" data-msg-chat="${esc(chat.chat_id)}" data-msg-type="${esc(chat.chat_type)}" data-msg-appid="${esc(chat.appid)}" data-msg-key="${esc(msgChatKey(chat))}" data-msg-list-render-key="chat:${esc(msgChatKey(chat))}" data-msg-pinned="${chat.pinned ? '1' : '0'}" data-msg-removed="${removed ? '1' : '0'}" title="${removed ? removedText : (chat.pinned ? '取消置顶' : '置顶')}">
           <span class="msg-chat-avatar">${avatarHtml(av, chat.nickname || '群', chat.appid, Boolean(msgChatAvatarObserver))}</span>
           <span class="msg-chat-main"><span class="msg-chat-top"><strong class="${chat.is_admin ? 'admin' : ''}">${esc(chat.nickname || chat.chat_id)}</strong>${typeTag}<small>${esc(fmtChatTime(chat.last_time))}</small></span>
@@ -4718,6 +4744,10 @@
         const overscan = Math.max(8, Math.ceil(viewport / rowHeight));
         const firstVisible = Math.min(rows.length - 1, Math.max(0, lowerBound(scrollTop) - 1));
         const lastVisible = Math.min(rows.length, lowerBound(scrollTop + viewport) + 1);
+        const margin = Math.floor(overscan / 2);
+        if (msgState.chatListWindowStart >= 0
+          && msgState.chatListWindowStart <= Math.max(0, firstVisible - margin)
+          && msgState.chatListWindowEnd >= Math.min(rows.length, lastVisible + margin)) return;
         const start = Math.max(0, firstVisible - overscan);
         const end = Math.min(rows.length, Math.max(start + 1, lastVisible + overscan));
         if (start === msgState.chatListWindowStart && end === msgState.chatListWindowEnd) return;
@@ -4749,8 +4779,10 @@
       const renderMsgChats = (data) => {
         const node = $('msg-chats');
         if (!node || (data.appid && !msgInSelectedBot(data))) return;
+        if (data._snapshot_id && (data._snapshot_id !== msgState.chatListRequest || data._snapshot_search !== msgState.search)) return;
         if (msgState.chatListScrollActive || msgState.chatListPointerActive) {
-          msgState.chatListPendingData = data;
+          // 指针释放后再把实时增量合到最新快照，避免旧的局部列表顶掉刚补齐的全量数据。
+          if (data._server_snapshot || !msgState.chatListPendingData?._server_snapshot) msgState.chatListPendingData = data;
           return;
         }
         const forceListTop = !msgState.chatListServerLoaded || msgState.chatListTopPending || !msgState.chatListRendered;
@@ -4788,14 +4820,18 @@
           node.scrollTop = Math.min(previousTop, maxTop);
         };
         const settleListScroll = () => {
+          const rows = msgState.chatListRows;
+          const stillCurrent = () => msgState.chatListRows === rows && !$('page-messages')?.hidden;
           restoreListScroll();
           renderMsgChatVirtualWindow();
           if (typeof requestAnimationFrame === 'function') {
             requestAnimationFrame(() => {
+              if (!stillCurrent()) return;
               restoreListScroll();
               renderMsgChatVirtualWindow();
               if (forceListTop && msgState.chatListServerLoaded) {
                 requestAnimationFrame(() => {
+                  if (!stillCurrent()) return;
                   restoreListScroll();
                   renderMsgChatVirtualWindow();
                   msgState.chatListTopPending = false;
@@ -4804,14 +4840,16 @@
             });
           } else if (forceListTop && msgState.chatListServerLoaded) {
             setTimeout(() => {
+              if (!stillCurrent()) return;
               restoreListScroll();
               renderMsgChatVirtualWindow();
               msgState.chatListTopPending = false;
             }, 0);
           }
         };
-        const chats = mergeMsgRealtimeChats(data.chats || [], {serverSnapshot:Boolean(data._server_snapshot)});
+        const chats = mergeMsgRealtimeChats(data.chats || [], {serverSnapshot:Boolean(data._server_snapshot), snapshotId:data._snapshot_id});
         const localAdmins = getLocalAdminGroups();
+        const previousAdminCount = localAdmins.size;
         chats.forEach((c) => {
           if (c.chat_type === 'group') {
             const id = String(c.chat_id || '');
@@ -4826,7 +4864,7 @@
             }
           }
         });
-        saveLocalAdminGroups(localAdmins);
+        if (localAdmins.size !== previousAdminCount) saveLocalAdminGroups(localAdmins);
         msgState.chats = chats;
         if (msgState.chatId) updateMsgHead({});
         const visibleChats = chats.filter((chat) => msgChatMatchesView(chat));
@@ -4835,10 +4873,10 @@
           .forEach((map) => map.forEach((_value, key) => { if (!knownChatIds.has(String(key))) map.delete(key); }));
         window.msgGroupQQ = {}; (chats||[]).forEach((chat) => { if (chat.group_qq) window.msgGroupQQ[chat.chat_id] = chat.group_qq; });
         const rowHeight = getMsgChatRowHeight(node);
-        const chatPreviews = new Map();
         const chatRenderSignature = [msgState.filter, msgState.grouped ? 1 : 0, msgState.folderCollapsed.group ? 1 : 0, msgState.folderCollapsed.user ? 1 : 0, rowHeight].join(':') + '|' + visibleChats.map((chat) => {
-          const preview = chatListPreview(chat.last_content);
-          chatPreviews.set(chat, preview);
+          // 普通摘要只在虚拟窗口内解析。提及依赖当前昵称，仍按展示值判断资料是否更新。
+          const text = String(chat.last_content || '').slice(0, 512);
+          const preview = /<@|<qqbot-at-user/i.test(text) ? chatListPreview(text) : text;
           return [
             chat.chat_id,
             chat.chat_type,
@@ -4892,7 +4930,7 @@
             const type = String(chat.chat_type || 'group');
             if (removed && !removedSections.has(type)) rows.push({kind:'divider', type, height:28});
             if (removed) removedSections.add(type);
-            rows.push({kind:'chat', chat, preview:chatPreviews.get(chat) || '', height:rowHeight});
+            rows.push({kind:'chat', chat, height:rowHeight});
           });
         };
         if (msgState.filter === 'all' && msgState.grouped) {
@@ -5145,7 +5183,7 @@
       });
       const loadMsgChats = (force = false) => {
         if (!msgState.selectedAppid) return loadBotProfile().then(() => msgState.selectedAppid ? loadMsgChats(force) : undefined);
-        const params = {appid:msgState.selectedAppid, filter:'all', search:msgState.search, page:1, page_size:0};
+        const params = {appid:msgState.selectedAppid, filter:'all', search:msgState.search, page:1};
         const paramsKey = JSON.stringify(params);
         if (!force && msgState.chatListPromise && msgState.chatListKey === paramsKey) return msgState.chatListPromise;
         const requestId = Number(msgState.chatListRequest || 0) + 1;
@@ -5153,31 +5191,73 @@
         if (msgState.chatListAbort) msgState.chatListAbort.abort();
         const controller = new AbortController();
         msgState.chatListAbort = controller;
-        let timedOut = false;
-        const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, 18000);
+        msgState.chatListPendingData = null;
+        const current = () => !controller.signal.aborted && requestId === msgState.chatListRequest
+          && params.appid === msgState.selectedAppid && params.search === msgState.search;
+        const fetchPage = async (size) => {
+          const body = JSON.stringify({...params, page_size:size});
+          for (let attempt = 0; current(); attempt++) {
+            const fetchController = new AbortController();
+            // Bridge 取消后仍可能等待原请求返回，超时也要能立即结束本次等待。
+            let abort;
+            const interrupted = new Promise((_, reject) => {
+              abort = () => {
+                reject(new DOMException('消息会话加载超时，请稍后重试', current() ? 'TimeoutError' : 'AbortError'));
+                fetchController.abort();
+              };
+            });
+            controller.signal.addEventListener('abort', abort, {once:true});
+            const timeout = setTimeout(abort, 18000);
+            try {
+              return await Promise.race([
+                api('message/chats', {method:'POST', botAppid:params.appid, body, signal:fetchController.signal}),
+                interrupted,
+              ]);
+            } catch (error) {
+              if (!current()) return;
+              if (attempt || !canRetryMsgHistory(error, error.name === 'TimeoutError')) throw error;
+            } finally {
+              clearTimeout(timeout);
+              controller.signal.removeEventListener('abort', abort);
+            }
+            await new Promise((resolve) => setTimeout(resolve, 400));
+          }
+        };
         let requestPromise;
         requestPromise = (async () => {
           try {
-            const data = await api('message/chats', {method:'POST', body:JSON.stringify(params), signal:controller.signal});
-            // 搜索、实时刷新或置顶操作可能同时发起请求，只显示最后一次请求的结果。
-            if (requestId !== msgState.chatListRequest || params.appid !== msgState.selectedAppid) return data;
-            if (!msgState.chatListServerLoaded) {
-              msgState.chatListServerLoaded = true;
-              msgState.chatListTopPending = true;
+            // 只在无搜索的首次打开时分段，已有完整列表刷新时不缩回首屏。
+            const initial = !msgState.chatListServerLoaded && !params.search.trim();
+            for (const size of initial ? [50, 0] : [0]) {
+              const data = await fetchPage(size);
+              if (!current()) return;
+              if (!Array.isArray(data?.chats)) throw new Error('消息会话列表格式无效');
+              if (!msgState.chatListServerLoaded) {
+                msgState.chatListServerLoaded = true;
+                msgState.chatListTopPending = true;
+              }
+              renderMsgChats({...data, _server_snapshot:true, _snapshot_id:requestId, _snapshot_search:params.search});
+              if (!size || !(data.has_more || Number(data.total) > data.chats.length)) {
+                msgLastListAt = Date.now();
+                return data;
+              }
             }
-            renderMsgChats({...data, _server_snapshot:true});
-            return data;
           }
           catch (error) {
-            if (requestId !== msgState.chatListRequest) return;
-            if (timedOut) { toast('消息会话加载超时，请稍后重试'); return; }
-            if (error.name === 'AbortError') return;
+            if (!current() || error.name === 'AbortError') return;
             if (error.status === 401) showAuthError(error);
-            else if (!msgState.chats.length) $('msg-chats').innerHTML = `<div class="msg-empty">${esc(error.message)}</div>`;
-            else toast(error.message || '消息会话加载失败');
+            else if (!msgState.chats.length) {
+              const node = $('msg-chats');
+              msgState.chatRenderSignature = null;
+              node.innerHTML = `<div class="msg-empty" role="status">${esc(error.message || '消息会话加载失败')}<br><button type="button" class="btn secondary" data-msg-chats-retry>重试</button></div>`;
+              node.querySelector('[data-msg-chats-retry]').addEventListener('click', () => {
+                if (!current()) return;
+                node.innerHTML = '<div class="msg-empty" role="status">正在加载会话…</div>';
+                void loadMsgChats(true);
+              });
+            } else toast(error.message || '消息会话加载失败');
           }
           finally {
-            clearTimeout(timeoutId);
             if (msgState.chatListAbort === controller) msgState.chatListAbort = null;
             if (msgState.chatListPromise === requestPromise) msgState.chatListPromise = null;
           }
@@ -5230,13 +5310,16 @@
           try { source.close(); } catch (_) {}
         }
       };
+      let msgLastListAt = 0;
       const scheduleMsgRealtimeRefresh = () => {
-        if (msgState.eventRefreshTimer) return;
-        msgState.eventRefreshTimer = setTimeout(async () => {
+        // 实时增量已单独渲染，合并整表校准。隐藏时由恢复可见的轮询统一补查。
+        if (msgState.eventRefreshTimer || document.hidden || $('page-messages')?.hidden) return;
+        const lastListAt = msgLastListAt;
+        msgState.eventRefreshTimer = setTimeout(() => {
           msgState.eventRefreshTimer = null;
-          if ($('page-messages')?.hidden) return;
-          await loadMsgChats();
-        }, 3000);
+          if (document.hidden || $('page-messages')?.hidden || msgLastListAt !== lastListAt) return;
+          void loadMsgChats();
+        }, Math.max(3000, lastListAt + 15000 - Date.now()));
       };
       const msgClearScopeMatches = (boundary, type, id, appid) => String(boundary.appid || '') === String(appid || '')
         && (boundary.scope === 'bot' || (boundary.scope === 'chat' && boundary.chat_type === type && String(boundary.chat_id || '') === String(id || '')));
@@ -6436,7 +6519,7 @@
         .trim();
       const msgExplicitMessageId = (message) => normalizeMsgIdentity(message?.message_id ?? message?.messageId);
       const msgMessageKey = (message) => normalizeMsgIdentity(
-        message?.message_id ?? message?.messageId ?? message?.id,
+        message?.message_id ?? message?.messageId ?? (message?.id || ''),
       );
       const msgIdentityHash = (value) => {
         let hash = 2166136261;
@@ -6447,15 +6530,47 @@
         }
         return (hash >>> 0).toString(16).padStart(8, '0');
       };
+      const msgHasHistoryOrder = (message) => typeof message?.history_origin === 'string'
+        && /^[A-Za-z0-9_-]{1,32}$/.test(message.history_origin)
+        && Number.isSafeInteger(message.history_order) && message.history_order > 0;
+      const sortMsgMessagesForPaging = (messages) => {
+        // 按数据库主键截取连续页，避免迟到消息因显示时间较早被裁掉。撤回筛选沿用独立游标。
+        if (msgState.recalledOnly || messages.length < 2) return messages;
+        const saved = [], pending = [], positions = new Map();
+        for (const message of messages) {
+          const id = Number(message.id);
+          if (Number.isSafeInteger(id) && id > 0) {
+            saved.push(message);
+            continue;
+          }
+          if (msgHasHistoryOrder(message)) {
+            if (!positions.has(message.history_origin)) positions.set(message.history_origin, []);
+            positions.get(message.history_origin).push(pending.length);
+          }
+          pending.push(message);
+        }
+        saved.sort((left, right) => left.id - right.id);
+        // 未落库消息仅在同一进程的原有位置间排序，不跨来源比较接收序号。
+        for (const indexes of positions.values()) {
+          if (indexes.length < 2) continue;
+          const ordered = indexes.map((index) => pending[index]).sort((a, b) => a.history_order - b.history_order);
+          indexes.forEach((index, i) => { pending[index] = ordered[i]; });
+        }
+        return saved.concat(pending);
+      };
       const msgMessageIdentityKeys = (message) => {
         if (!message || typeof message !== 'object') return [];
         const keys = [];
-        const primary = msgMessageKey(message);
+        const primary = msgExplicitMessageId(message);
         if (primary) keys.push(`id:${primary}`);
         const rowId = Number(message.id);
-        if (Number.isSafeInteger(rowId) && rowId > 0 && message.appid) {
-          keys.push(`row:${msgScopeKey(message.chat_type || msgState.chatType, message._session || message.chat_id || msgState.chatId, message.appid)}:${rowId}`);
+        const hasRow = Number.isSafeInteger(rowId) && rowId > 0;
+        if (message.appid && (hasRow || msgHasHistoryOrder(message))) {
+          const scope = msgScopeKey(message.chat_type || msgState.chatType, message._session || message.chat_id || msgState.chatId, message.appid);
+          if (hasRow) keys.push(`row:${scope}:${rowId}`);
+          if (msgHasHistoryOrder(message)) keys.push(`history:${scope}:${message.history_origin}:${message.history_order}`);
         }
+        if (keys.length) return keys;
         const isOfficial = String(message.source || '').trim().toLowerCase() === 'qq_official';
         const sessionId = normalizeMsgIdentity(message._session || msgState.chatId);
         const userId = normalizeMsgIdentity(message.user_id);
@@ -6490,7 +6605,12 @@
       const msgMessagesMatch = (left, right) => {
         const leftId = msgExplicitMessageId(left);
         const rightId = msgExplicitMessageId(right);
-        if (leftId && rightId && leftId !== rightId) return false;
+        if (leftId && rightId) return leftId === rightId;
+        if (msgHasHistoryOrder(left) && msgHasHistoryOrder(right)
+          && (left.history_origin !== right.history_origin || left.history_order !== right.history_order)
+          && !(Number(left.id) > 0 && Number(left.id) === Number(right.id))) return false;
+        // 接收标记可把实时项和落库项对齐，但不能据此合并两条不同的数据库记录。
+        if (Number(left?.id) > 0 && Number(right?.id) > 0 && Number(left.id) !== Number(right.id)) return false;
         const leftKeys = msgMessageIdentityKeys(left);
         const rightKeys = new Set(msgMessageIdentityKeys(right));
         return leftKeys.some((key) => rightKeys.has(key));
@@ -6515,17 +6635,20 @@
               ? Number(message?.msg_seq || 0) : 0,
           }))
           .sort((left, right) => left.ts - right.ts || left.index - right.index);
-        // 同秒消息只有在整组都有同一种可比顺序键时才重排，避免混用 seq/数据库行号产生非传递比较。
+        // 同秒优先比较同一进程的接收序号。跨进程只比较数据库主键，未落库项放在已落库项之后。
         for (let start = 0; start < entries.length;) {
           let end = start + 1;
           while (end < entries.length && entries[end].ts === entries[start].ts) end += 1;
           const group = entries.slice(start, end);
-          const allHaveSequence = group.length > 1 && group.every((entry) =>
-            Number.isSafeInteger(entry.sequence) && entry.sequence > 0);
-          const allHaveRowId = group.length > 1 && group.every((entry) =>
-            Number.isSafeInteger(entry.rowId) && entry.rowId > 0);
-          if (allHaveSequence) group.sort((left, right) => left.sequence - right.sequence || left.index - right.index);
-          else if (allHaveRowId) group.sort((left, right) => left.rowId - right.rowId || left.index - right.index);
+          const sameOrigin = group.length > 1 && group.every(({message}) =>
+            msgHasHistoryOrder(message) && message.history_origin === group[0].message.history_origin);
+          const rowOrder = ({rowId}) => Number.isSafeInteger(rowId) && rowId > 0 ? rowId : Infinity;
+          if (sameOrigin) group.sort((left, right) => left.message.history_order - right.message.history_order || left.index - right.index);
+          else if (group.some((entry) => Number.isFinite(rowOrder(entry)))) {
+            group.sort((left, right) => rowOrder(left) - rowOrder(right) || left.index - right.index);
+          } else if (group.every(({sequence}) => Number.isSafeInteger(sequence) && sequence > 0)) {
+            group.sort((left, right) => left.sequence - right.sequence || left.index - right.index);
+          }
           entries.splice(start, group.length, ...group);
           start = end;
         }
@@ -6689,6 +6812,10 @@
         if (newMedia && typeof newMedia === 'object') merged.media = mergeMsgRealtimeMedia(oldMedia, newMedia);
         if (!merged.message_id && incoming?.message_id) merged.message_id = incoming.message_id;
         if (!merged.id && incoming?.id) merged.id = incoming.id;
+        if (!msgHasHistoryOrder(merged) && msgHasHistoryOrder(incoming)) {
+          merged.history_origin = incoming.history_origin;
+          merged.history_order = incoming.history_order;
+        }
         merged.is_self = Boolean(merged.is_self || incoming?.is_self);
         merged.recalled = Boolean(msgIsRecalled(merged) || msgIsRecalled(incoming));
         merged.ts = Math.max(Number(merged.ts || 0), Number(incoming?.ts || 0));
@@ -6721,6 +6848,8 @@
         return first.every((message, index) => {
           const other = second[index];
           if (!msgMessagesMatch(message, other)) return false;
+          if (Number(message.id || 0) !== Number(other.id || 0) || message.ts !== other.ts
+            || message.history_origin !== other.history_origin || message.history_order !== other.history_order) return false;
           if (String(message?.content || '') !== String(other?.content || '')) return false;
           if (JSON.stringify(msgRemovedMemberNames(message)) !== JSON.stringify(msgRemovedMemberNames(other))) return false;
           if (msgIsRecalled(message) !== msgIsRecalled(other)) return false;
@@ -6735,23 +6864,34 @@
           return JSON.stringify(message?.media || null) === JSON.stringify(other?.media || null);
         });
       };
+      const msgSendScopeIsCurrent = (entry) => entry.scopeGeneration === msgState.scopeGeneration
+        && entry.consoleGeneration === consoleGeneration && entry.payload.appid === msgState.selectedAppid
+        && entry.payload.appid === consoleAppid;
       const mergeOptimisticMessages = (chatId, messages) => {
         const id = String(chatId || '');
-        const base = dedupeMsgMessages(Array.isArray(messages) ? messages.slice() : []);
-        const serverKeys = new Set(base.map((message) => msgMessageKey(message)).filter(Boolean));
+        const base = Array.isArray(messages) ? messages.slice() : [];
         const optimistic = [];
         Array.from(msgState.optimisticSends?.entries?.() || []).forEach(([entryId, entry]) => {
-          if (!entry || String(entry.chatId || '') !== id || entry.chatType !== msgState.chatType || String(entry.payload?.appid || '') !== msgState.chatAppid || !entry.message) return;
-          const remoteId = String(entry.remoteId || '').trim();
-          if (entry.status === 'sent' && remoteId && serverKeys.has(remoteId)) {
+          if (!entry || !msgSendScopeIsCurrent(entry) || String(entry.chatId || '') !== id || entry.chatType !== msgState.chatType || String(entry.payload?.appid || '') !== msgState.chatAppid || !entry.message) return;
+          if (entry.status === 'sent' && base.some((message) => msgMessagesMatch(message, entry.message))) {
             msgState.optimisticSends.delete(entryId);
             return;
           }
-          optimistic.push(entry.message);
+          // 较早的失败项留在下一条已确认回执之前，不因后发消息完成而跳到最下方。
+          const anchor = entry.beforeConfirmed;
+          const index = anchor ? base.findIndex((item) => msgMessagesMatch(item, anchor)) : -1;
+          if (index >= 0) base.splice(index, 0, entry.message);
+          else optimistic.push(entry.message);
         });
-        return dedupeMsgMessages([...base, ...optimistic]);
+        return optimistic.length ? dedupeMsgMessages([...base, ...optimistic]) : base;
       };
       const createOptimisticSend = (payload) => {
+        // 排队中的附件仍需使用原 File，不能为了腾出展示名额丢弃已接受的发送。
+        if (msgState.optimisticSends.size >= 100) {
+          const expired = [...msgState.optimisticSends.values()].find((item) => !msgSendScopeIsCurrent(item) || item.status !== 'pending');
+          if (!expired) return null;
+          msgState.optimisticSends.delete(expired.id);
+        }
         const id = `web-${Date.now()}-${++msgState.optimisticSeq}`;
         const rawContent = String(payload.content || '');
         const imageParts = rawContent.split(composerImageMarker);
@@ -6789,25 +6929,24 @@
         };
         const entry = {
           id,
+          scopeGeneration:msgState.scopeGeneration,
+          consoleGeneration,
           chatId: String(payload.chat_id || ''),
           chatType: String(payload.chat_type || 'group'),
           payload: {...payload},
           message,
           status: 'pending',
-          remoteId: '',
           createdAt: Date.now(),
         };
         msgState.optimisticSends.set(id, entry);
-        while (msgState.optimisticSends.size > 100) {
-          const first = msgState.optimisticSends.keys().next().value;
-          if (!first) break;
-          msgState.optimisticSends.delete(first);
-        }
         return entry;
       };
-      const renderOptimisticMessages = (chatId) => {
+      const renderOptimisticMessages = (chatId, returnLatest = false) => {
         if (String(msgState.chatId || '') !== String(chatId || '') || $('page-messages')?.hidden) return;
-        if (msgState.historyWindow) { scrollMsgToBottom('auto'); return; }
+        if (msgState.historyWindow || msgQuoteJump.pending) {
+          if (returnLatest) scrollMsgToBottom('auto');
+          return;
+        }
         const body = $('msg-body');
         if (!body) return;
         const previousTop = body.scrollTop || 0;
@@ -6849,26 +6988,16 @@
         if (file) file.value = '';
       };
       const finishOptimisticSend = async (entry) => {
+        const {chatType, chatId, payload} = entry;
+        const isPending = () => msgSendScopeIsCurrent(entry) && msgState.optimisticSends.get(entry.id) === entry
+          && entry.status === 'pending';
+        if (!isPending()) return;
+        let result;
         try {
-          try { await cacheBrowserMediaPayload(entry.payload); } catch (_) {}
-          const result = await api('message/send', {method:'POST', body:buildSendBody(entry.payload)});
-          const remoteId = String(result?.message_id || result?.message?.message_id || result?.message?.id || '').trim();
-          entry.status = 'sent';
-          entry.remoteId = remoteId;
-          entry.message.send_status = 'sent';
-          if (remoteId) entry.message.message_id = remoteId;
-          if (msgMatchesCurrent(entry.chatType, entry.chatId, entry.payload.appid)) {
-            renderOptimisticMessages(entry.chatId);
-            msgState.historyCache.delete(msgScopeKey(entry.chatType, entry.chatId, entry.payload.appid));
-            void loadMsgHistory(false, true);
-          }
-          void loadMsgChats(true);
-          entry.cleanupTimer = setTimeout(() => {
-            if (entry.status !== 'sent' || !msgState.optimisticSends.has(entry.id)) return;
-            msgState.optimisticSends.delete(entry.id);
-            renderOptimisticMessages(entry.chatId);
-          }, 15000);
+          if (payload.browser_media_key) startBrowserMediaCache(payload);
+          result = await api('message/send', {method:'POST', botAppid:payload.appid, body:buildSendBody(payload)});
         } catch (error) {
+          if (!isPending()) return;
           const backendOutcome = error?.data?.outcome_unknown;
           const outcomeUnknown = typeof backendOutcome === 'boolean'
             ? backendOutcome
@@ -6880,20 +7009,80 @@
           entry.status = outcomeUnknown ? 'unknown' : 'failed';
           entry.message.send_status = entry.status;
           entry.error = error;
-          renderOptimisticMessages(entry.chatId);
-          if (msgMatchesCurrent(entry.chatType, entry.chatId, entry.payload.appid)) {
+          if (msgMatchesCurrent(chatType, chatId, payload.appid)) {
+            renderOptimisticMessages(chatId);
             toast(outcomeUnknown ? '发送结果暂不明确，请刷新确认，勿重复发送' : '发送失败，点击感叹号重试');
           }
+          return;
         }
+        if (!isPending()) return;
+        // 只用真实 QQ 消息编号或原接收标记关联回显。界面刷新失败也不能重发已成功提交的消息。
+        entry.status = 'sent';
+        entry.message.send_status = 'sent';
+        const record = result?.message;
+        const remoteId = normalizeMsgIdentity(result?.message_id);
+        if (remoteId) entry.message.message_id = remoteId;
+        const confirmed = record?.is_self && record.appid === payload.appid && record.chat_type === chatType
+          && (record._session || record.chat_id) === chatId && (!remoteId || msgExplicitMessageId(record) === remoteId)
+          && (msgExplicitMessageId(record) || msgHasHistoryOrder(record));
+        const current = msgMatchesCurrent(chatType, chatId, payload.appid);
+        const scope = msgScopeKey(chatType, chatId, payload.appid);
+        msgState.historyCache.delete(scope);
+        if (confirmed) {
+          entry.message = {...record, optimistic_id:entry.id, send_status:'sent'};
+          if (msgIsKnownCleared(record, chatType, chatId, payload.appid)) msgState.optimisticSends.delete(entry.id);
+          else if (current && !msgState.recalledOnly && !msgState.historyWindow && !msgQuoteJump.pending) {
+            msgState.messages = sortMsgMessagesByHistoryOrder(dedupeMsgMessages([...msgState.messages, record]));
+          }
+        }
+        if (confirmed || remoteId) {
+          for (const earlier of msgState.optimisticSends.values()) {
+            if (earlier === entry) break;
+            if (earlier.beforeConfirmed || !msgSendScopeIsCurrent(earlier) || earlier.chatType !== chatType
+              || earlier.chatId !== chatId || earlier.payload.appid !== payload.appid || earlier.status === 'pending') continue;
+            earlier.beforeConfirmed = {appid:payload.appid, chat_type:chatType, chat_id:chatId,
+              message_id:remoteId || msgExplicitMessageId(record), history_origin:confirmed ? record.history_origin : '',
+              history_order:confirmed ? record.history_order : 0};
+          }
+        }
+        if ($('page-messages') && !$('page-messages').hidden) {
+          dropMsgOpeningPrefetch(scope);
+          scheduleMsgRealtimeRefresh();
+        }
+        if (current) renderOptimisticMessages(chatId);
+        if (msgState.optimisticSends.has(entry.id)) entry.cleanupTimer = setTimeout(() => {
+          if (!msgState.optimisticSends.delete(entry.id)) return;
+          if (msgSendScopeIsCurrent(entry) && msgMatchesCurrent(chatType, chatId, payload.appid)) renderOptimisticMessages(chatId);
+        }, 15000);
+      };
+      const msgSendQueues = new Map();
+      const queueOptimisticSend = (entry) => {
+        // 入队发生在任何异步缓存/上传前。只串行同一机器人、类型和会话，切换会话不改变原目标。
+        const key = `${entry.scopeGeneration}:${msgScopeKey(entry.chatType, entry.chatId, entry.payload.appid)}`;
+        const previous = msgSendQueues.get(key) || Promise.resolve();
+        const send = () => finishOptimisticSend(entry);
+        const task = previous.then(send, send);
+        msgSendQueues.set(key, task);
+        const done = () => {
+          if (msgSendQueues.get(key) !== task) return;
+          msgSendQueues.delete(key);
+          if (msgSendScopeIsCurrent(entry) && msgMatchesCurrent(entry.chatType, entry.chatId, entry.payload.appid)
+            && !$('page-messages')?.hidden) void loadMsgHistory(false, true);
+        };
+        void task.then(done, done);
       };
       const retryOptimisticSend = (id) => {
         const entry = msgState.optimisticSends.get(String(id || ''));
-        if (!entry || entry.status !== 'failed') return;
+        if (!entry || entry.status !== 'failed' || !msgSendScopeIsCurrent(entry)
+          || !msgMatchesCurrent(entry.chatType, entry.chatId, entry.payload.appid)) return;
         if (entry.cleanupTimer) clearTimeout(entry.cleanupTimer);
+        delete entry.beforeConfirmed;
+        msgState.optimisticSends.delete(entry.id);
+        msgState.optimisticSends.set(entry.id, entry);
         entry.status = 'pending';
         entry.message.send_status = 'pending';
-        renderOptimisticMessages(entry.chatId);
-        void finishOptimisticSend(entry);
+        queueOptimisticSend(entry);
+        renderOptimisticMessages(entry.chatId, true);
       };
       const msgBodyNearBottom = (body, threshold = 56) => Boolean(body) && body.scrollHeight - body.scrollTop - body.clientHeight <= threshold;
       const syncMsgNewMessagesDisplay = () => {
@@ -6926,17 +7115,17 @@
           : msgState.historyWindow
           ? `返回最新消息${count > 0 ? ` · ${count} 条新消息` : ''}`
           : count > 0 ? `有 ${count} 条新消息` : '回到底部';
-        const hidden = !visible || !ready || (!msgState.historyWindow && msgBodyNearBottom(body));
+        const hidden = !visible || !ready || atLatest;
         const label = $('msg-new-messages-label');
-        if (label) label.textContent = text;
+        if (label && label.textContent !== text) label.textContent = text;
         const dot = button.querySelector('.msg-new-messages-dot');
-        if (dot) dot.hidden = count === 0;
-        button.title = text;
-        button.setAttribute('aria-label', text);
-        button.disabled = returningScope;
-        button.setAttribute('aria-busy', String(returningScope));
+        if (dot && dot.hidden !== (count === 0)) dot.hidden = count === 0;
+        if (button.title !== text) button.title = text;
+        if (button.getAttribute('aria-label') !== text) button.setAttribute('aria-label', text);
+        if (button.disabled !== returningScope) button.disabled = returningScope;
+        if (button.getAttribute('aria-busy') !== String(returningScope)) button.setAttribute('aria-busy', String(returningScope));
         if (hidden && !button.hidden && document.activeElement === button && visible) body?.focus({preventScroll:true});
-        button.hidden = hidden;
+        if (button.hidden !== hidden) button.hidden = hidden;
       };
       const clearMsgNewMessages = () => {
         msgState.pendingNewMessages = 0;
@@ -7125,9 +7314,26 @@
           await trimBrowserMediaIndexedDb();
         }
       };
+      // 预览缓存和发送并行，只有读取同一附件预览时才短暂等待写入。
+      const browserMediaWrites = new Map();
+      const startBrowserMediaCache = (payload) => {
+        const marker = browserMediaMarker(payload.browser_media_key);
+        if (!marker || browserMediaWrites.has(marker)) return;
+        let timer;
+        const pending = Promise.race([
+          cacheBrowserMediaPayload(payload).catch(() => {}),
+          new Promise((resolve) => { timer = setTimeout(resolve, 800); }),
+        ]).finally(() => {
+          clearTimeout(timer);
+          if (browserMediaWrites.get(marker) === pending) browserMediaWrites.delete(marker);
+        });
+        browserMediaWrites.set(marker, pending);
+      };
       const loadBrowserMedia = async (key) => {
         const marker = browserMediaMarker(key);
         if (!marker) return '';
+        const pending = browserMediaWrites.get(marker);
+        if (pending) await pending;
         if (browserMediaObjectUrls.has(marker)) return browserMediaObjectUrls.get(marker);
         try {
           let blob = null;
@@ -7779,22 +7985,26 @@
         if (msgState.positionBody !== body) return;
         body.classList.remove('msg-positioning');
         // 图片可能在若干秒后才完成加载。只在跟随最新消息期间观察视口和实际消息行。
+        const scheduleApply = () => {
+          if (token !== msgState.positionToken || msgState.positionBody !== body || msgState.positionFrame != null) return;
+          if (typeof requestAnimationFrame !== 'function') return apply();
+          msgState.positionFrame = requestAnimationFrame(() => {
+            if (token !== msgState.positionToken || msgState.positionBody !== body) return;
+            msgState.positionFrame = null;
+            apply();
+          });
+        };
         const controller = new AbortController();
         msgState.positionAbort = controller;
-        body.addEventListener('load', apply, {capture:true, signal:controller.signal});
-        body.addEventListener('loadedmetadata', apply, {capture:true, signal:controller.signal});
+        body.addEventListener('load', scheduleApply, {capture:true, signal:controller.signal});
+        body.addEventListener('loadedmetadata', scheduleApply, {capture:true, signal:controller.signal});
         if (typeof ResizeObserver === 'function') {
-          const observer = new ResizeObserver(apply);
+          const observer = new ResizeObserver(scheduleApply);
           msgState.positionObserver = observer;
           observer.observe(body);
           for (const row of body.children) observer.observe(row);
         }
-        if (typeof requestAnimationFrame === 'function') {
-          msgState.positionFrame = requestAnimationFrame(() => {
-            msgState.positionFrame = null;
-            apply();
-          });
-        }
+        if (typeof requestAnimationFrame === 'function') scheduleApply();
       };
       const msgRawFieldOrder = [
         'op', 's', 't', 'd',
@@ -8013,18 +8223,20 @@
         data = {
           ...previousData,
           ...data,
-          member_profiles:mergeMsgProfileMaps(previousData.member_profiles, data.member_profiles),
+          member_profiles:previousData.member_profiles && previousData.member_profiles === data.member_profiles
+            ? previousData.member_profiles : mergeMsgProfileMaps(previousData.member_profiles, data.member_profiles),
           references:{...(previousData.references || {}), ...(data.references || {})},
         };
         if (msgState.chatType === 'user') data = {...data, ...syncMsgFriendState(msgState.chatId, data)};
-        let serverMessages = sortMsgMessagesByHistoryOrder(mergeMsgRecalledStates(dedupeMsgMessages(data.messages || [])));
-        if (msgState.recalledOnly) serverMessages = serverMessages.filter(msgIsRecalled);
+        let serverMessages = mergeMsgRecalledStates(dedupeMsgMessages(data.messages || []));
+        if (msgState.recalledOnly) serverMessages = sortMsgMessagesByHistoryOrder(serverMessages).filter(msgIsRecalled);
         const keepOlder = scroll.prepend || (!keepLatestVisible && !opening && !msgState.historyWindow && !scroll.toBottom);
         const viewport = scroll.viewportReady || msgState.historyWindow || msgQuoteJump.pending || msgQuoteJump.anchorAbort
           ? {messages:serverMessages, removed:[]}
           : sliceMsgHistoryViewport(body, serverMessages, keepOlder ? 'before' : 'after',
             !opening && !keepLatestVisible && !scroll.toBottom);
-        serverMessages = viewport.messages;
+        serverMessages = msgState.recalledOnly ? viewport.messages : sortMsgMessagesByHistoryOrder(viewport.messages);
+        msgState.messages = serverMessages;
         if (viewport.removed.length) {
           if (keepOlder) {
             const detached = {scope:msgQuoteJumpScope(), browsing:true, has_newer:true};
@@ -8039,7 +8251,6 @@
           }
         }
         data.references = msgHistoryReferences(serverMessages, data.references);
-        msgState.messages = serverMessages;
         const msgs = msgState.historyWindow || msgState.recalledOnly
           ? serverMessages : mergeOptimisticMessages(msgState.chatId, serverMessages);
         // 历史缓存只保存服务器消息；待发送/失败消息由 optimisticSends 单独维护。
@@ -8064,7 +8275,7 @@
           return;
         }
         const profiles = mergeMsgProfiles(
-          mergeMsgProfileMaps(msgState.profiles, data.member_profiles),
+          msgState.profiles === data.member_profiles ? msgState.profiles : mergeMsgProfileMaps(msgState.profiles, data.member_profiles),
           msgs,
         );
         msgState.profiles = profiles;
@@ -8384,9 +8595,8 @@
         });
       };
       const msgEventIdentityKeys = (chatId, message) => {
-        const fallback = `${message?.ts || message?.timestamp || ''}:${message?.user_id || ''}:${message?.content || ''}`;
+        // 无可靠身份的同文连发也必须保留。已有精确身份时不额外登记易复用的官方序号。
         const keys = msgMessageIdentityKeys(message);
-        if (!keys.length) keys.push(`fallback:${fallback}`);
         return keys.map((key) => `${msgScopeKey(message.chat_type || msgState.chatType, chatId, message.appid || msgState.selectedAppid)}:${key}`);
       };
       const msgEventWasSeen = (chatId, message) => {
@@ -8505,17 +8715,18 @@
         const friendChanged = chatType === 'user' && (String(friendState.friend_status || '') !== String(existing.friend_status || '') || Number(friendState.friend_checked_at || 0) !== Number(existing.friend_checked_at || 0));
         let profilesChanged = false;
         if (matchesCurrent && (chatType !== 'user' || eventIsContact)) {
-          const oldProfiles = JSON.stringify(msgState.profiles || {});
-          msgState.profiles = mergeMsgProfiles(
-            mergeMsgProfileMaps(msgState.profiles, payload.member_profiles),
-            [message],
-          );
-          profilesChanged = JSON.stringify(msgState.profiles || {}) !== oldProfiles;
-          const history = msgState.historyData || {};
-          msgState.historyData = {
-            ...history,
-            member_profiles:mergeMsgProfileMaps(history.member_profiles, payload.member_profiles),
-          };
+          // 实时推送只合并涉及的成员。批量渲染前不逐条复制、序列化整个群的资料。
+          const ids = new Set(Object.keys(payload.member_profiles || {}).map((id) => id.trim()));
+          if (eventUserId) ids.add(eventUserId);
+          const previous = Object.fromEntries([...ids].filter((id) => Object.hasOwn(msgState.profiles, id))
+            .map((id) => [id, msgState.profiles[id]]));
+          const changes = mergeMsgProfiles(mergeMsgProfileMaps(previous, payload.member_profiles), [message]);
+          for (const [id, profile] of Object.entries(changes)) {
+            if (!profile || JSON.stringify(previous[id]) === JSON.stringify(profile)) continue;
+            msgState.profiles[id] = profile;
+            profilesChanged = true;
+          }
+          if (profilesChanged) msgState.historyData = {...(msgState.historyData || {}), member_profiles:msgState.profiles};
         }
         const referencesChanged = matchesCurrent && Boolean(payload.references)
           && JSON.stringify(payload.references) !== JSON.stringify(msgState.historyData?.references || {});
@@ -8676,9 +8887,8 @@
       const requestMsgHistoryPage = (chatId, chatType, appid, beforeId, beforeKey, limit, signal, recalledOnly = msgState.recalledOnly) => api('message/history', {
         method:'POST', body:JSON.stringify({
           chat_id:chatId, chat_type:chatType, appid, before_id:beforeId, limit,
-          ...(recalledOnly
-            ? {recalled_only:true, history_window:true, ...(!beforeId && beforeKey ? {before_message_id:beforeKey} : {})}
-            : {before_date:beforeId ? '' : beforeKey}),
+          ...(recalledOnly ? {recalled_only:true, history_window:true} : {}),
+          ...(!beforeId && beforeKey ? beforeKey : {}),
         }), signal,
       });
       // One short-lived first page, separate from the active chat's scroll prefetch.
@@ -8736,7 +8946,31 @@
         clearTimeout(entry.timer);
         return entry;
       };
-      const msgOlderHistoryKey = (message) => msgState.recalledOnly ? (message?.message_id || '') : (message?.timestamp || '');
+      // 同一秒可跨多页。内存消息必须精确定位，不得用时间戳跳过同秒的其他记录。
+      const msgOlderRowId = () => {
+        const firstId = Number(msgState.messages[0]?.id || 0);
+        if (msgState.recalledOnly) return firstId;
+        // 展示按时间排序，迟到的消息可能有更大的主键。翻页边界只取窗口内最小的真实主键。
+        let oldest = 0;
+        for (const message of msgState.messages) {
+          const id = Number(message.id);
+          if (Number.isSafeInteger(id) && id > 0 && (!oldest || id < oldest)) oldest = id;
+        }
+        return oldest;
+      };
+      const msgOlderHistoryKey = (message) => {
+        if (msgState.recalledOnly) {
+          const id = msgExplicitMessageId(message);
+          return id ? {before_message_id:id} : null;
+        }
+        if (!msgHasHistoryOrder(message)) return null;
+        let order = message.history_order;
+        for (const item of msgState.messages) {
+          if (!msgHasHistoryOrder(item) || item.history_origin !== message.history_origin) return null;
+          order = Math.min(order, item.history_order);
+        }
+        return {before_origin:message.history_origin, before_order:order};
+      };
       const msgOlderPrefetchKey = (beforeId, beforeKey) => JSON.stringify(['latest', msgState.recalledOnly, beforeId || beforeKey]);
       const currentMsgHistoryPrefetch = (direction, scope, key) => {
         const entry = msgHistoryPrefetch.get(direction);
@@ -8791,7 +9025,7 @@
           startedAt:buffered ? previous.startedAt : Date.now(), local:data, promise:Promise.resolve(data)};
         rememberMsgHistoryPrefetch(direction, entry);
       };
-      const sanitizeMsgHistoryPage = (data, direction, cursor, chatType, chatId, appid) => {
+      const sanitizeMsgHistoryPage = (data, direction, cursor, chatType, chatId, appid, localReversal = false) => {
         const boundary = Number(cursor?.[direction + '_id'] || 0);
         return dedupeMsgMessages((data.messages || []).filter((message) => {
           if (String(message?.appid || '').trim() !== appid
@@ -8802,15 +9036,18 @@
             || (msgState.recalledOnly && !msgIsRecalled(message))) return false;
           if (!boundary) return true;
           const id = Number(message.id || 0);
-          if (msgState.recalledOnly && direction === 'after' && id === 0) {
-            return Boolean(normalizeMsgIdentity(message.message_id));
+          if (direction === 'after' && id === 0) {
+            // 仅接纳当前窗口反向缓存中的未落库消息，远端数字游标仍须严格校验主键。
+            return msgState.recalledOnly ? Boolean(normalizeMsgIdentity(message.message_id))
+              : localReversal && msgHasHistoryOrder(message);
           }
           return Number.isSafeInteger(id) && id > 0 && (direction === 'before' ? id < boundary : id > boundary);
         }));
       };
-      const splitMsgHistoryPage = (data, direction, cursor, limit, chatType, chatId, appid) => {
-        const messages = sanitizeMsgHistoryPage(data, direction, cursor, chatType, chatId, appid);
+      const splitMsgHistoryPage = (data, direction, cursor, limit, chatType, chatId, appid, localReversal = false) => {
+        let messages = sanitizeMsgHistoryPage(data, direction, cursor, chatType, chatId, appid, localReversal);
         if (messages.length <= limit) return {page:{...data, messages}, remainder:null};
+        messages = sortMsgMessagesForPaging(messages);
         const older = direction === 'before';
         const page = {...data, messages:older ? messages.slice(-limit) : messages.slice(0, limit),
           [older ? 'has_more' : 'has_newer']:true};
@@ -8823,14 +9060,14 @@
           || $('page-messages')?.hidden || document.visibilityState === 'hidden') return;
         const {chatId, chatType, chatAppid} = msgState;
         const oldest = msgState.messages[0];
-        const beforeId = Number(oldest?.id || 0);
-        const beforeDate = beforeId ? '' : msgOlderHistoryKey(oldest);
-        if (!beforeId && !beforeDate) return;
+        const beforeId = msgOlderRowId();
+        const beforeKey = beforeId ? '' : msgOlderHistoryKey(oldest);
+        if (!beforeId && !beforeKey) return;
         const scope = msgScopeKey(chatType, chatId, chatAppid);
-        const key = msgOlderPrefetchKey(beforeId, beforeDate);
+        const key = msgOlderPrefetchKey(beforeId, beforeKey);
         if (currentMsgHistoryPrefetch('before', scope, key)) return;
         startMsgHistoryPrefetch('before', scope, key, (signal) => requestMsgHistoryPage(chatId, chatType, chatAppid,
-          beforeId, beforeDate, beforeId ? msgHistoryPrefetchSize : msgHistoryInitialPageSize, signal));
+          beforeId, beforeKey, beforeId ? msgHistoryPrefetchSize : msgHistoryInitialPageSize, signal));
       };
       const loadMsgHistory = async (older = false, quiet = false, authoritative = false, opening = false,
         olderLimit = msgHistoryInitialPageSize, automatic = null) => {
@@ -8847,14 +9084,18 @@
         if (!older && quiet && msgState.historyActiveScope === requestScope
           && msgState.historyAbort && !msgState.historyAbort.signal.aborted) return;
         if (older && msgState.historyOlderLoading) return;
+        const beforeId = older ? msgOlderRowId() : 0;
+        const before = older && !beforeId ? msgOlderHistoryKey(msgState.messages[0]) : null;
+        if (older && !beforeId && !before) {
+          if (!automatic) toast('找不到历史消息位置，请刷新后重试');
+          return 'failed';
+        }
         if (older) msgState.historyOlderLoading = true;
         $('msg-composer').hidden = msgState.chatRemoved;
         const requestId = Number(msgState[older ? 'historyOlderRequest' : 'historyRequest'] || 0) + 1;
         msgState[older ? 'historyOlderRequest' : 'historyRequest'] = requestId;
         const previousAbort = msgState[older ? 'historyOlderAbort' : 'historyAbort'];
         if (previousAbort) previousAbort.abort();
-        const before = older ? msgOlderHistoryKey(msgState.messages[0]) : '';
-        const beforeId = older ? Number(msgState.messages[0]?.id || 0) : 0;
         const smallPage = opening && !older && !quiet && !returningWindow;
         const prefetched = older ? takeMsgHistoryPrefetch('before', requestScope, msgOlderPrefetchKey(beforeId, before))
           : smallPage && !msgState.recalledOnly ? takeMsgOpeningPrefetch(requestScope) : null;
@@ -8882,6 +9123,7 @@
             : (smallPage || quiet) ? msgHistoryInitialPageSize : msgHistoryPageSize;
           let data = prefetched ? await prefetched.promise : null;
           if (!requestIsCurrent()) return;
+          if (timedOut) throw new DOMException('消息加载超时', 'TimeoutError');
           if (controller.signal.aborted) return automatic ? 'retry' : undefined;
           if (!data) data = await requestMsgHistoryPage(requestChatId, requestChatType, requestAppid,
             beforeId, before, historyLimit, controller.signal);
@@ -8974,15 +9216,15 @@
           if (!older && !msgState.historyWindow) cacheMsgHistory(historyCacheKey, {...data, messages:msgState.messages});
           if (remainder) {
             const windowCursor = msgState.historyWindow ? msgWindowCursor('before') : null;
-            const nextBeforeId = Number(msgState.messages[0]?.id || 0);
+            const nextBeforeId = msgOlderRowId();
             if (windowCursor || nextBeforeId > 0) {
               const key = windowCursor ? JSON.stringify(windowCursor) : msgOlderPrefetchKey(nextBeforeId, '');
               cacheMsgHistoryRemainder('before', key, remainder, prefetched);
             }
           }
           loadedPage = !older || (incoming.length > 0 && (beforeId
-            ? Number(msgState.messages[0]?.id || 0) !== beforeId
-            : msgOlderHistoryKey(msgState.messages[0]) !== before));
+            ? msgOlderRowId() !== beforeId
+            : JSON.stringify(msgOlderHistoryKey(msgState.messages[0])) !== JSON.stringify(before)));
           if (!older && !renderNearBottom && newCount > 0) showMsgNewMessages(newCount);
           // 首次打开会话获取一次群内权限；继续向上分页时不重复请求官方接口。
           if (!older) {
@@ -9216,8 +9458,10 @@
             msgState.messageRenderSignature = null;
             toast(profile?.nickname || profile?.nickname_blank ? '私聊资料已刷新' : '已重新查询；当前记录未提供有效昵称');
           }
-          await loadMsgChats(true);
-          if (chatId && isCurrent()) await loadMsgHistory(false, false, true);
+          await Promise.all([
+            chatId && isCurrent() ? loadMsgHistory(false, false, true) : undefined,
+            loadMsgChats(true),
+          ]);
         } catch (error) { toast(error.message || '刷新失败'); }
         finally { button.disabled = false; }
       };
@@ -9739,10 +9983,11 @@
         }
         if (!content && !hasImage && !hasMedia && !['media','ark','card'].includes(msgState.sendType)) return toast('请输入消息内容');
         const entry = createOptimisticSend(payload);
+        if (!entry) return toast('待发送消息过多，请稍后再试');
         // 先完成本地发送事务，输入框立即恢复可用；网络请求在后台运行。
         resetComposer();
-        renderOptimisticMessages(entry.chatId);
-        void finishOptimisticSend(entry);
+        queueOptimisticSend(entry);
+        renderOptimisticMessages(entry.chatId, true);
       };
       const renderMsgExtra = () => {
         const extra = $('msg-extra'); const type = msgState.sendType;
@@ -9759,7 +10004,7 @@
         msgState.chatListTopPending = true;
         $('msg-chats').scrollTop = 0;
         if (msgState.chatListServerLoaded) renderMsgChats({chats:msgState.chats});
-        else loadMsgChats(true);
+        else loadMsgChats();
       }));
       $('msg-list-group-toggle')?.addEventListener('click', () => {
         if (msgState.filter !== 'all' || !msgState.selectedAppid) return;
@@ -9852,7 +10097,7 @@
         }
         if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && !composerMentionPicker.composing && e.keyCode !== 229) {
           e.preventDefault();
-          sendMessage();
+          if (!e.repeat) sendMessage();
         }
       };
       document.querySelectorAll('#msg-editor').forEach((node) => {
@@ -10010,6 +10255,7 @@
       };
       const sliceMsgHistoryViewport = (body, messages, direction, preserveVisible) => {
         if (messages.length <= msgHistoryMinScrollBatch) return {messages, removed:[]};
+        messages = sortMsgMessagesForPaging(messages);
         const {heights, visible, average} = measureMsgHistoryViewport(body);
         const budget = body.clientHeight ? body.clientHeight * msgHistoryViewportScreens : Infinity;
         const older = direction === 'before';
@@ -10052,9 +10298,9 @@
           return cursor ? JSON.stringify(cursor) : '';
         }
         const oldest = msgState.messages[0];
-        const beforeId = Number(oldest?.id || 0);
-        const beforeDate = msgOlderHistoryKey(oldest);
-        return beforeId || beforeDate ? msgOlderPrefetchKey(beforeId, beforeDate) : '';
+        const beforeId = msgOlderRowId();
+        const beforeKey = beforeId ? null : msgOlderHistoryKey(oldest);
+        return beforeId || beforeKey ? msgOlderPrefetchKey(beforeId, beforeKey) : '';
       };
       const msgHistoryEdgeIsCurrent = (intent, body) => msgHistoryEdgeIntent === intent
         && msgHistoryEdgeScopeMatches(intent) && canLoadMsgHistoryEdge(body, intent.direction)
@@ -10070,9 +10316,12 @@
         }
         intent.cursorKey = msgHistoryEdgeCursorKey(intent.direction);
         if (!intent.cursorKey) {
-          cancelMsgHistoryEdge();
+          // 无主键且缺少同源接收标记时，不猜测时间游标，也不在每次滚轮事件重复提示。
+          if (!intent.missingCursorNotified) toast('找不到历史消息位置，请刷新后重试');
+          intent.missingCursorNotified = true;
           return;
         }
+        intent.missingCursorNotified = false;
         const limit = msgHistoryScrollBatch(body);
         intent.running = true;
         const load = msgState.historyWindow
@@ -10288,7 +10537,7 @@
         if (!msgBodyNearBottom(msgScrollBody)) return;
         const activeChat = msgState.chats.find((chat) => String(chat.chat_id || '') === String(msgState.chatId || '') && chat.chat_type === msgState.chatType && msgInSelectedBot(chat));
         const shouldRead = msgState.pendingNewMessages > 0 || Number(activeChat?.unread || 0) > 0;
-        clearMsgNewMessages();
+        if (msgState.pendingNewMessages > 0) clearMsgNewMessages();
         if (shouldRead && !msgState.recalledOnly) markMsgRead(undefined, true, msgState.chatType, msgState.chatAppid);
       });
       $('msg-new-messages').addEventListener('click', () => { void returnMsgToLatest(); });

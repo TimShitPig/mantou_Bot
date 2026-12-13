@@ -4542,6 +4542,7 @@ async def _合并查询消息历史(
     会话标识: str, 类型: str, before_date: str, limit: int, before_id: int,
     appid: str = "", 引用标识: str = "", after_id: int = 0, 历史窗口: bool = False,
     *, before_message_id: str = "", after_message_id: str = "", 仅撤回: bool = False,
+    before_origin: str = "", before_order: int = 0,
 ) -> bytes | None:
     """查询、媒体脱敏及编码只做一次；完成后不缓存历史。"""
     from 功能文件.管理功能.基础功能 import 消息记录
@@ -4549,6 +4550,7 @@ async def _合并查询消息历史(
     键 = (
         "历史", 消息列表缓存版本, 会话标识, 类型, before_date, limit, before_id, appid,
         引用标识, after_id, 历史窗口, before_message_id, after_message_id, 仅撤回,
+        before_origin, before_order,
     )
 
     def 查询() -> bytes | None:
@@ -4558,7 +4560,10 @@ async def _合并查询消息历史(
                 before_message_id, after_message_id, **({"仅撤回": True} if 仅撤回 else {}),
             )
         else:
-            结果 = 消息记录.获取消息历史(会话标识, 类型, before_date, limit, before_id, appid)
+            结果 = 消息记录.获取消息历史(
+                会话标识, 类型, before_date, limit, before_id, appid,
+                before_origin=before_origin, before_order=before_order,
+            )
         if 结果 is None:
             return None
         for 消息项 in 结果.get("messages") or []:
@@ -4589,6 +4594,17 @@ async def _处理消息历史(request: web.Request) -> web.Response:
     内存游标 = (数据 or {}).keys() & {"before_message_id", "after_message_id"}
     before_message_id = (数据 or {}).get("before_message_id", "")
     after_message_id = (数据 or {}).get("after_message_id", "")
+    before_origin = (数据 or {}).get("before_origin", "")
+    before_order = (数据 or {}).get("before_order", 0)
+    # 普通历史按接收标记翻页时，不能再用日期或数据库主键截断同一秒的消息。
+    if 数据 and 数据.keys() & {"before_origin", "before_order"}:
+        if (
+            not appid or 历史窗口 or 内存游标 or before_date
+            or 数据.get("before_id", 0) != 0 or 数据.get("after_id", 0) != 0
+            or not isinstance(before_origin, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", before_origin)
+            or type(before_order) is not int or not 0 < before_order < 2**63
+        ):
+            return _控制台错误(400, "会话参数无效")
     if 内存游标:
         if (not 明确请求窗口 and not 仅撤回) or not appid or len(内存游标) != 1 or before_date:
             return _控制台错误(400, "会话参数无效")
@@ -4629,6 +4645,7 @@ async def _处理消息历史(request: web.Request) -> web.Response:
         正文 = await _合并查询消息历史(
             会话标识, 类型, before_date, limit, before_id, appid, 引用标识, after_id, 历史窗口,
             before_message_id=before_message_id, after_message_id=after_message_id, 仅撤回=仅撤回,
+            before_origin=before_origin, before_order=before_order,
         )
         if 正文 is None:
             return _控制台错误(404, "原消息未保存或已删除")
