@@ -509,23 +509,25 @@ class 异步起点客户端:
     搜索单页上限 = 50
     # 找书一次最多返回多少条（跨页累计），防止翻页过多。
     搜索关键词上限 = 100
-    # 分批 + 并发：实测《诡秘之主》1419 章，同一账号：
-    #   批量 450 / 并发 3 → 4.57s，交付 1419/1419  ← 最优（POST 与 ZIP 重叠）
-    #   批量 450 / 并发 2 → 6.00s，交付 1416/1419
-    #   批量 700 / 并发 2 → 5.61s，交付 1410/1419
-    #   批量 10000/ 并发 1 → 7.29s，交付 1417/1419（单请求最慢）
-    # 单请求虽省请求数，但 ZIP 达 19MB，下载与解密无法与 POST 重叠，反而更慢。
-    # 风控（-190021）的真正诱因是「批量里混入未授权章节」，已由 授权章节() 剔除，
-    # 与批量大小无关。
-    批量章节上限 = 450
+    # 整本一次请求：全部章节塞进单个 getcontentbatch（服务端单批上限 10000 章）。
+    # 请求次数最少 = 最不容易触发 -190021 限流，这一点比耗时更重要：
+    # 账号被限流后，分多批反而会因为累计请求数更多而更容易撞线。
+    # 实测《诡秘之主》1419 章单请求 4.28s 拿完 19MB ZIP，放行 1417/1419。
+    批量章节上限 = 10000
     # 批间不再固定等待：请求之间已有真实网络往返做自然间隔。
-    批量间隔 = 0.0
+    # 批间间隔：单请求模式下只有限流拆分时才会出现多批，留 1.2s 让额度恢复。
+    批量间隔 = 1.2
     # 同时最多几个批次在飞。**必须为 1**：实测并发 3 时服务端稳定把其中一整批
     # （450 章）判为限流拒绝，交付掉到 968/1419；并发 1 稳定交付 1417~1419/1419。
     # 起点按「单位时间内的请求数」限流，并发只会更快撞线，串行反而是唯一稳妥解。
     批次并发 = 1
     # 连续被风控这么多次就停止，避免把限制时间越拖越长。
     连续风控上限 = 6
+    # 限流（-190021）时把批次拆到这个大小以下就不再拆：继续拆只会让请求数
+    # 指数增长，而小批量本身更容易被放行。
+    请求拆分下限 = 60
+    # 整本下载的总请求预算，防止限流拆分退化成上千次请求。
+    请求预算 = 40
 
     def __init__(self, *, 设备: 起点设备, concurrency: int = 2,
                  timeout: float = 60.0, session: Any = None) -> None:
@@ -905,6 +907,8 @@ class 异步起点客户端:
         max_consecutive_risk = max(1, int(self.连续风控上限))
         批大小 = max(1, int(self.批量章节上限))
         并发数 = max(1, int(self.批次并发))
+        请求拆分下限 = max(1, int(self.请求拆分下限))
+        请求预算 = max(4, int(self.请求预算))
         已发批次 = 0
 
         锁 = asyncio.Lock()
@@ -930,18 +934,36 @@ class 异步起点客户端:
                     if exc.reason not in ("rate_limited", "no_entitlement", "api_error"):
                         raise
                     业务码 = getattr(exc, "detail", {}).get("result")
-                    # 任何失败都只影响当前批，绝不重发、不拆批、不补取。
-                    # 起点按请求次数累计风控，重试只会延长限制时间。
                     async with 锁:
                         已发批次 += 1
+                        连续 = risk_state["consecutive"]
+
+                    # -190021 是「整批请求被限流」，不是这些章有问题：拆小后重发
+                    # 通常能拿到。但拆分会让请求数翻倍，因此只在批次仍较大时拆一次，
+                    # 且总请求数受 请求预算 约束，避免退化成上千次请求。
+                    if (exc.reason == "rate_limited"
+                            and len(待取) > 请求拆分下限
+                            and 已发批次 < 请求预算):
+                        async with 锁:
+                            risk_state["consecutive"] += 1
+                        if risk_state["consecutive"] < max_consecutive_risk:
+                            中位 = max(1, len(待取) // 2)
+                            logger.info(
+                                "起点整本下载：%d 章限流（%s），拆成 %d + %d 重发",
+                                len(待取), 业务码 or exc.reason, 中位, len(待取) - 中位)
+                            await asyncio.gather(处理一批(待取[:中位]),
+                                                 处理一批(待取[中位:]))
+                            return
+
+                    # 其余情况（无权益、业务码、已到预算/连续上限）：放弃本批。
+                    async with 锁:
                         unauthorized.update(待取)
                         if exc.reason == "rate_limited":
-                            risk_state["consecutive"] += 1
                             if risk_state["consecutive"] >= max_consecutive_risk:
                                 risk_state["blocked"] = True
                         else:
                             risk_state["consecutive"] = 0
-                    logger.warning("起点整本下载：%d 章被拒绝（%s），直接跳过本批",
+                    logger.warning("起点整本下载：%d 章被拒绝（%s），跳过本批",
                                    len(待取), 业务码 or exc.reason)
                     return
                 async with 锁:
@@ -1011,8 +1033,12 @@ class 异步起点客户端:
                         pass
 
         批次列表 = [ids[i:i + 批大小] for i in range(0, len(ids), 批大小)]
-        await asyncio.gather(*(处理一批(批) for 批 in 批次列表),
-                             return_exceptions=False)
+        # 串行发批，批间留间隔：实测连发 4 批时第 2 批会被 -190021 拒掉，
+        # 而同一批单独重发可 378/378 全放行，说明是短窗口限流而非章节问题。
+        for 序号, 批 in enumerate(批次列表):
+            if 序号:
+                await asyncio.sleep(max(0.0, float(self.批量间隔)))
+            await 处理一批(批)
 
         # 解密失败是唯一会重发的情形：服务端偶发下发坏密文，重发即换发正确密文。
         # 限流/无权益/业务码一律不重试（见 处理一批 的 except 分支）。
@@ -1144,10 +1170,15 @@ class 异步起点客户端:
         未授权数 = len(ids) - len(授权)
         if 未授权数:
             logger.info("起点整本下载：%d 章无权限（未购买），不发起请求", 未授权数)
+        logger.info("起点整本下载：开始请求 %d 章（批量 %d、并发 %d）",
+                    len(授权), int(self.批量章节上限), int(self.批次并发))
 
         result = await self.整本下载(book_id, 授权)
         result["skipped_unentitled"] = 未授权数
         if not result["chapters"]:
+            logger.warning("起点整本下载：一章都没取到（未放行 %d 章，风控=%s）",
+                           len(result.get("unauthorized") or []),
+                           bool(result.get("risk_blocked")))
             if result["risk_blocked"]:
                 raise 起点错误("rate_limited")
             raise 起点错误("incomplete_book", missing_count=len(result["missing"]))
@@ -1813,7 +1844,10 @@ def 生成起点下载回复流(event: Any, 来源: str, 配置: Any = None) -> 
             logger.warning("起点下载中断：reason=%s", exc.reason)
             yield _下载失败提示(exc)
         except Exception as exc:
-            logger.warning("起点下载异常：%s", type(exc).__name__)
+            # 打完整堆栈：只打类型名会让「下到了正文但没发出文件」这类问题
+            # 无法定位（用户侧只看到提示、日志里没有线索）。
+            logger.warning("起点下载异常：%s: %s", type(exc).__name__, exc,
+                           exc_info=True)
             yield "起点下载失败，请稍后再试。"
 
     return 流程()
