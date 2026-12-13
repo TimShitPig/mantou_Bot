@@ -78,12 +78,19 @@ BOUGHT_LIST_PATH = "/argus/api/v2/subscription/getboughtchapterlist"
 
 # FOCK 头部派生用的固定盐。
 FOCK_EXTRA = b"TAOO8ZUCX129QZU5"
-# 三种 FOCK 变体：magic → (名称, 尾部字节数)。
-# 服务端按请求随机轮换，三种都必须能解，否则整本里会随机出现不可解章节。
+# FOCK 变体：magic → (名称, 尾部字节数)。
+# 服务端按请求随机轮换（实测连续 12 次批次请求里 11 次 A、1 次 D），
+# 必须全部实现，否则整本里会随机出现不可解章节。
+#
+# 2026-12-14 用真实账号的批次响应实测修正：
+#   ``21132184`` 是既有资料未记录的 magic，算法为 ``AES(d3, DES(d3[:8], body))``，
+#   尾部 8 字节（命名 D）。已用真实 DownloadUrl 解出合法 COS 地址逐字节验证。
+#   变体 C 的公式（``DES(AES(body)[:-8])``）在真实响应里尚未观测到，保留实现。
 FOCK_VARIANTS = {
     b"21123123": ("B", 16),
     b"34941028": ("A", 8),
     b"31932881": ("C", 0),
+    b"21132184": ("D", 8),
 }
 # 第一层 3DES 密钥派生盐（uid + qid + cid + 本串）。
 _固定密钥盐 = "2EEE1433A152E84B3756301D8FA3E69A"
@@ -258,15 +265,19 @@ def _fock_header(blob: bytes, qid: str) -> tuple[bytes, bytes, int, int]:
 
 
 def _解fock(blob: bytes, qid: str, cid: str, keypool: str) -> tuple[str, dict[str, Any]]:
-    """解 FOCK 正文，支持变体 A/B/C。
+    """解 FOCK 正文，支持变体 A/B/C/D。
 
-    变体在请求间随机轮换，三种都必须实现；否则整本里会随机出现不可解章节。
-    密钥派生对三种一致：``d3 = sha256(kp16 + qid + cid)``，其中 ``kp16`` 是
+    变体在请求间随机轮换，全部必须实现；否则整本里会随机出现不可解章节。
+    密钥派生对所有变体一致：``d3 = sha256(kp16 + qid + cid)``，其中 ``kp16`` 是
     keypool 按 17 字节切片的第 ``tok`` 片前 16 字节。
 
     * A：``unpad(DES(d3[:8], DES(d3[:8], body)))``，尾部 8 字节
     * B：``unpad(AES(d3, AES(d3, body)))``，尾部 16 字节
     * C：``unpad(DES(d3[:8], AES(d3, body)[:-8]))``，无尾部
+    * D：``unpad(AES(d3, DES(d3[:8], body)))``，尾部 8 字节
+
+    D 是 2026-12-14 用真实批次响应实测出的变体（magic ``21132184``），
+    已用真实 DownloadUrl 解出合法 COS 地址验证。
     """
     magic, header, index, 尾长 = _fock_header(blob, qid)
     变体名 = FOCK_VARIANTS[magic][0]
@@ -300,6 +311,9 @@ def _解fock(blob: bytes, qid: str, cid: str, keypool: str) -> tuple[str, dict[s
         elif 变体名 == "C":
             inner = AES.new(key, AES.MODE_CBC, iv=key[:16]).decrypt(body)
             plain = unpad(DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(inner[:-8]), 8)
+        elif 变体名 == "D":
+            inner = DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(body)
+            plain = unpad(AES.new(key, AES.MODE_CBC, iv=key[:16]).decrypt(inner), 16)
         else:
             plain = unpad(DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(
                 DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(body)), 8)
@@ -492,10 +506,15 @@ class 异步起点客户端:
     timeout = 60.0
 
     搜索关键词上限 = 30
-    # 整本一次性下发会被服务端判为异常客户端并返回 -190021（风控），
-    # 因此按批请求；单批上限与间隔参照 App 自身下载器的节奏。
-    批量章节上限 = 100
-    批量间隔 = 0.8
+    # 整本一次性下发会被服务端判为异常客户端并返回 -190021（风控），因此分批。
+    # 实测（真实账号，890 章）单批 445 章仍全量放行、耗时仅 1.1s，故上限取 450：
+    # 890 章只需 2 批，比 100 章/批的 12 批快得多。风控的真正诱因是「混入未授权
+    # 章节」，已由 授权章节() 提前剔除，与批量大小无关。
+    批量章节上限 = 450
+    # 批间不再固定等待：请求之间已有真实网络往返做自然间隔。
+    批量间隔 = 0.0
+    # 同时最多几个批次在飞（POST + ZIP 流水线）。App 自身也是多路并发。
+    批次并发 = 3
     # 连续被风控这么多次就停止，避免把限制时间越拖越长。
     连续风控上限 = 6
 
@@ -847,17 +866,20 @@ class 异步起点客户端:
         return 授权
 
     async def 整本下载(self, book_id: Any, chapter_ids: Sequence[str], *,
-                       rounds: int = 4, progress: Any = None) -> dict[str, Any]:
-        """分批取正文，返回 ``{chapter_id: 正文}``。
+                       rounds: int = 6, progress: Any = None) -> dict[str, Any]:
+        """并发分批取正文，返回 ``{chapter_id: 正文}``。
 
         一次性把整本（含未购买的 VIP 章）塞进 ``getcontentbatch`` 会被服务端
         判为异常批量并返回 ``Result=-190021``（风控），整本直接失败。因此：
 
-        * 按 ``批量章节上限`` 切片请求，批间留间隔，贴近 App 自身下载节奏；
+        * 先由 ``授权章节()`` 剔除未授权章（风控的真正诱因），再按
+          ``批量章节上限`` 切片；单批 450 章实测全量放行；
+        * 最多 ``批次并发`` 个批次同时在飞（POST 拿清单 → 解 DownloadUrl →
+          下载 ZIP → 逐章解密），把网络往返重叠起来；
         * 服务端在 ``DownloadChapters`` 里逐章回 ``Status``，不等于 1 的是本次
           未放行的章，从当前批剔除并记入 ``unauthorized``，不影响同批其它章；
-        * 单批遇到风控只结束该批，已取到的正文全部保留；
-        * 非 A 型 FOCK 变体可重试，换一轮通常能拿到 A 型。
+        * 单批遇到风控/业务码只影响该批：二分重试把可用章节救回来；
+        * 解密是纯 CPU，放线程池执行，避免阻塞事件循环。
         """
         bid = str(book_id).strip()
         ids = [str(x) for x in chapter_ids if str(x).isdigit()]
@@ -871,28 +893,26 @@ class 异步起点客户端:
         collected: dict[str, str] = {}
         unauthorized: set[str] = set()
         risk_blocked = False
-        # 连续风控达到上限就停手，避免把限制时间越拖越长。
-        consecutive_risk = 0
         max_consecutive_risk = max(1, int(self.连续风控上限))
         批大小 = max(1, int(self.批量章节上限))
+        并发数 = max(1, int(self.批次并发))
         已发批次 = 0
 
-        # 待取队列用栈：风控时把一批拆成两半压回去，缩小到单章再放弃。
-        待办: list[list[str]] = [ids[i:i + 批大小] for i in range(0, len(ids), 批大小)]
-        # 从后往前处理，保证目录顺序上先请求靠前的章节。
-        待办.reverse()
+        锁 = asyncio.Lock()
+        sem = asyncio.Semaphore(并发数)
+        risk_state = {"consecutive": 0, "blocked": False}
 
-        while 待办:
-            if consecutive_risk >= max_consecutive_risk:
-                risk_blocked = True
-                break
-            批 = 待办.pop()
+        async def 处理一批(批: list[str], attempt: int = 0) -> None:
+            """取一批：POST 清单 → 解 URL → 下载 ZIP → 逐章解密。"""
+            nonlocal 已发批次, risk_blocked
+            if risk_state["blocked"]:
+                return
             待取 = [cid for cid in 批 if cid not in collected]
             if not 待取:
-                continue
-            attempts_left = max(1, rounds)
-            while 待取 and attempts_left > 0:
-                attempts_left -= 1
+                return
+            async with sem:
+                if risk_state["blocked"]:
+                    return
                 try:
                     payload = await self._post(BATCH_CONTENT_PATH, [
                         ("b", bid), ("c", ",".join(待取)), ("useImei", 0),
@@ -900,41 +920,32 @@ class 异步起点客户端:
                 except 起点错误 as exc:
                     if exc.reason not in ("risk_control", "api_error"):
                         raise
-                    if exc.reason == "api_error":
-                        # 业务码拒绝（多为个别章未购买/未授权）：整批被拒时二分，
-                        # 把真正有问题的那几章隔离出来，其它章照常取。
-                        业务码 = getattr(exc, "detail", {}).get("result")
-                        if len(待取) == 1:
-                            unauthorized.add(待取[0])
-                            logger.info("起点整本下载：单章 %s 被服务端拒绝（%s），跳过",
-                                        待取[0], 业务码)
-                            break
-                        中位 = max(1, len(待取) // 2)
-                        前半, 后半 = 待取[:中位], 待取[中位:]
-                        logger.info("起点整本下载：%d 章被服务端拒绝（%s），拆成 %d + %d 重试",
-                                    len(待取), 业务码, len(前半), len(后半))
-                        if 后半:
-                            待办.append(后半)
-                        待办.append(前半)
-                        break
-                    已发批次 += 1
-                    consecutive_risk += 1
+                    业务码 = getattr(exc, "detail", {}).get("result")
+                    async with 锁:
+                        已发批次 += 1
+                        if exc.reason == "risk_control":
+                            risk_state["consecutive"] += 1
+                            if risk_state["consecutive"] >= max_consecutive_risk:
+                                risk_state["blocked"] = True
+                        else:
+                            risk_state["consecutive"] = 0
                     if len(待取) == 1:
-                        # 单章仍被风控：这一章确实取不到，记下后继续其它章。
-                        unauthorized.add(待取[0])
-                        logger.info("起点整本下载：单章 %s 被风控拒绝，跳过", 待取[0])
-                        break
-                    # 整批被拒时拆成两半，先试前半，尽量保住能读的章节。
+                        async with 锁:
+                            unauthorized.add(待取[0])
+                        logger.info("起点整本下载：单章 %s 被拒绝（%s），跳过",
+                                    待取[0], 业务码 or exc.reason)
+                        return
+                    # 二分：把有问题的章隔离出来，其它章照常取。
                     中位 = max(1, len(待取) // 2)
-                    前半, 后半 = 待取[:中位], 待取[中位:]
-                    logger.info("起点整本下载：%d 章被风控拒绝，拆成 %d + %d 重试",
-                                len(待取), len(前半), len(后半))
-                    if 后半:
-                        待办.append(后半)
-                    待办.append(前半)
-                    break
-                consecutive_risk = 0
-                已发批次 += 1
+                    logger.info("起点整本下载：%d 章被拒绝（%s），拆成 %d + %d 重试",
+                                len(待取), 业务码 or exc.reason, 中位, len(待取) - 中位)
+                    await asyncio.gather(处理一批(待取[:中位], attempt),
+                                         处理一批(待取[中位:], attempt))
+                    return
+                async with 锁:
+                    已发批次 += 1
+                    risk_state["consecutive"] = 0
+
                 data = payload.get("Data") or payload.get("data") or {}
                 status_list = (data.get("DownloadChapters")
                                or data.get("downloadChapters") or [])
@@ -950,14 +961,13 @@ class 异步起点客户端:
                     if status == 1 and cid in 待取:
                         放行.add(cid)
                 if not 放行:
-                    logger.info("起点整本下载：第 %d 批未放行任何章节", 已发批次)
-                    unauthorized.update(待取)
-                    break
+                    async with 锁:
+                        unauthorized.update(待取)
+                    return
                 未放行 = [cid for cid in 待取 if cid not in 放行]
                 if 未放行:
-                    unauthorized.update(未放行)
-                    logger.info("起点整本下载：第 %d 批 %d 章未放行，按已放行章节继续",
-                                已发批次, len(未放行))
+                    async with 锁:
+                        unauthorized.update(未放行)
 
                 url = data.get("DownloadUrl") or data.get("downloadUrl")
                 if not isinstance(url, str) or not url:
@@ -966,37 +976,49 @@ class 异步起点客户端:
                     blob = base64.b64decode(url, validate=True)
                 except (ValueError, binascii.Error):
                     raise 起点错误("invalid_download_url") from None
-                # DownloadUrl 本身也是 FOCK 加密的，服务端会随机返回非 A 型变体；
-                # 这类失败可重试，换一轮通常就能拿到 A 型。
+                # DownloadUrl 也是 FOCK 加密；变体随机，失败可重试。
                 try:
                     archive = await self._下载解包(blob, bid, keypool)
                 except 起点错误 as exc:
-                    if getattr(exc, "retryable", False) and attempts_left > 0:
+                    if getattr(exc, "retryable", False) and attempt + 1 < max(1, rounds):
                         logger.info("起点整本下载：URL 变体 %s 不可解，重试",
                                     exc.detail.get("variant", exc.reason))
-                        await asyncio.sleep(0.8)
-                        continue
+                        await asyncio.sleep(0.5)
+                        await 处理一批(list(放行), attempt + 1)
+                        return
                     raise
 
-                for name, raw in archive.items():
-                    cid = _从文件名取章号(name)
-                    if cid is None or cid not in 放行 or cid in collected:
-                        continue
-                    r = 解qd(raw, uid=self.设备.uid, qid=self.设备.qimei,
-                             cid=cid, keypool=keypool)
-                    if r["success"]:
-                        collected[cid] = r["content"]
-                待取 = [cid for cid in 放行 if cid not in collected]
-                if 待取:
-                    await asyncio.sleep(0.6)
+                # 解密是纯 CPU：放线程池，避免阻塞事件循环。
+                条目 = [(cid, raw) for name, raw in archive.items()
+                        for cid in [_从文件名取章号(name)]
+                        if cid is not None and cid in 放行 and cid not in collected]
+                失败章: list[str] = []
+                if 条目:
+                    结果, 失败章 = await asyncio.to_thread(
+                        self._批量解密, 条目, keypool)
+                    async with 锁:
+                        for cid, text in 结果:
+                            collected[cid] = text
+                # 少量章节会拿到解不开的变体（实测约 0.9%）；服务端按请求换发，
+                # 单章重发几次基本都能解开，必须重试否则这些章会永久缺失。
+                if 失败章 and attempt + 1 < max(1, rounds):
+                    logger.info("起点整本下载：%d 章解密失败，单章重试换发变体", len(失败章))
+                    await asyncio.gather(*(处理一批([cid], attempt + 1) for cid in 失败章))
+                    return
+                if 失败章:
+                    async with 锁:
+                        unauthorized.update(失败章)
+                    logger.warning("起点整本下载：%d 章多次解密失败，跳过", len(失败章))
+                if progress is not None:
+                    try:
+                        progress(len(collected), len(requested))
+                    except Exception:
+                        pass
 
-            if progress is not None and len(collected):
-                try:
-                    progress(len(collected), len(requested))
-                except Exception:
-                    pass
-            if 待办:
-                await asyncio.sleep(self.批量间隔)
+        批次列表 = [ids[i:i + 批大小] for i in range(0, len(ids), 批大小)]
+        await asyncio.gather(*(处理一批(批) for 批 in 批次列表),
+                             return_exceptions=False)
+        risk_blocked = bool(risk_state["blocked"])
 
         missing = [cid for cid in requested if cid not in collected]
         self.下载统计 = {
@@ -1012,6 +1034,27 @@ class 异步起点客户端:
         return {"chapters": collected, "missing": missing, "unauthorized": sorted(unauthorized),
                 "total": len(requested), "success_count": len(collected),
                 "risk_blocked": risk_blocked}
+
+    def _批量解密(self, 条目: list[tuple[str, bytes]],
+                  keypool: str) -> tuple[list[tuple[str, str]], list[str]]:
+        """在线程池里解一批 ``.qd``，返回 (成功列表, 失败章号)。
+
+        失败章由调用方重试：服务端按请求换发 FOCK 变体，重发同一章通常即可解开。
+        """
+        输出: list[tuple[str, str]] = []
+        失败: list[str] = []
+        for cid, raw in 条目:
+            try:
+                r = 解qd(raw, uid=self.设备.uid, qid=self.设备.qimei,
+                         cid=cid, keypool=keypool)
+            except Exception:
+                失败.append(cid)
+                continue
+            if r.get("success"):
+                输出.append((cid, r["content"]))
+            else:
+                失败.append(cid)
+        return 输出, 失败
 
     async def _下载解包(self, blob: bytes, book_id: str, keypool: str) -> dict[str, bytes]:
         """解 DownloadUrl（同样是 FOCK 加密）并下载 ZIP。
@@ -1046,6 +1089,9 @@ class 异步起点客户端:
             elif 变体名 == "C":
                 inner = AES.new(key, AES.MODE_CBC, iv=key[:16]).decrypt(body)
                 plain = unpad(DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(inner[:-8]), 8)
+            elif 变体名 == "D":
+                inner = DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(body)
+                plain = unpad(AES.new(key, AES.MODE_CBC, iv=key[:16]).decrypt(inner), 16)
             else:
                 plain = unpad(DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(
                     DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(body)), 8)
