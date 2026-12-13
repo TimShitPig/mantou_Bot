@@ -914,6 +914,8 @@ class 异步起点客户端:
         锁 = asyncio.Lock()
         sem = asyncio.Semaphore(并发数)
         risk_state = {"consecutive": 0, "blocked": False}
+        # DownloadUrl 未知变体只重发一次的标记。
+        url重发 = {"done": False}
 
         async def 处理一批(批: list[str]) -> None:
             """取一批：POST 清单 → 解 URL → 下载 ZIP → 逐章解密。"""
@@ -1000,15 +1002,26 @@ class 异步起点客户端:
                     blob = base64.b64decode(url, validate=True)
                 except (ValueError, binascii.Error):
                     raise 起点错误("invalid_download_url") from None
-                # DownloadUrl 也是 FOCK 加密；变体随机，失败可重试。
+                # DownloadUrl 也是 FOCK 加密；变体由服务端每次请求随机下发。
+                # 实测（2026-12-14 04:58，真实账号）：一次整本请求被下发未知变体
+                # 29344484，全部 1069 章解不开 URL；这类失败与章节无关，重发同一批
+                # 就会换发新变体。最多重发一次：若服务端连续两次都下发不可解变体
+                # （极小概率），放弃本批，避免死循环。
                 try:
                     archive = await self._下载解包(blob, bid, keypool)
                 except 起点错误 as exc:
-                    # 不重试：本批直接放弃，避免额外请求加重风控。
-                    async with 锁:
-                        unauthorized.update(放行)
-                    logger.warning("起点整本下载：%d 章 DownloadUrl 不可解（%s），跳过本批",
-                                   len(放行), exc.detail.get("variant", exc.reason))
+                    if url重发["done"]:
+                        async with 锁:
+                            unauthorized.update(放行)
+                        logger.warning(
+                            "起点整本下载：%d 章 DownloadUrl 不可解（%s），重发后仍失败，放弃本批",
+                            len(放行), exc.detail.get("variant", exc.reason))
+                        return
+                    url重发["done"] = True
+                    logger.info("起点整本下载：DownloadUrl 变体 %s 不可解，重发一次",
+                                exc.detail.get("variant", exc.reason))
+                    await asyncio.sleep(0.8)
+                    await 处理一批(list(放行))
                     return
 
                 # 解密是纯 CPU：放线程池，避免阻塞事件循环。
