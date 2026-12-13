@@ -33,6 +33,7 @@
 起点账号样式 = r"""
     #qidian-account-status:empty { display:none; }
     .qidian-account { display:grid; gap:10px; }
+    .qidian-cookie-form[hidden] { display:none!important; }
     .qidian-cookie-form { display:grid; gap:10px; margin-top:14px; padding-top:14px; border-top:1px solid var(--line); }
     .qidian-cookie-form .qq-reader-cookie { min-height:96px; }
     .qidian-account .qq-reader-profile { border-bottom:0; }
@@ -120,7 +121,8 @@
       const leaveQidian = () => {
         qidianState.generation += 1; qidianState.request += 1; qidianState.auth = null; qidianState.pending = false; qidianState.editing = false;
         clearQidianCookie(); qidianMessage('');
-        if ($('qidian-account')) $('qidian-account').replaceChildren();
+        if ($('qidian-account')) $('qidian-account').innerHTML = '<div class="empty">正在读取起点账号…</div>';
+        if ($('qidian-cookie-form')) $('qidian-cookie-form').hidden = true;
       };
       const syncQidianTab = () => { if (qidianActive()) void loadQidianAccount(); else leaveQidian(); };
       $('qidian-save')?.addEventListener('click', () => void saveQidianAccount());

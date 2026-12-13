@@ -4001,7 +4001,7 @@
         clearSavedCredential();
         clearShaoniandreamLogin();
         // 先绑定原账号发出清理，再废弃旧请求及内存；退出不退出管理员登录。
-        void stopQuarkWebScan(); leaveQQReader(); leaveJinjiang(); leaveSTV(); leaveZhihu(); stopZLibraryAccount(true); closeMsgEvents();
+        void stopQuarkWebScan(); leaveQQReader(); leaveJinjiang(); leaveSTV(); leaveZhihu(); leaveQidian(); stopZLibraryAccount(true); closeMsgEvents();
         ++consoleGeneration;
         for (const controller of consoleRequests) controller.abort();
         consoleRequests.clear();
