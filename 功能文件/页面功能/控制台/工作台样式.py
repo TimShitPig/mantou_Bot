@@ -248,27 +248,43 @@
         padding:9px; border-radius:14px; max-height:none;
       }
       :root body.messages-workspace.msg-mobile-chat-view .shell > .studio-sidebar { display:none; }
-      .studio-robot { grid-template-columns:29px minmax(0,1fr); padding:5px 8px; gap:7px; }
+      .studio-sidebar .studio-robot { grid-template-columns:29px minmax(0,1fr); min-width:0; padding:5px 8px; gap:7px; }
       .studio-bot-avatar { width:29px; height:29px; border-radius:9px; }
       .studio-robot strong { font-size:12px; }
       .studio-robot small { font-size:10px; }
       .studio-sidebar-actions { grid-area:1 / 2; align-self:center; }
       .messages-workspace .studio-sidebar-actions { margin-top:0; }
       .studio-exit { padding-inline:7px; min-height:44px; font-size:12px; }
-      .studio-nav { grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:8px; overflow:visible; padding:0; }
-      .studio-nav-group { display:flex; flex-wrap:wrap; gap:4px; }
-      .studio-nav-group > p { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-      .studio-nav-group a { min-height:44px; padding:6px 8px; gap:5px; font-size:12px; }
+      /* 四列共用网格轨道，分组标题仍保留给读屏器。 */
+      .studio-sidebar .studio-nav { grid-column:1 / -1; grid-template-columns:repeat(4,minmax(0,1fr)); grid-auto-rows:1fr; gap:4px; }
+      .studio-nav-group { display:contents; }
+      .studio-nav .studio-nav-group > p { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); padding:0; margin:0; }
+      .studio-nav .studio-nav-group a {
+        flex-direction:column; min-width:0; min-height:44px; gap:3px; padding:5px 2px;
+        font-size:12px; line-height:1.25; text-align:center; text-wrap:balance;
+      }
+      .studio-nav-group a > span:last-child { margin-block:auto; }
+      #console-sidebar .studio-nav-group a:focus-visible { outline-offset:-2px; }
       .studio-nav-icon { width:22px; height:22px; border-radius:6px; }
       .studio-nav-icon svg { width:14px; height:14px; }
       .messages-workspace .studio-message-tools { display:flex; flex:none; gap:5px; }
       body:not(.messages-workspace) .topbar .brand-mark { width:35px; height:35px; flex-basis:35px; border-radius:12px; }
       body:not(.messages-workspace) .topbar .brand-mark svg { width:22px; height:22px; }
-      body:not(.messages-workspace) .shell > .topbar { gap:5px; min-height:47px; padding-inline:1px; }
+      body:not(.messages-workspace) .shell > .topbar { gap:5px; height:auto; min-height:50px; padding:3px 1px; }
       body:not(.messages-workspace) .topbar .theme-toggle-button,
       body:not(.messages-workspace) .topbar .admin-chip { min-height:44px; }
       body:not(.messages-workspace) .topbar .theme-toggle-button { width:44px; }
       body:not(.messages-workspace) .topbar #admin-name { max-width:65px; }
+    }
+    @media (max-width:760px) and (max-height:480px) {
+      /* 横屏或嵌入窗口过矮时，导航可独立滚动，避免挤出会话列表。 */
+      body.messages-workspace .shell > .studio-sidebar:not([hidden]) { max-height:42dvh; min-height:0; gap:6px; overflow-y:auto; }
+      body.messages-workspace .studio-nav { overflow:visible; }
+    }
+    @media (max-width:360px) {
+      .topbar .brand { gap:6px; }
+      .topbar .studio-brand-title { font-size:clamp(15px,5vw,18px); letter-spacing:.01em; text-wrap:balance; }
+      .studio-sidebar .studio-nav { grid-template-columns:5fr 4fr 6fr 4fr; gap:3px; }
     }
     @media (max-width:470px) {
       .studio-picker-banner { grid-template-columns:minmax(0,1fr) 85px; gap:5px; }

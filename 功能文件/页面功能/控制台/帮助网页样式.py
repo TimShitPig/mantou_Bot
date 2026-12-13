@@ -1614,6 +1614,7 @@
         gap:var(--studio-space); overflow:hidden;
       }
       :root body.messages-workspace .shell > .topbar { display:flex; grid-area:top; }
+      :root body.messages-workspace .shell > .studio-sidebar:not([hidden]) { min-height:0; max-height:100%; overflow-y:auto; }
       :root body.messages-workspace .studio-message-tools { display:none; }
       :root body.messages-workspace .studio-sidebar-actions { margin-top:0; }
       :root body.messages-workspace .main { grid-area:main; min-width:0; height:100%; min-height:0; overflow:hidden; background:transparent; }
@@ -1625,7 +1626,11 @@
       :root body.messages-workspace .shell > .topbar { display:none; }
       :root body.messages-workspace > #admin-popover { position:fixed; z-index:140; top:54px; right:10px; bottom:auto; left:auto; max-width:calc(100vw - 20px); }
     }
-    :root body.messages-workspace .msg-shell { height:100%; min-height:0; border:0; border-radius:0; box-shadow:none; transition:none; grid-template-columns:minmax(220px,var(--msg-list-width,273px)) minmax(0,1fr); }
+    :root body.messages-workspace .msg-shell {
+      height:100%; min-height:0; border:0; border-radius:0; box-shadow:none; transition:none;
+      /* 只限制当前可用宽度，窗口放大后恢复保存的列表宽度。 */
+      grid-template-columns:minmax(220px,min(var(--msg-list-width,273px),calc(100% - 320px))) minmax(0,1fr);
+    }
     :root body.messages-workspace .chat-list-panel { height:100%; min-height:0; max-height:none; background:var(--msg-list-bg); }
     :root body.messages-workspace .msg-list-head { container-type:inline-size; flex:0 0 auto; min-height:60px; justify-content:center; padding:10px 10px 9px 16px; background:transparent; border-bottom:1px solid var(--line); }
     :root body.messages-workspace .msg-list-tools { display:flex; align-items:center; min-height:40px; gap:5px; padding-right:24px; }
@@ -1647,8 +1652,8 @@
     :root body.messages-workspace .msg-chat.removed:not(.active) { background:var(--danger-bg); }
     :root body.messages-workspace .msg-list-collapse { top:17.5px; right:6px; width:25px; height:25px; border:0; background:transparent; }
     @container (max-width:250px) {
-      :root body.messages-workspace .msg-list-tools { gap:3px; padding-right:22px; }
-      :root body.messages-workspace .msg-filter button { padding-inline:1px; font-size:clamp(13px,6.5cqi,15px); }
+      :root body.messages-workspace .msg-list-tools { gap:3px; }
+      :root body.messages-workspace .msg-filter button { padding-inline:1px; font-size:clamp(13px,6.4cqi,15px); }
       :root body.messages-workspace .msg-filter button.active::after { left:1px; right:1px; }
     }
     :root body.messages-workspace .msg-search-toggle { margin-left:auto; width:32px; height:32px; border:0; background:transparent; color:var(--muted); }
@@ -1857,7 +1862,6 @@
       :root body.messages-workspace .msg-shell.msg-composer-compact .msg-editor { min-height:22px; padding:0 4px; }
     }
     @media (max-width:1050px) and (min-width:761px) {
-      :root body.messages-workspace .msg-shell { grid-template-columns:minmax(220px,min(var(--msg-list-width,273px),273px,calc(100% - 285px))) minmax(0,1fr); }
       :root body.messages-workspace .msg-head { padding-inline:18px; }
     }
     @media (max-width:760px) {
@@ -1881,13 +1885,16 @@
       :root body.messages-workspace .msg-shell,:root body.messages-workspace .msg-shell.msg-list-collapsed { height:100%; min-height:0; grid-template-columns:minmax(0,1fr); }
       :root body.messages-workspace .msg-composer-resizer { display:none; pointer-events:none; }
       :root body.messages-workspace .chat-list-panel { min-height:0; max-height:none; }
-      :root body.messages-workspace .msg-list-head { min-height:66px; padding:12px 10px 12px 12px; }
+      :root body.messages-workspace .msg-list-head { min-height:66px; padding:10px 6px 10px 10px; }
+      :root body.messages-workspace .msg-list-tools { min-height:44px; gap:4px; padding-right:46px; }
       :root body.messages-workspace .msg-filter { max-width:238px; }
-      :root body.messages-workspace .msg-search-toggle { width:40px; height:40px; }
+      :root body.messages-workspace .msg-search-toggle { width:44px; height:44px; }
       :root body.messages-workspace .msg-search input { height:40px; padding-right:40px; font-size:16px; }
       :root body.messages-workspace .msg-search button { width:38px; }
-      :root body.messages-workspace .msg-shell:not(.msg-list-collapsed) .msg-list-collapse { top:20px; }
-      :root body.messages-workspace .msg-filter button { font-size:clamp(12px,6.25cqi,16px); }
+      :root body.messages-workspace .msg-shell:not(.msg-list-collapsed) .msg-list-collapse { top:10px; right:6px; width:44px; height:44px; }
+      :root body.messages-workspace .msg-shell.msg-list-collapsed .msg-list-collapse { top:0; right:6px; width:44px; height:44px; }
+      :root body.messages-workspace .msg-shell.msg-list-collapsed .chat-list-panel { min-height:44px; max-height:44px; }
+      :root body.messages-workspace .msg-filter button { min-width:44px; min-height:44px; font-size:clamp(12px,5.2cqi,16px); }
       :root body.messages-workspace .msg-chat { gap:10px; padding-inline:7px; }
       :root body.messages-workspace .msg-chat-top strong { font-size:15px; }
       :root body.messages-workspace .msg-chat-avatar { width:46px; height:46px; }

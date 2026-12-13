@@ -119,6 +119,7 @@
     .dash-snap-list dd {
       margin: 0;
       color: var(--snapshot-value);
+      text-align: right;
       font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
       font-size: 15px;
       font-weight: 500;
@@ -162,26 +163,27 @@
     .dash-biz-list { border-top: 1px solid var(--studio-border); }
     .dash-biz-row {
       display: grid;
-      grid-template-columns: 30px minmax(0, 1fr) minmax(0, max-content) 30px;
+      grid-template-columns: auto minmax(0, 1fr) minmax(0, max-content) auto;
       align-items: center;
       gap: 14px;
-      padding: 13px 0;
+      padding: 13px 12px;
       border-bottom: 1px dotted var(--studio-border);
       border-radius: 8px;
       color: inherit;
       text-decoration: none;
       transition: background .16s ease;
     }
-    .dash-biz-row:last-child { border-bottom: 0; padding-bottom: 4px; }
+    .dash-biz-row:last-child { border-bottom-color: transparent; }
     .dash-biz-index {
       color: var(--studio-muted);
       font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
       font-size: 11px;
       letter-spacing: .06em;
     }
+    .dash-greet-title, .dash-metric strong, .dash-snap-list dd, .dash-biz-copy { overflow-wrap: anywhere; }
     .dash-biz-copy h3 { margin: 0; font-size: 13.5px; font-weight: 640; letter-spacing: .01em; }
     .dash-biz-copy small { display: block; margin-top: 2px; color: var(--studio-muted); font-size: 12px; }
-    .dash-biz-note { color: var(--studio-muted); font-size: 12px; white-space: nowrap; }
+    .dash-biz-note { color: var(--studio-muted); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
     .dash-biz-row-arrow {
       display: grid;
       place-items: center;
@@ -241,7 +243,7 @@
       .dash-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
       .dash-metric { padding-right: 10px; }
       .dash-metric strong { font-size: 18px; }
-      .dash-biz-row { grid-template-columns: 26px minmax(0, 1fr) 30px; }
+      .dash-biz-row { grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; padding-inline: 10px; }
       .dash-biz-note { display: none; }
     }
 
@@ -337,7 +339,7 @@
     /* ========== 19. 页面级结构：网盘单卡、小说统计、运行数值 ========== */
     /* 网盘页：平台切换收进卡片头，账号区整幅展开 */
     .studio-pan-page { display: block; }
-    .studio-pan-head { align-items: flex-start; gap: 16px; }
+    .studio-pan-head { align-items: flex-start; flex-wrap: wrap; gap: 16px; }
     .studio-pan-head .pan-tabs {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -354,7 +356,7 @@
       padding: 10px 12px;
       text-align: left;
     }
-    .studio-pan-head .pan-tab .pan-tab-copy { min-width: 0; }
+    .studio-pan-head .pan-tab .pan-tab-copy { min-width: 0; grid-template-columns: minmax(0, 1fr); }
     .studio-pan-head .pan-tab .pan-tab-copy small {
       display: block;
       overflow: hidden;
