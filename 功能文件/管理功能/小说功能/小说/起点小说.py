@@ -108,6 +108,11 @@ _MAX_TRAILER_FIELDS = 64
 # 上限直接判 response_too_large、整批丢章。放到 256MB 覆盖 2 万章级整本。
 _MAX_CACHE_BYTES = 256 * 1024 * 1024
 
+# 相邻两次请求之间的最小间隔。App（pure_python/qidian_app.py 第 297/307/394 行）
+# 用 ``delay=max(1.0, delay)`` 强制每个请求之间至少等 1 秒，这是它不被风控的
+# 关键手段之一；这里对齐成同一数值。
+整本请求间隔秒 = 1.0
+
 # 协议固定密钥：与 App 7.9.484 观测值一致，用于 QDInfo / QDSign 的 3DES。
 _信息KEY = b"0821CAAD409B84020821CAAD"
 _签名KEY = b"{1dYgqE)h9,R)hKqEcv4]k[h"
@@ -520,20 +525,17 @@ class 异步起点客户端:
     搜索单页上限 = 50
     # 找书一次最多返回多少条（跨页累计），防止翻页过多。
     搜索关键词上限 = 100
-    # 整本一次请求的上限。实测（真实账号，《带着农场混异界》17068 章）单次请求：
-    #   2000/4000/6000/8000/10000/12000 章均被接受，15000 章失败、17062 章限流，
-    #   服务端真实上限在 12000~15000 之间。取 10000 兼顾稳妥与请求数：
-    #   1 万章以下整本 1 次请求，更大的书按 1 万切片。
-    批量章节上限 = 10000
-    # 单批「付费章」上限。实测（《玄鉴仙族》1035420986，授权 1728 章里 1617 章付费）：
-    #   只请求付费章 1600 章 → 放行；1617 章 → -190021「当前网络环境风险较高」。
-    # 也就是说起点限的是**单批付费章数量**，不是总章数或请求体大小：
-    # 《全职法师》1890 章（付费章未超阈值）能过，《玄鉴仙族》1728 章（1617 付费）
-    # 反被拒。因此按付费章数量切片，留 100 章余量取 1500。
-    单批付费章上限 = 1500
-    # 批间不再固定等待：请求之间已有真实网络往返做自然间隔。
-    # 批间间隔：单请求模式下只有限流拆分时才会出现多批，留 1.2s 让额度恢复。
-    批量间隔 = 1.2
+    # 单批请求章数上限。**按 App 的行为切片，不要一次要整本**。
+    #
+    # 依据：同一本书《玄鉴仙族》1035420986（授权 1728 章）、同账号同设备，
+    #   50 章请求 → 稳定放行
+    #   1728 章一次请求 → -190021「当前网络环境风险较高，为保护您的账号安全，请稍后再试」
+    # App 下载整本时是随下载队列推进分片取，从不一次性请求全本；一次性索要
+    # 全本会命中「单次请求规模过大」这条规则。取 200 章：既远低于触发线，
+    # 又让千章级整本只需 5~10 个请求。
+    批量章节上限 = 200
+    # 批间间隔（批次之间额外等待）。
+    批量间隔 = 0.0
     # 同时最多几个批次在飞。**必须为 1**：实测并发 3 时服务端稳定把其中一整批
     # （450 章）判为限流拒绝，交付掉到 968/1419；并发 1 稳定交付 1417~1419/1419。
     # 起点按「单位时间内的请求数」限流，并发只会更快撞线，串行反而是唯一稳妥解。
@@ -555,6 +557,11 @@ class 异步起点客户端:
         self.stats: dict[str, int] = {"http_429": 0, "http_5xx": 0, "retries": 0}
         self._keypool_cache: dict[str, dict[str, Any]] = {}
         self._circuit_open = False
+        # 请求节流：App 的 QidianApp._send（pure_python/qidian_app.py 第 394-396 行）
+        # 强制「上一次请求结束后至少等 delay 秒」，delay 默认且下限都是 1.0 秒。
+        # 这是 App 避免触发风控的核心手段之一，必须对齐。
+        self._last_request = 0.0
+        self.请求间隔 = max(1.0, float(整本请求间隔秒))
         # 最近一次整本下载的统计，供上层提示实际交付了多少章。
         self.下载统计: dict[str, int] = {}
 
@@ -597,6 +604,12 @@ class 异步起点客户端:
             import aiohttp
         except ImportError:  # pragma: no cover
             raise 起点错误("aiohttp_missing") from None
+        # 请求节流：与 App 一致，相邻请求之间至少间隔 请求间隔 秒。
+        # App 靠这个把「单位时间请求数」压到安全线以下；我们之前连发多批，
+        # 正是触发 -190021 的直接原因。
+        剩余 = self.请求间隔 - (time.monotonic() - self._last_request)
+        if 剩余 > 0:
+            await asyncio.sleep(剩余)
         session = self._session
         if session is None:
             # 连接池按批次并发数配置，多批共用同一条连接：网关与 COS 各自保活，
@@ -643,12 +656,18 @@ class 异步起点客户端:
                 body = await response.read()
                 if len(body) > limit:
                     raise 起点错误("response_too_large")
+                # 记录「本次请求结束」的时刻：下一次请求要在此基础上再等
+                # 请求间隔 秒，与 App 的 delay 语义完全一致。
+                self._last_request = time.monotonic()
                 return body
         except 起点错误:
+            self._last_request = time.monotonic()
             raise
         except asyncio.TimeoutError:
+            self._last_request = time.monotonic()
             raise 起点错误("timeout", retryable=True) from None
         except Exception as exc:
+            self._last_request = time.monotonic()
             raise 起点错误("network_error", detail=type(exc).__name__) from None
 
     def _headers(self, params: Sequence[tuple[str, Any]], *, form: bool = False) -> dict[str, str]:
@@ -680,6 +699,10 @@ class 异步起点客户端:
                 f"(Android {设备.android_version}; {设备.model})"
             ),
             "Accept": "application/json",
+            # App 的传输层（pure_python/qidian_http.py 第 153-154 行）在请求头
+            # 没有 accept-encoding 时强制补 ``identity``，即从不接受压缩响应。
+            # aiohttp 默认会发 ``gzip, deflate``，与 App 指纹不一致，显式对齐。
+            "Accept-Encoding": "identity",
         }
         if form:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
@@ -912,17 +935,13 @@ class 异步起点客户端:
         return 授权
 
     async def 整本下载(self, book_id: Any, chapter_ids: Sequence[str], *,
-                       progress: Any = None,
-                       付费章: Any = None) -> dict[str, Any]:
+                       progress: Any = None) -> dict[str, Any]:
         """并发分批取正文，返回 ``{chapter_id: 正文}``。
-
-        ``付费章`` 是本账号可读章节里的付费章号集合；起点限制单批付费章数量，
-        切片时按它计数（见 ``单批付费章上限`` 的实测依据）。
 
         流程：
 
         * 先由 ``授权章节()`` 剔除未授权章（风控的真正诱因），再按
-          ``批量章节上限`` 与 ``单批付费章上限`` 切片；
+          ``批量章节上限`` 切片（按 App 的分片规模，不一次索要整本）；
         * 最多 ``批次并发`` 个批次同时在飞（POST 拿清单 → 解 DownloadUrl →
           下载 ZIP → 逐章解密），把网络往返重叠起来；
         * 服务端在 ``DownloadChapters`` 里逐章回 ``Status``，不等于 1 的是本次
@@ -949,8 +968,6 @@ class 异步起点客户端:
         批大小 = int(self.批量章节上限)
         if 批大小 <= 0:
             批大小 = max(1, len(ids))
-        付费上限 = max(1, int(self.单批付费章上限))
-        付费标记 = {str(x) for x in (付费章 or ()) if str(x).isdigit()}
         并发数 = max(1, int(self.批次并发))
         请求拆分下限 = max(1, int(self.请求拆分下限))
         请求预算 = max(4, int(self.请求预算))
@@ -1099,32 +1116,16 @@ class 异步起点客户端:
                     except Exception:
                         pass
 
-        # 切片：同时受「总章数上限」和「付费章数上限」约束。
-        # 起点拒绝的是单批付费章过多（实测 1600 可、1617 触发 -190021），
-        # 所以付费章密集的书会自动切成更多批，而不是整批被拒。
-        批次列表: list[list[str]] = []
-        当前批: list[str] = []
-        当前付费 = 0
-        for cid in ids:
-            是付费 = cid in 付费标记
-            if 当前批 and (len(当前批) >= 批大小
-                           or (是付费 and 当前付费 >= 付费上限)):
-                批次列表.append(当前批)
-                当前批 = []
-                当前付费 = 0
-            当前批.append(cid)
-            if 是付费:
-                当前付费 += 1
-        if 当前批:
-            批次列表.append(当前批)
+        # 按 App 的行为切片：每批固定 批大小 章，不一次索要整本。
+        批次列表 = [ids[i:i + 批大小] for i in range(0, len(ids), 批大小)]
         总数 = len(requested)
         分段数 = 番茄小说.番茄进度日志分段数
         日志间隔 = (总数 + 分段数 - 1) // 分段数
         下次进度 = 日志间隔
         logger.info(
             "起点小说章节进度：书籍编号=%s, 已处理=0/%d, 处理百分比=0%%, 成功=0, 失败=0, "
-            "批次数=%d, 批量章节数=%d, 单批付费章上限=%d, 并发数=%d, 解密并发上限=%d",
-            bid, 总数, len(批次列表), 批大小, 付费上限, 并发数, _起点解密并发数(总数),
+            "批次数=%d, 批量章节数=%d, 并发数=%d, 解密并发上限=%d",
+            bid, 总数, len(批次列表), 批大小, 并发数, _起点解密并发数(总数),
         )
         # 串行发批，批间留间隔：实测连发 4 批时第 2 批会被 -190021 拒掉，
         # 而同一批单独重发可 378/378 全放行，说明是短窗口限流而非章节问题。
@@ -1288,13 +1289,7 @@ class 异步起点客户端:
         if not 授权:
             raise 起点错误("no_entitled_chapter")
         未授权数 = len(ids) - len(授权)
-        # 付费章集合：起点限的是单批付费章数量（见 单批付费章上限 的实测），
-        # 因此把付费标记一并传下去，让切片按付费章计数。
-        付费集合 = {
-            str((meta or {}).get("chapter_id") or "")
-            for meta in catalog if (meta or {}).get("paid") is True
-        }
-        result = await self.整本下载(book_id, 授权, 付费章=付费集合)
+        result = await self.整本下载(book_id, 授权)
         self.下载统计["skipped_unentitled"] = 未授权数
         if not result["chapters"]:
             if result["risk_blocked"]:
