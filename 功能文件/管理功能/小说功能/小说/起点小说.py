@@ -43,6 +43,7 @@ except ImportError as exc:  # pragma: no cover
 
 from 功能文件.管理功能.小说功能.小说 import 疯狂追书小说
 from 功能文件.管理功能.小说功能.小说 import 番茄小说
+from 功能文件.管理功能.小说功能.功能.文本处理 import 格式化小说字数
 from 功能文件.管理功能.基础功能.运行状态数据库 import (
     安全整数,
     已配置运行状态数据库,
@@ -1306,7 +1307,29 @@ def 规范化起点书籍信息(书籍编号: str, 详情: Mapping[str, Any]) ->
         "author": str(详情.get("author") or "未知"),
         "intro": str(详情.get("intro") or ""),
         "platform": "起点",
+        # 下载提示与 TXT 头部都要用到；起点详情接口给的 BookStatus 是中文
+        # （"连载"/"完本"），字数单位是字，这里统一成其它书源的形状。
+        "status": str(详情.get("status") or "连载"),
+        "word_count": 详情.get("word_count") or "",
     }
+
+
+def 格式化起点下载提示(书籍信息: Mapping[str, Any], 章节数: int) -> str:
+    """下载提示：书名/作者/状态/章节/字数 + 空行 + 正在下载中请稍等。
+
+    与番茄、书旗等其它书源保持完全一致的排版（见 AGENTS.md 的下载提示规范）。
+    """
+    return "\n".join(
+        [
+            f"书名：{书籍信息.get('title') or '未知'}",
+            f"作者：{书籍信息.get('author') or '未知'}",
+            f"状态：{书籍信息.get('status') or '连载'}",
+            f"章节：{章节数} 章",
+            f"字数：{格式化小说字数(书籍信息.get('word_count'))}",
+            "",
+            "正在下载中请稍等.....",
+        ]
+    )
 
 
 async def 搜索起点小说(关键词: str, *, 最大页数: int = 1,
@@ -1791,8 +1814,10 @@ def 生成起点下载回复流(event: Any, 来源: str, 配置: Any = None) -> 
             async with 异步起点客户端(设备=设备, concurrency=2) as client:
                 详情 = await client.get_book(来源)
                 信息 = 规范化起点书籍信息(来源, 详情)
-                yield f"开始下载《{信息['title']}》…"
                 目录 = await client.get_catalog(来源)
+                # 提示要显示本次可下载的章数，因此先取目录再发这一条；
+                # 全程只发这一条下载提示，与其它书源一致。
+                yield 格式化起点下载提示(信息, len(目录))
                 章节 = await client.download_all(来源, 目录)
                 统计 = dict(getattr(client, "下载统计", {}) or {})
                 实际章数 = len(章节)
