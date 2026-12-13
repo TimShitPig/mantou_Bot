@@ -897,37 +897,51 @@ class 异步起点客户端:
         return [str(x) for x in data if str(x).isdigit()]
 
     async def 授权章节(self, book_id: Any, catalog: list[dict[str, Any]]) -> list[str]:
-        """先算出「本账号真正能读」的章节，避免把未授权的章混进批量触发风控。
+        """返回「本账号能读」的章节：免费章 + 限免/已购的付费章。
 
-        判定顺序（都不购买、不订阅，只做只读查询）：
+        只跳过**真正锁住的**章（付费且不在已购清单里）——请求这些章会触发
+        ``-190021`` 风控，且是逐章连坐：只要批次里混入一个锁住的章，整批被拒。
 
-        1. 目录里 ``V=0`` 的免费章一律可读；
-        2. 已购清单 ``getboughtchapterlist`` 里的章可读；
-        3. 其余付费章不请求——这正是之前触发 ``-190021`` 的根源。
+        实测（《玄鉴仙族》1035420986，2026-12-14）：
+        * 免费 111 + 付费已购 1617 + 付费未购 12；
+        * 只请求那 12 个付费未购章 → ``-190012 无可下载章节``；
+        * 请求「免费 + 付费已购」1728 章一次拿完，正常放行。
 
         已购清单拿不到时（接口异常）退回「只请求免费章」，宁可少下也不触发风控。
         """
         bid = str(book_id)
         免费 = [str(meta.get("chapter_id")) for meta in catalog
-                if meta.get("free") is True and str(meta.get("chapter_id") or "").isdigit()]
+                if meta.get("free") is True
+                and str(meta.get("chapter_id") or "").isdigit()]
         try:
             已购 = set(await self.已购章节(bid))
         except 起点错误 as exc:
-            logger.warning("起点小说已购清单读取失败：书籍编号=%s, 错误=%s, 仅请求免费章", bid, exc.reason)
+            logger.warning("起点小说已购清单读取失败：书籍编号=%s, 错误=%s, 仅请求免费章",
+                           bid, exc.reason)
             已购 = set()
-        logger.debug("起点小说已购清单：书籍编号=%s, 已购=%d", bid, len(已购))
-        授权 = [cid for cid in 免费]
+        已购 = {x for x in 已购 if x.isdigit()}
+
+        授权 = list(免费)
+        已见 = set(授权)
         付费已购 = [str(meta.get("chapter_id")) for meta in catalog
                     if meta.get("paid") is True
                     and str(meta.get("chapter_id") or "") in 已购
-                    and str(meta.get("chapter_id") or "") not in 授权]
+                    and str(meta.get("chapter_id") or "") not in 已见]
         授权.extend(付费已购)
         # 目录里 V 字段缺失的章：只有出现在已购清单里才请求。
         未知已购 = [str(meta.get("chapter_id")) for meta in catalog
                     if meta.get("free") is not True and meta.get("paid") is not True
                     and str(meta.get("chapter_id") or "") in 已购
-                    and str(meta.get("chapter_id") or "") not in 授权]
+                    and str(meta.get("chapter_id") or "") not in 已见]
         授权.extend(未知已购)
+
+        锁定 = sum(1 for meta in catalog
+                   if meta.get("free") is not True
+                   and str(meta.get("chapter_id") or "") not in 已购
+                   and str(meta.get("chapter_id") or "").isdigit())
+        if 锁定:
+            logger.info("起点小说跳过锁定章：书籍编号=%s, 免费=%d, 已购付费=%d, 跳过=%d",
+                        bid, len(免费), len(付费已购), 锁定)
         return 授权
 
     async def 整本下载(self, book_id: Any, chapter_ids: Sequence[str], *,
@@ -1113,6 +1127,7 @@ class 异步起点客户端:
                         pass
 
         # 按 App 的行为切片：每批固定 批大小 章，不一次索要整本。
+        # 一次请求：整本按 批量章节上限 切片（默认 10000，整本一次拿完）。
         批次列表 = [ids[i:i + 批大小] for i in range(0, len(ids), 批大小)]
         总数 = len(requested)
         分段数 = 番茄小说.番茄进度日志分段数
