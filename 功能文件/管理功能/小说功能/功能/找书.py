@@ -202,6 +202,12 @@ except Exception as exc:
     logger.warning("找书加载梧桐失败：错误类型=%s", type(exc).__name__)
 
 try:
+    from 功能文件.管理功能.小说功能.小说 import 起点小说
+except Exception as exc:
+    起点小说 = None
+    logger.warning("找书加载起点失败：错误类型=%s", type(exc).__name__)
+
+try:
     from 功能文件.管理功能.小说功能.小说 import 书耽小说
 except Exception as exc:
     书耽小说 = None
@@ -251,6 +257,7 @@ _找书平台调用状态: ContextVar[dict[str, bool] | None] = ContextVar("找�
     "番茄", "番茄畅听", "七猫", "书旗", "QQ阅读", "QQ浏览器", "得间", "点众", "塔读",
     "百度", "小米", "宜搜", "米读", "猫眼", "酷我", "酷匠", "连城", "菠萝包",
     "晋江", "话本", "疯狂追书", "梧桐", "书耽", "追书", "西瓜免费小说", "ZLibrary", "疯读", "少年梦", "盐言", "STV",
+    "起点",
 )
 指定平台找书正则 = re.compile(
     r"^(" + "|".join(
@@ -743,7 +750,10 @@ def 解析找书查询(命令文本: str) -> dict[str, str] | None:
     平台匹配 = 指定平台找书正则.fullmatch(文本)
     if 平台匹配:
         平台名 = re.sub(r"[\s-]+", "", 平台匹配.group(1)).casefold()
-        平台名 = "西瓜免费小说" if 平台名 == "西瓜" else "盐言" if 平台名 == "知乎" else 平台名
+        平台名 = ("西瓜免费小说" if 平台名 == "西瓜"
+                  else "盐言" if 平台名 == "知乎"
+                  else "起点" if 平台名 in ("起点读书", "起点中文网", "起点小说")
+                  else 平台名)
         指定平台 = next(平台 for 平台 in 找书指定平台 if 平台.casefold() == 平台名)
         文本 = 平台匹配.group(2)
     if 空找书模式正则.fullmatch(文本):
@@ -2494,6 +2504,23 @@ async def 搜索梧桐(关键词: str, *, 需要数量: int = 20) -> list[dict[s
         return []
 
 
+async def 搜索起点(
+    关键词: str, *, 最大页数: int = 1, 需要数量: int = 20, 配置: Any = None,
+) -> list[dict[str, Any]]:
+    """起点搜索；设备身份由插件配置提供，未配置时该平台无结果。"""
+    if 起点小说 is None:
+        _标记找书平台失败()
+        return []
+    try:
+        return await 起点小说.搜索起点小说(
+            关键词, 最大页数=最大页数, 需要数量=需要数量, 配置=配置,
+        )
+    except Exception as exc:
+        _标记找书平台失败()
+        logger.debug("找书起点搜索失败：错误类型=%s", type(exc).__name__)
+        return []
+
+
 async def 搜索书耽(关键词: str, *, 需要数量: int = 20) -> list[dict[str, Any]]:
     if 书耽小说 is None:
         _标记找书平台失败()
@@ -2903,6 +2930,7 @@ async def _聚合搜索未缓存(
                 ("话本", lambda: 搜索话本(词, 需要数量=数量)),
                 ("疯狂追书", lambda: 搜索疯狂追书(词, 需要数量=数量)),
                 ("梧桐", lambda: 搜索梧桐(词, 需要数量=数量)),
+                ("起点", lambda: 搜索起点(词, 需要数量=数量, 配置=配置)),
                 ("书耽", lambda: 搜索书耽(词, 需要数量=数量)),
                 ("ZLibrary", lambda: 搜索ZLibrary(词, 需要数量=数量, 配置=配置)),
                 ("疯读", lambda: 搜索疯读(词, 需要数量=数量)),
@@ -3631,6 +3659,10 @@ async def 获取找书下载回复流(
         if not 梧桐小说.提取梧桐书籍编号(书籍编号):
             return "下载失败 请重试"
         return 梧桐小说.生成梧桐下载回复流(event, 书籍编号, 配置)
+    if 平台 == "起点" and 起点小说 is not None:
+        if not 起点小说.是否起点书号指令(f"起点 {书籍编号}"):
+            return "下载失败 请重试"
+        return 起点小说.生成起点下载回复流(event, 书籍编号, 配置)
     if 平台 == "书耽" and 书耽小说 is not None:
         来源 = 书耽小说.书耽来源(书籍编号)
         if not 来源:

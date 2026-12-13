@@ -42,10 +42,11 @@ except ImportError as exc:  # pragma: no cover
     raise ImportError("起点书源需要 pycryptodome：pip install pycryptodome") from exc
 
 from 功能文件.管理功能.小说功能.小说 import 疯狂追书小说
+from 功能文件.管理功能.小说功能.小说 import 番茄小说
 
 FkzsError = 疯狂追书小说.FkzsError
 提取疯狂追书书籍编号 = 疯狂追书小说.提取疯狂追书书籍编号
-生成疯狂追书小说文件内容 = 疯狂追书小说.生成疯狂追书小说文件内容
+生成番茄小说文件内容 = 番茄小说.生成番茄小说文件内容
 
 
 # --------------------------------------------------------------------------
@@ -480,7 +481,28 @@ class 异步起点客户端:
 
     async def _http(self, method: str, url: str, *, params: Any = None,
                     data: Any = None, headers: Mapping[str, str] | None = None,
-                    allow_redirects: bool = False, limit: int = 64 * 1024 * 1024) -> bytes:
+                    allow_redirects: bool = False, limit: int = 64 * 1024 * 1024,
+                    attempts: int = 1) -> bytes:
+        """发一次 HTTP 请求；``attempts>1`` 时对可重试失败做退避重试。"""
+        last: 起点错误 | None = None
+        for attempt in range(max(1, attempts)):
+            try:
+                return await self._http_once(
+                    method, url, params=params, data=data, headers=headers,
+                    allow_redirects=allow_redirects, limit=limit,
+                )
+            except 起点错误 as exc:
+                last = exc
+                if not getattr(exc, "retryable", False) or attempt + 1 >= attempts:
+                    raise
+                delay = max(0.0, getattr(exc, "retry_after", 0.0)) or 0.8 * (attempt + 1)
+                await asyncio.sleep(delay)
+        raise last or 起点错误("request_failed")
+
+    async def _http_once(self, method: str, url: str, *, params: Any = None,
+                         data: Any = None, headers: Mapping[str, str] | None = None,
+                         allow_redirects: bool = False,
+                         limit: int = 64 * 1024 * 1024) -> bytes:
         session = self._session
         if session is None:
             try:
@@ -784,7 +806,17 @@ class 异步起点客户端:
             if not isinstance(url, str) or not url:
                 raise 起点错误("missing_download_url")
             blob = base64.b64decode(url)
-            archive = await self._下载解包(blob, bid, keypool)
+            # DownloadUrl 本身也是 FOCK 加密的，服务端同样会随机返回非 A 型变体。
+            # 这类失败可重试，换一轮通常就能拿到 A 型。
+            try:
+                archive = await self._下载解包(blob, bid, keypool)
+            except 起点错误 as exc:
+                if getattr(exc, "retryable", False) and attempts_left > 0:
+                    logger.info("起点整本下载：URL 变体 %s 不可解，重试",
+                                exc.detail.get("variant", exc.reason))
+                    await asyncio.sleep(0.8)
+                    continue
+                raise
 
             added = 0
             for name, raw in archive.items():
@@ -837,7 +869,7 @@ class 异步起点客户端:
         raw = await self._http("GET", url, headers={
             "Accept": "application/octet-stream",
             "User-Agent": self._headers([])["User-Agent"],
-        }, limit=_MAX_CACHE_BYTES)
+        }, limit=_MAX_CACHE_BYTES, attempts=3)
         try:
             with zipfile.ZipFile(io.BytesIO(raw)) as archive:
                 return {info.filename: archive.read(info) for info in archive.infolist()}
@@ -921,7 +953,14 @@ def _收集卡片书籍(node: Any, depth: int = 0) -> list[dict[str, Any]]:
 # 与馒头Bot 的对接层
 # --------------------------------------------------------------------------
 
-_下载命令正则 = re.compile(r"起点(?:中文网|小说)?[\s：:]+(\d{5,12})", re.I)
+_下载命令正则 = re.compile(
+    r"(?:起点|起点中文网|起点读书|起点小说)[\s：:]+(\d{5,12})", re.I
+)
+# 链接形态：起点域名或 h5 分享页，允许前面带“起点”前缀
+_分享链接正则 = re.compile(
+    r"(?:起点|起点中文网|起点读书|起点小说)?\s*"
+    r"(https?://[^\s]*(?:qidian\.com|if\.qidian\.com)[^\s]*)", re.I
+)
 
 
 def 是否起点书号指令(命令文本: Any) -> bool:
@@ -932,7 +971,11 @@ def 是否起点书号指令(命令文本: Any) -> bool:
 def 提取起点来源(event: Any, 命令文本: Any = "") -> str | None:
     """从命令文本或消息文本中取出起点书号。
 
-    命中 ``起点 <书号>`` 形式即返回书号；也接受裸书号（找书结果分发时的用法）。
+    支持三种形态：
+    * ``起点 <书号>``（也接受 起点中文网 / 起点读书 / 起点小说 前缀）
+    * 裸书号（找书结果分发时的用法）
+    * 起点分享链接；短链需要异步换号，此处只处理带 bookId 的那类，
+      短链由 ``获取起点小说回复流`` 先调 ``解析分享链接`` 补齐。
     """
     消息文本 = (event.get("message_str") if isinstance(event, Mapping)
                 else getattr(event, "message_str", ""))
@@ -945,6 +988,22 @@ def 提取起点来源(event: Any, 命令文本: Any = "") -> str | None:
             return 匹配.group(1)
         if re.fullmatch(r"[1-9][0-9]{4,11}", 简洁):
             return 简洁
+        直取 = 提取分享书号(简洁)
+        if 直取:
+            return 直取
+    return None
+
+
+def 提取起点短链(event: Any, 命令文本: Any = "") -> str | None:
+    """取出消息里的起点分享链接（含只有 shareId 的短链）。"""
+    消息文本 = (event.get("message_str") if isinstance(event, Mapping)
+                else getattr(event, "message_str", ""))
+    for 文本 in (命令文本, 消息文本):
+        if not isinstance(文本, str):
+            continue
+        匹配 = _分享链接正则.search(文本.strip())
+        if 匹配:
+            return 匹配.group(1)
     return None
 
 
@@ -1014,6 +1073,99 @@ async def 搜索起点小说(关键词: str, *, 最大页数: int = 1,
         except (AttributeError, TypeError):
             pass
     return 结果
+
+
+# --------------------------------------------------------------------------
+# 分享链接解析
+# --------------------------------------------------------------------------
+
+# 起点分享有两种形态：
+#   1) 链接本身带 bookId（/book/{id}、?bookId=）→ 直接取
+#   2) 短链只有 shareId（h5/share-link?id=）→ 调 getshareshortinfo 换原始长链
+#
+# ``getshareshortinfo`` 是 h5 分享页首屏自己调用的接口，参数名是 shortParam
+# 而不是 shareId；返回的 OriginText 里带 bookId，是最稳的解析路径。
+_SHARE_RESOLVE_PATH = "/argus/api/v1/bookdetail/getshareshortinfo"
+_SHARE_HOST = "https://h5.if.qidian.com"
+
+_书号直取正则 = re.compile(
+    r"(?:[?&](?:bookId|bookid|bid)=|/book/)([1-9][0-9]{5,11})", re.I
+)
+_分享ID正则 = re.compile(r"[?&](?:id|shortParam)=([0-9]{10,20})", re.I)
+_HTML_UA = ("Mozilla/5.0 (Linux; Android 13; PGBM10) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
+
+
+def 提取分享书号(文本: Any) -> str | None:
+    """从链接里直接取书号；没有则返回 None。"""
+    if not isinstance(文本, str):
+        return None
+    匹配 = _书号直取正则.search(文本)
+    return 匹配.group(1) if 匹配 else None
+
+
+def 提取分享短号(文本: Any) -> str | None:
+    """取出短链里的 shareId。"""
+    if not isinstance(文本, str):
+        return None
+    匹配 = _分享ID正则.search(文本)
+    return 匹配.group(1) if 匹配 else None
+
+
+async def 解析分享链接(链接: str, 配置: Any = None) -> dict[str, Any]:
+    """把起点分享链接解析成 ``{"book_id", "title", "source"}``。
+
+    带 bookId 的直接取；只有 shareId 的调 getshareshortinfo 换原始长链再取。
+    两条路都失败才抛 起点接口错误。
+    """
+    直取 = 提取分享书号(链接)
+    if 直取:
+        return {"book_id": 直取, "title": "", "source": "url"}
+
+    短号 = 提取分享短号(链接)
+    if not 短号:
+        raise 起点接口错误("unsupported_share_link")
+
+    try:
+        import aiohttp
+    except ImportError:  # pragma: no cover
+        raise 起点接口错误("aiohttp_missing") from None
+
+    参数 = f"shortParam={短号}"
+    url = f"{_SHARE_HOST}{_SHARE_RESOLVE_PATH}?{参数}"
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, headers={
+                "User-Agent": _HTML_UA, "Accept": "application/json",
+            }, timeout=aiohttp.ClientTimeout(total=20)) as 响应:
+                if 响应.status != 200:
+                    raise 起点接口错误("share_resolve_http", 响应.status)
+                文本 = await 响应.text()
+    except 起点接口错误:
+        raise
+    except asyncio.TimeoutError:
+        raise 起点接口错误("share_resolve_timeout") from None
+    except Exception:
+        raise 起点接口错误("share_resolve_error") from None
+
+    try:
+        载荷 = json.loads(文本)
+    except (ValueError, UnicodeError):
+        raise 起点接口错误("share_resolve_bad_json") from None
+    if str(载荷.get("Result")) != "0":
+        raise 起点接口错误("share_resolve_rejected")
+
+    数据 = 载荷.get("Data") or {}
+    原文 = str(数据.get("OriginText") or "")
+    书号 = 提取分享书号(原文)
+    if not 书号:
+        raise 起点接口错误("share_no_book_id")
+
+    标题 = ""
+    书名匹配 = re.search(r"[?&]ex\d*=([1-9][0-9]{5,11})", 原文)
+    if 书名匹配 and 书名匹配.group(1) != 书号:
+        标题 = ""
+    return {"book_id": 书号, "title": 标题, "source": "share_api"}
 
 
 _设备提供者: Any = None
@@ -1108,12 +1260,125 @@ def 生成起点下载回复流(event: Any, 来源: str, 配置: Any = None) -> 
             信息 = 规范化起点书籍信息(来源, 详情)
             yield f"开始下载《{信息['title']}》…"
             目录 = await client.get_catalog(来源)
-            结果 = await client.download_all(来源, 目录)
-            yield 生成疯狂追书小说文件内容(信息, 结果)
+            章节 = await client.download_all(来源, 目录)
+            # 复用番茄的文件生成器：输出格式、文件名、编码与番茄完全一致。
+            文件名, 内容 = 生成起点文本文件(来源, 信息, 目录, 章节)
+            yield {"file_name": 文件名, "file_bytes": 内容, "book": 信息}
 
     return 流程()
 
 
+def 生成起点文本文件(
+    书籍编号: str,
+    书籍信息: dict[str, Any],
+    目录: list[dict[str, Any]],
+    章节结果: list[dict[str, Any]],
+) -> tuple[str, bytes]:
+    """按番茄同一格式生成 TXT：书名/作者/状态/字数/书籍ID/章节数 + 简介 + 正文。"""
+    输出 = []
+    for 序号, (章节, 结果) in enumerate(zip(目录, 章节结果), 1):
+        正文 = str((结果 or {}).get("content") or "")
+        if not 正文.strip():
+            continue
+        标题 = str((结果 or {}).get("title") or (章节 or {}).get("title") or f"第{序号}章")
+        输出.append({"index": 序号, "title": 标题, "content": 正文, "success": True})
+    if not 输出:
+        raise 起点错误("empty_content")
+    return 生成番茄小说文件内容(书籍编号, 书籍信息, 目录, 输出)
+
+
 def 获取起点小说回复流(event: Any, 命令文本: str, 配置: Any = None) -> AsyncIterator[Any] | None:
     来源 = 提取起点来源(event, 命令文本)
-    return 生成起点下载回复流(event, 来源, 配置) if 来源 else None
+    if 来源:
+        return 生成起点下载回复流(event, 来源, 配置)
+
+    短链 = 提取起点短链(event, 命令文本)
+    if not 短链:
+        return None
+
+    async def 解析后下载() -> AsyncIterator[Any]:
+        try:
+            解析 = await 解析分享链接(短链, 配置)
+        except 起点接口错误 as exc:
+            yield f"分享链接解析失败：{exc.category}"
+            return
+        async for 片段 in 生成起点下载回复流(event, 解析["book_id"], 配置):
+            yield 片段
+
+    return 解析后下载()
+
+
+# --------------------------------------------------------------------------
+# 账号权益查询（原 起点客户端.py 的能力，此处内联）
+# --------------------------------------------------------------------------
+
+class 起点接口错误(RuntimeError):
+    """账号类操作的结构化错误，与下载链路的 起点错误 区分开。"""
+
+    def __init__(self, category: str, status: Any = None, code: Any = None) -> None:
+        super().__init__(category)
+        self.category = category
+        self.http_status = status if type(status) is int else None
+        self.code = code if type(code) is int else None
+
+
+async def 账号权益查询(书籍编号: Any, 章节编号: Any, 配置: Any = None) -> dict[str, Any]:
+    """查询某章当前账号是否可免费解锁。
+
+    只做只读查询，不购买、不消耗券、不开订阅。
+    设备凭证缺失时抛 起点接口错误("missing_device")。
+    """
+    设备 = _从全局配置取设备(配置)
+    if 设备 is None:
+        raise 起点接口错误("missing_device")
+    书籍 = str(书籍编号).strip()
+    章节 = str(章节编号).strip()
+    if not re.fullmatch(r"[1-9][0-9]*", 书籍) or not re.fullmatch(r"[1-9][0-9]*", 章节):
+        raise 起点接口错误("invalid_id")
+
+    客户端 = 异步起点客户端(设备=设备, timeout=30)
+    try:
+        await 客户端._get("/argus/api/v1/userReadingProperty/userProperty",
+                          [("bookId", 书籍), ("chapterId", 章节)])
+    except 起点错误 as exc:
+        raise 起点接口错误(exc.reason, exc.detail.get("status"),
+                            exc.detail.get("result")) from None
+    finally:
+        await 客户端.close()
+
+    return {"book_id": 书籍, "chapter_id": 章节,
+            "checked_at": int(time.time()), "can_free_unlock": None}
+
+
+async def 账号登录校验(配置: Any = None) -> dict[str, Any]:
+    """用当前配置里的凭证做一次登录校验，返回账号基本信息。
+
+    任何一项与配置不符即抛错，避免把错配的凭证当成有效账号使用。
+    """
+    设备 = _从全局配置取设备(配置)
+    if 设备 is None:
+        raise 起点接口错误("missing_device")
+    if not 设备.token and not (设备.yw_guid and 设备.yw_key):
+        raise 起点接口错误("missing_credential")
+
+    客户端 = 异步起点客户端(设备=设备, timeout=30)
+    try:
+        载荷 = await 客户端._get("/argus/api/v3/user/getaccountpage", [])
+    except 起点错误 as exc:
+        raise 起点接口错误(exc.reason, exc.detail.get("status"),
+                            exc.detail.get("result")) from None
+    finally:
+        await 客户端.close()
+
+    数据 = 载荷.get("Data") or 载荷.get("data") or {}
+    基本 = 数据.get("UserBasicInfo") or 数据.get("userBasicInfo") or {}
+    if not isinstance(基本, dict) or not 基本.get("UserId"):
+        raise 起点接口错误("anonymous_session")
+    返回 = {
+        "uid": str(基本.get("UserId") or 基本.get("userId")),
+        "username": str(基本.get("NickName") or 基本.get("nickName") or ""),
+        "checked_at": int(time.time()),
+    }
+    if 返回["uid"] != 设备.uid:
+        raise 起点接口错误("identity_mismatch")
+    return 返回
