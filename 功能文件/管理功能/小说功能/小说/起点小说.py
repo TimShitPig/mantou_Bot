@@ -78,8 +78,13 @@ BOUGHT_LIST_PATH = "/argus/api/v2/subscription/getboughtchapterlist"
 
 # FOCK 头部派生用的固定盐。
 FOCK_EXTRA = b"TAOO8ZUCX129QZU5"
-# 已完整实现的 FOCK 变体标识。
-FOCK_VARIANT_A = b"34941028"
+# 三种 FOCK 变体：magic → (名称, 尾部字节数)。
+# 服务端按请求随机轮换，三种都必须能解，否则整本里会随机出现不可解章节。
+FOCK_VARIANTS = {
+    b"21123123": ("B", 16),
+    b"34941028": ("A", 8),
+    b"31932881": ("C", 0),
+}
 # 第一层 3DES 密钥派生盐（uid + qid + cid + 本串）。
 _固定密钥盐 = "2EEE1433A152E84B3756301D8FA3E69A"
 
@@ -231,31 +236,43 @@ def _解一层(payload: bytes, uid: str, qid: str, cid: str) -> Any:
     return json.loads(plain.decode("utf-8"))
 
 
-def _解fock(blob: bytes, qid: str, cid: str, keypool: str) -> tuple[str, dict[str, Any]]:
-    """解 FOCK 变体 A，返回 (正文, 诊断)。
+def _fock_header(blob: bytes, qid: str) -> tuple[bytes, bytes, int, int]:
+    """解出 FOCK 的 256 字节头，返回 (magic, 头, keypool 索引, 变体尾长)。
 
-    头部 256 字节用 ``sha256(qid + FOCK_EXTRA)`` 做 AES-CBC 解出：
+    头部用 ``sha256(qid + FOCK_EXTRA)`` 做 AES-CBC 解出：
     ``[0:8]`` magic、``[8:16]`` keypool 索引、``[16:128]`` 版本、``[128:256]`` 正文头。
-    正文用 ``sha256(pool_key + qid + cid)`` 的前 8 字节做两轮 DES-CBC。
-
-    非 A 变体不在此实现。实测变体在请求间随机轮换，同一章重发可拿到 A 型，
-    因此调用方应重试而不是在此猜测算法。
     """
     if not 264 <= len(blob) <= _MAX_CACHE_BYTES:
         raise 起点错误("invalid_fock_blob")
-
     digest = hashlib.sha256(qid.encode() + FOCK_EXTRA).digest()
     header = AES.new(digest, AES.MODE_CBC, iv=digest[:16]).decrypt(blob[:256])
-
     magic = header[:8]
-    if magic != FOCK_VARIANT_A:
-        raise 起点错误("unsupported_fock_variant", variant=magic.decode("latin1"))
-
+    变体 = FOCK_VARIANTS.get(magic)
+    if 变体 is None:
+        # 解出的 magic 不认识，说明 qid 与密文不匹配，而不是变体缺失。
+        raise 起点错误("fock_identity_mismatch", variant=magic.hex())
     token = header[8:16].rstrip(b"\0")
     if not re.fullmatch(rb"[0-9]{1,8}", token):
         raise 起点错误("invalid_fock_keypool_index")
+    return magic, header, int(token), 变体[1]
+
+
+def _解fock(blob: bytes, qid: str, cid: str, keypool: str) -> tuple[str, dict[str, Any]]:
+    """解 FOCK 正文，支持变体 A/B/C。
+
+    变体在请求间随机轮换，三种都必须实现；否则整本里会随机出现不可解章节。
+    密钥派生对三种一致：``d3 = sha256(kp16 + qid + cid)``，其中 ``kp16`` 是
+    keypool 按 17 字节切片的第 ``tok`` 片前 16 字节。
+
+    * A：``unpad(DES(d3[:8], DES(d3[:8], body)))``，尾部 8 字节
+    * B：``unpad(AES(d3, AES(d3, body)))``，尾部 16 字节
+    * C：``unpad(DES(d3[:8], AES(d3, body)[:-8]))``，无尾部
+    """
+    magic, header, index, 尾长 = _fock_header(blob, qid)
+    变体名 = FOCK_VARIANTS[magic][0]
     version = header[16:128].split(b"\0", 1)[0]
 
+    digest = hashlib.sha256(qid.encode() + FOCK_EXTRA).digest()
     try:
         pool_raw = base64.b64decode(keypool, validate=True)
         pool = unpad(AES.new(digest, AES.MODE_CBC, iv=digest[:16]).decrypt(pool_raw), 16)
@@ -263,8 +280,6 @@ def _解fock(blob: bytes, qid: str, cid: str, keypool: str) -> tuple[str, dict[s
         raise 起点错误("invalid_keypool") from None
     if not pool or (len(pool) + 1) % 17:
         raise 起点错误("invalid_keypool")
-
-    index = int(token)
     if index >= (len(pool) + 1) // 17:
         raise 起点错误("keypool_index_out_of_range")
 
@@ -273,19 +288,27 @@ def _解fock(blob: bytes, qid: str, cid: str, keypool: str) -> tuple[str, dict[s
     ).digest()
 
     head = header[128:256]
-    body = (head if head != bytes(128) else b"") + blob[256:-8]
-    if not body or len(body) % 8:
+    seg = blob[256:-尾长] if 尾长 else blob[256:]
+    body = (head if head != bytes(128) else b"") + seg
+    if not body:
         raise 起点错误("invalid_fock_body")
 
     try:
-        first = DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(body)
-        plain = unpad(DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(first), 8)
+        if 变体名 == "B":
+            plain = unpad(AES.new(key, AES.MODE_CBC, iv=key[:16]).decrypt(
+                AES.new(key, AES.MODE_CBC, iv=key[:16]).decrypt(body)), 16)
+        elif 变体名 == "C":
+            inner = AES.new(key, AES.MODE_CBC, iv=key[:16]).decrypt(body)
+            plain = unpad(DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(inner[:-8]), 8)
+        else:
+            plain = unpad(DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(
+                DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(body)), 8)
     except ValueError:
         raise 起点错误("fock_decrypt_failed") from None
 
     text = plain.decode("utf-8")
     return text, {
-        "variant": "A",
+        "variant": 变体名,
         "keypool_index": index,
         "key_version": int(version) if version.isdigit() else None,
     }
@@ -788,6 +811,41 @@ class 异步起点客户端:
             return []
         return [str(x) for x in data if str(x).isdigit()]
 
+    async def 授权章节(self, book_id: Any, catalog: list[dict[str, Any]]) -> list[str]:
+        """先算出「本账号真正能读」的章节，避免把未授权的章混进批量触发风控。
+
+        判定顺序（都不购买、不订阅，只做只读查询）：
+
+        1. 目录里 ``V=0`` 的免费章一律可读；
+        2. 已购清单 ``getboughtchapterlist`` 里的章可读；
+        3. 其余付费章不请求——这正是之前触发 ``-190021`` 的根源。
+
+        已购清单拿不到时（接口异常）退回「只请求免费章」，宁可少下也不触发风控。
+        """
+        bid = str(book_id)
+        免费 = [str(meta.get("chapter_id")) for meta in catalog
+                if meta.get("free") is True and str(meta.get("chapter_id") or "").isdigit()]
+        try:
+            已购 = set(await self.已购章节(bid))
+        except 起点错误 as exc:
+            logger.info("起点已购清单读取失败（%s），本次只下载免费章", exc.reason)
+            已购 = set()
+        if 已购:
+            logger.info("起点已购清单：%d 章", len(已购))
+        授权 = [cid for cid in 免费]
+        付费已购 = [str(meta.get("chapter_id")) for meta in catalog
+                    if meta.get("paid") is True
+                    and str(meta.get("chapter_id") or "") in 已购
+                    and str(meta.get("chapter_id") or "") not in 授权]
+        授权.extend(付费已购)
+        # 目录里 V 字段缺失的章：只有出现在已购清单里才请求。
+        未知已购 = [str(meta.get("chapter_id")) for meta in catalog
+                    if meta.get("free") is not True and meta.get("paid") is not True
+                    and str(meta.get("chapter_id") or "") in 已购
+                    and str(meta.get("chapter_id") or "") not in 授权]
+        授权.extend(未知已购)
+        return 授权
+
     async def 整本下载(self, book_id: Any, chapter_ids: Sequence[str], *,
                        rounds: int = 4, progress: Any = None) -> dict[str, Any]:
         """分批取正文，返回 ``{chapter_id: 正文}``。
@@ -840,8 +898,25 @@ class 异步起点客户端:
                         ("b", bid), ("c", ",".join(待取)), ("useImei", 0),
                     ])
                 except 起点错误 as exc:
-                    if exc.reason != "risk_control":
+                    if exc.reason not in ("risk_control", "api_error"):
                         raise
+                    if exc.reason == "api_error":
+                        # 业务码拒绝（多为个别章未购买/未授权）：整批被拒时二分，
+                        # 把真正有问题的那几章隔离出来，其它章照常取。
+                        业务码 = getattr(exc, "detail", {}).get("result")
+                        if len(待取) == 1:
+                            unauthorized.add(待取[0])
+                            logger.info("起点整本下载：单章 %s 被服务端拒绝（%s），跳过",
+                                        待取[0], 业务码)
+                            break
+                        中位 = max(1, len(待取) // 2)
+                        前半, 后半 = 待取[:中位], 待取[中位:]
+                        logger.info("起点整本下载：%d 章被服务端拒绝（%s），拆成 %d + %d 重试",
+                                    len(待取), 业务码, len(前半), len(后半))
+                        if 后半:
+                            待办.append(后半)
+                        待办.append(前半)
+                        break
                     已发批次 += 1
                     consecutive_risk += 1
                     if len(待取) == 1:
@@ -939,31 +1014,44 @@ class 异步起点客户端:
                 "risk_blocked": risk_blocked}
 
     async def _下载解包(self, blob: bytes, book_id: str, keypool: str) -> dict[str, bytes]:
-        """解 DownloadUrl（FOCK 加密的地址）并下载 ZIP。"""
-        digest = hashlib.sha256(self.设备.qimei.encode() + FOCK_EXTRA).digest()
-        header = AES.new(digest, AES.MODE_CBC, iv=digest[:16]).decrypt(blob[:256])
-        if header[:8] != FOCK_VARIANT_A:
-            raise 起点错误("unsupported_url_variant",
-                          variant=header[:8].decode("latin1"), retryable=True)
+        """解 DownloadUrl（同样是 FOCK 加密）并下载 ZIP。
 
-        token = header[8:16].rstrip(b"\0")
-        if not re.fullmatch(rb"[0-9]{1,8}", token):
-            raise 起点错误("invalid_url_keypool_index")
-        pool_raw = base64.b64decode(keypool, validate=True)
-        pool = unpad(AES.new(digest, AES.MODE_CBC, iv=digest[:16]).decrypt(pool_raw), 16)
-        index = int(token)
+        与正文共用同一套 FOCK 变体，context_id 用书号。三种变体都要支持，
+        否则整本会随机在某一批上失败。
+        """
+        qid = self.设备.qimei
+        magic, header, index, 尾长 = _fock_header(blob, qid)
+        变体名 = FOCK_VARIANTS[magic][0]
+        digest = hashlib.sha256(qid.encode() + FOCK_EXTRA).digest()
+        try:
+            pool_raw = base64.b64decode(keypool, validate=True)
+            pool = unpad(AES.new(digest, AES.MODE_CBC, iv=digest[:16]).decrypt(pool_raw), 16)
+        except (ValueError, TypeError, binascii.Error):
+            raise 起点错误("invalid_keypool") from None
+        if not pool or (len(pool) + 1) % 17:
+            raise 起点错误("invalid_keypool")
         if index >= (len(pool) + 1) // 17:
             raise 起点错误("url_keypool_index_out_of_range")
 
         key = hashlib.sha256(
-            pool[index * 17:index * 17 + 16]
-            + self.设备.qimei.encode()
-            + book_id.encode()
+            pool[index * 17:index * 17 + 16] + qid.encode() + book_id.encode()
         ).digest()
         head = header[128:256]
-        body = (head if head != bytes(128) else b"") + blob[256:-8]
-        first = DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(body)
-        url = unpad(DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(first), 8).decode("utf-8")
+        seg = blob[256:-尾长] if 尾长 else blob[256:]
+        body = (head if head != bytes(128) else b"") + seg
+        try:
+            if 变体名 == "B":
+                plain = unpad(AES.new(key, AES.MODE_CBC, iv=key[:16]).decrypt(
+                    AES.new(key, AES.MODE_CBC, iv=key[:16]).decrypt(body)), 16)
+            elif 变体名 == "C":
+                inner = AES.new(key, AES.MODE_CBC, iv=key[:16]).decrypt(body)
+                plain = unpad(DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(inner[:-8]), 8)
+            else:
+                plain = unpad(DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(
+                    DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(body)), 8)
+        except ValueError:
+            raise 起点错误("url_decrypt_failed", retryable=True) from None
+        url = plain.decode("utf-8")
 
         raw = await self._http("GET", url, headers={
             "Accept": "application/octet-stream",
@@ -979,9 +1067,10 @@ class 异步起点客户端:
                            toc_id: Any = None) -> list[dict[str, Any]]:
         """统一的整本下载入口，返回值形状与其它书源一致。
 
-        未放行的章节（未购买/风控/多端占用）不占位：只为真正取到正文的章返回
-        条目，保证生成的 TXT 连续且不出现空章。调用方可用 ``self.下载统计``
-        得知实际交付了多少章。
+        先按授权边界筛出「本账号真能读」的章节（免费 + 已购），只请求这些章；
+        未授权的付费章不发起请求——这正是之前触发 ``-190021`` 的根源。
+        未放行的章节不占位，保证生成的 TXT 连续且不出现空章。
+        调用方可用 ``self.下载统计`` 得知实际交付了多少章。
         """
         ids = [str((meta or {}).get("chapter_id") or "") for meta in catalog]
         ids = [cid for cid in ids if cid.isdigit()]
@@ -990,7 +1079,15 @@ class 异步起点客户端:
         if len(set(ids)) != len(ids):
             raise 起点错误("duplicate_chapter")
 
-        result = await self.整本下载(book_id, ids)
+        授权 = await self.授权章节(book_id, catalog)
+        if not 授权:
+            raise 起点错误("no_entitled_chapter")
+        未授权数 = len(ids) - len(授权)
+        if 未授权数:
+            logger.info("起点整本下载：%d 章无权限（未购买），不发起请求", 未授权数)
+
+        result = await self.整本下载(book_id, 授权)
+        result["skipped_unentitled"] = 未授权数
         if not result["chapters"]:
             if result["risk_blocked"]:
                 raise 起点错误("risk_control")
@@ -1641,6 +1738,7 @@ def _下载失败提示(exc: "起点错误") -> str:
     映射 = {
         "missing_device": _未配置提示,
         "risk_control": "起点风控拒绝了本次下载，请过一会儿再试；频繁重试会延长限制时间。",
+        "no_entitled_chapter": "这本书没有可读章节：目录里的章都需要购买，账号当前没有已购或免费章。",
         "incomplete_book": "这本书的章节都没能取到正文，可能需要先在起点 App 内购买，或稍后重试。",
         "batch_not_authorized": "这些章节里有未购买的，起点没有下发正文。",
         "missing_keypool": "没拿到起点的内容密钥，请检查账号是否有效。",
