@@ -1,0 +1,63 @@
+"""按一次小说交付收集阶段耗时，网盘子任务继承当前上下文。"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from time import perf_counter
+from typing import Iterator
+
+
+@dataclass
+class 交付记录:
+    网盘: str = "未确定"
+    耗时: dict[str, float] = field(default_factory=dict)
+
+    def 摘要(self) -> str:
+        主步骤 = ("生成TXT", "写入缓存", "网盘处理合计", "QQ发送")
+        字段 = [f"{名称}={self.耗时[名称]:.3f}s" for 名称 in 主步骤 if 名称 in self.耗时]
+        明细 = [f"{名称}={值:.3f}s" for 名称, 值 in self.耗时.items() if 名称 not in 主步骤]
+        if 明细:
+            字段.append("网盘明细（含子步骤）=[" + ", ".join(明细) + "]")
+        return ", ".join(字段)
+
+
+_当前记录: ContextVar[交付记录 | None] = globals().get(
+    "_当前记录", ContextVar("mantou_delivery_timing", default=None)
+)
+
+
+@contextmanager
+def 采集() -> Iterator[交付记录]:
+    记录 = 交付记录()
+    令牌 = _当前记录.set(记录)
+    try:
+        yield 记录
+    finally:
+        _当前记录.reset(令牌)
+
+
+def 设置网盘(名称: str) -> None:
+    记录 = _当前记录.get()
+    if 记录 is not None:
+        记录.网盘 = 名称 if 名称 in ("夸克网盘", "UC网盘", "百度网盘", "直接文件") else "未确定"
+
+
+@contextmanager
+def 阶段(名称: str) -> Iterator[None]:
+    记录 = _当前记录.get()
+    if 记录 is None:
+        yield
+        return
+    开始 = perf_counter()
+    try:
+        yield
+    finally:
+        记录.耗时[名称] = 记录.耗时.get(名称, 0.0) + (perf_counter() - 开始)
+
+
+def 记录排队(开始: float) -> None:
+    记录 = _当前记录.get()
+    if 记录 is not None:
+        记录.耗时["夸克排队"] = perf_counter() - 开始

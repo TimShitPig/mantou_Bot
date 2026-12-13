@@ -22,7 +22,7 @@ from 功能文件.管理功能.网盘功能.网盘Cookie import (
     读取网盘Cookie,
 )
 from 功能文件.管理功能.网盘功能 import 网盘状态
-from 功能文件.管理功能.网盘功能 import 网盘清理工具
+from 功能文件.管理功能.网盘功能 import 交付计时, 网盘清理工具
 
 基础接口地址 = "https://drive-m.quark.cn/1/clouddrive"
 默认上传目录 = "/小说机器人"
@@ -201,14 +201,20 @@ class 夸克网盘客户端:
     ) -> str:
         上传目录 = 网盘清理工具.生成每日上传目录(上传目录)
         上传锁 = 获取夸克同名上传锁(self.cookie, 上传目录, 文件名)
+        交付计时.设置网盘("夸克网盘")
+        开始排队 = time.perf_counter()
         async with 上传锁:
             # 不同文件共用账号并发额度，同名文件仍完整串行至分享确认。
             async with 获取夸克账号操作锁(self.cookie):
-                目录ID = await self.确保目录路径(上传目录)
-                文件ID = await self.上传文件(本地路径, 目录ID, 文件名, 允许同名回查=False)
+                交付计时.记录排队(开始排队)
+                with 交付计时.阶段("夸克目录"):
+                    目录ID = await self.确保目录路径(上传目录)
+                with 交付计时.阶段("夸克上传"):
+                    文件ID = await self.上传文件(本地路径, 目录ID, 文件名, 允许同名回查=False)
                 if not 文件ID:
                     raise RuntimeError("夸克网盘上传后没有返回文件ID")
-            分享链接 = await self.创建分享(文件ID, 文件名)
+            with 交付计时.阶段("夸克分享"):
+                分享链接 = await self.创建分享(文件ID, 文件名)
             if not 分享链接:
                 raise RuntimeError("夸克网盘没有返回分享链接")
             return 分享链接
@@ -499,8 +505,10 @@ class 夸克网盘客户端:
                     raise 夸克网盘请求错误("/file/update/hash", 原因="upload_file_id_missing")
             return 文件ID or await self.等待文件可见(文件名, 父目录ID, 文件大小)
 
-        ETag = await self.上传OSS单分片(路径, MD5, 上传参数)
-        await self.完成OSS单分片(ETag, 上传参数)
+        with 交付计时.阶段("OSS分片含授权"):
+            ETag = await self.上传OSS单分片(路径, MD5, 上传参数)
+        with 交付计时.阶段("OSS合并含授权"):
+            await self.完成OSS单分片(ETag, 上传参数)
         完成数据 = await self.请求JSON(
             "POST",
             "/file/upload/finish",
@@ -546,7 +554,8 @@ class 夸克网盘客户端:
             return 文件ID
         if not all(isinstance(参数.get(键), str) and 参数[键] for 键 in ("task_id", "upload_id")):
             raise 夸克网盘请求错误("/file/upload/pre", 原因="invalid_upload_response")
-        ETag = await self.上传App签名单片(路径, 参数, MD5, 文件状态.st_size)
+        with 交付计时.阶段("单片传输"):
+            ETag = await self.上传App签名单片(路径, 参数, MD5, 文件状态.st_size)
         完成数据 = await self.请求JSON("POST", "/file/upload/finish", json_data={
             "task_id": 参数["task_id"], "pds_version": "std", "fetch_file_name": True,
             # App finish 要求带引号的原始 ETag；去掉引号会触发 43001。
@@ -831,7 +840,8 @@ class 夸克网盘客户端:
         分享ID = str(返回数据.get("share_id") or "")
         任务ID = str(返回数据.get("task_id") or "")
         if 任务ID:
-            任务数据 = await self.轮询任务(任务ID)
+            with 交付计时.阶段("分享任务轮询"):
+                任务数据 = await self.轮询任务(任务ID)
             直接链接 = 提取分享链接(任务数据)
             if 直接链接:
                 return 直接链接
@@ -852,7 +862,8 @@ class 夸克网盘客户端:
                 if 异常.原因 != "query_failed":
                     raise
                 查询异常 = 异常
-        分享链接 = await self.等待分享短链接(分享ID, 文件ID)
+        with 交付计时.阶段("分享短链等待"):
+            分享链接 = await self.等待分享短链接(分享ID, 文件ID)
         if not 分享链接 and 查询异常 is not None:
             raise 查询异常
         return 分享链接
