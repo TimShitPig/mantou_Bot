@@ -1056,18 +1056,24 @@ class 异步起点客户端:
                 await asyncio.sleep(max(0.0, float(self.批量间隔)))
             await 处理一批(批)
 
-        # 解密失败是唯一会重发的情形：服务端偶发下发坏密文，重发即换发正确密文。
+        # 解密失败是唯一会重发的情形：服务端在大包请求里会给少数章下发另一种
+        # 密文形态（实测同一章单独请求时改用已知变体、可 100% 解开），重发即换发。
+        # 最多 3 轮、轮间退避：实测单轮重发仍会剩 1~2 章，两三轮基本清零。
         # 限流/无权益/业务码一律不重试（见 处理一批 的 except 分支）。
-        # 只重发一次，避免在始终失败的章上反复请求。
-        # 已经被风控阻断时不再重发：重发只会加深限制。
         if 待补 and not risk_state["blocked"]:
-            重发列表 = sorted(待补, key=lambda c: ids.index(c) if c in ids else 0)
-            待补.clear()
-            logger.info("起点整本下载：%d 章解密失败，重发一次", len(重发列表))
-            await asyncio.gather(
-                *(处理一批([cid]) for cid in 重发列表), return_exceptions=True)
+            for 轮次 in range(1, 4):
+                if not 待补 or risk_state["blocked"]:
+                    break
+                重发列表 = sorted(待补, key=lambda c: ids.index(c) if c in ids else 0)
+                待补.clear()
+                logger.info("起点整本下载：第 %d 轮重发 %d 章（解密失败）",
+                            轮次, len(重发列表))
+                await asyncio.gather(
+                    *(处理一批([cid]) for cid in 重发列表), return_exceptions=True)
+                if 待补:
+                    await asyncio.sleep(1.0 * 轮次)
             if 待补:
-                logger.warning("起点整本下载：%d 章重发后仍解密失败，放弃", len(待补))
+                logger.warning("起点整本下载：%d 章 3 轮重发后仍解密失败，放弃", len(待补))
                 unauthorized.update(待补)
         elif 待补:
             logger.warning("起点整本下载：%d 章解密失败，但已触发风控，不重发", len(待补))
