@@ -270,5 +270,54 @@
     "hint": "由插件控制台按认证 AppID 保存各机器人的管理员白名单、图床上传密码、网盘 Cookie 与上传目录、教程图片宽度及账号创建配置。请选择机器人后在其页面编辑；数据库连接、网页监听与登录账号仍为共用基础设施。小说开关、网盘账号与其他运行状态按 AppID 独立保存在 MySQL。首次使用各自继承旧业务设置一次，此后互不覆盖。",
     "default": {},
     "invisible": true
+  },
+  "qidian_account_settings": {
+    "description": "起点中文网账号与设备身份（用于整本下载；留空则起点书源不可用）",
+    "type": "object",
+    "items": {
+      "qidian_qimei": {
+        "description": "设备标识 qimei（32 位十六进制，与账号绑定）",
+        "type": "string",
+        "default": "",
+        "invisible": true
+      },
+      "qidian_uid": {
+        "description": "起点账号 UID（纯数字）",
+        "type": "string",
+        "default": "",
+        "invisible": true
+      },
+      "qidian_token": {
+        "description": "登录令牌 cmfuToken",
+        "type": "string",
+        "default": "",
+        "invisible": true
+      },
+      "qidian_yw_guid": {
+        "description": "ywguid",
+        "type": "string",
+        "default": "",
+        "invisible": true
+      },
+      "qidian_yw_key": {
+        "description": "ywkey",
+        "type": "string",
+        "default": "",
+        "invisible": true
+      },
+      "qidian_model": {
+        "description": "设备型号 model",
+        "type": "string",
+        "default": "PGBM10",
+        "invisible": true
+      },
+      "qidian_android_version": {
+        "description": "Android 版本",
+        "type": "string",
+        "default": "15",
+        "invisible": true
+      }
+    },
+    "invisible": true
   }
 }

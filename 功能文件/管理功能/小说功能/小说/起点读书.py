@@ -1,0 +1,1119 @@
+"""起点中文网（App 协议）客户端与下载入口。
+
+复用疯狂追书小说的异步调度、进度回调与文件生成流程。本模块只负责
+起点自身的协议细节：
+
+* QDInfo / QDSign 请求头构造
+* 整本批量内容接口 ``getcontentbatch``（一次请求取全部章节，返回单个 ZIP）
+* 分层解密：3DES 一次层 + FOCK 变体 A 层
+* 容器尾部解析（容忍 1KiB 块填充与图文混排多段 JSON）
+
+与其它书源一致，本客户端不修改任何全局会话或跨平台参数。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import hashlib
+import hmac
+import io
+import json
+import logging
+import re
+import secrets
+import struct
+import time
+import zipfile
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator, Mapping, Sequence
+from urllib.parse import quote, urlencode
+
+try:
+    from astrbot.api import logger
+except ImportError:  # pragma: no cover - 允许脱离 AstrBot 单独运行
+    logger = logging.getLogger(__name__)
+
+try:
+    from Crypto.Cipher import AES, DES, DES3
+    from Crypto.Util.Padding import pad, unpad
+except ImportError as exc:  # pragma: no cover
+    raise ImportError("起点书源需要 pycryptodome：pip install pycryptodome") from exc
+
+from 功能文件.管理功能.小说功能.小说 import 疯狂追书小说
+
+FkzsError = 疯狂追书小说.FkzsError
+提取疯狂追书书籍编号 = 疯狂追书小说.提取疯狂追书书籍编号
+生成疯狂追书小说文件内容 = 疯狂追书小说.生成疯狂追书小说文件内容
+
+
+# --------------------------------------------------------------------------
+# 协议常量
+# --------------------------------------------------------------------------
+
+GATEWAY = "https://druidv6.if.qidian.com"
+
+# 整本内容批量接口；一次传入全部章号，服务端返回单个 ZIP。
+BATCH_CONTENT_PATH = "/argus/newapi/v2/bookcontent/getcontentbatch"
+# 内容密钥池接口。
+CONTENT_KEY_PATH = "/argus/api/v4/bookcontent/getkey"
+# 目录接口。
+TOC_PATH = "/argus/api/v3/chapterlist/chapterlist"
+# 书籍详情。
+BOOK_DETAIL_PATH = "/argus/api/v3/bookdetail/get"
+# 搜索。
+SEARCH_PATH = "/argus/api/v3/booksearch/searchbooks"
+# 已购章节列表（用于精确判断授权边界）。
+BOUGHT_LIST_PATH = "/argus/api/v2/subscription/getboughtchapterlist"
+
+# FOCK 头部派生用的固定盐。
+FOCK_EXTRA = b"TAOO8ZUCX129QZU5"
+# 已完整实现的 FOCK 变体标识。
+FOCK_VARIANT_A = b"34941028"
+# 第一层 3DES 密钥派生盐（uid + qid + cid + 本串）。
+_固定密钥盐 = "2EEE1433A152E84B3756301D8FA3E69A"
+
+# 容器：尾部允许的最大 JSON 段数（图文混排章节会超过 3 段）。
+_MAX_TRAILER_FIELDS = 64
+_MAX_CACHE_BYTES = 32 * 1024 * 1024
+
+# 协议固定密钥：与 App 7.9.484 观测值一致，用于 QDInfo / QDSign 的 3DES。
+_信息KEY = b"0821CAAD409B84020821CAAD"
+_签名KEY = b"{1dYgqE)h9,R)hKqEcv4]k[h"
+_签名IV = bytes.fromhex("47b4c2b3a4e8bb65")
+# APK 签名证书 MD5，参与 QDSign 明文第 9 段。
+_证书MD5 = "f189adc92b816b3e9da29ea304d4a7e4"
+_pad = pad
+
+
+class 起点错误(FkzsError):
+    """起点协议错误，沿用统一的可重试语义。
+
+    ``reason`` 用于日志与分支判断，``retryable`` 决定调度层是否重排该章。
+    """
+
+    def __init__(self, reason: str, *, retryable: bool = False,
+                 retry_after: float = 0.0, **detail: Any) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.retryable = retryable
+        self.retry_after = retry_after
+        self.detail = detail
+
+    def __str__(self) -> str:
+        if not self.detail:
+            return self.reason
+        extra = ", ".join(f"{k}={v}" for k, v in self.detail.items())
+        return f"{self.reason} ({extra})"
+
+
+# --------------------------------------------------------------------------
+# 容器解析
+# --------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class _容器:
+    header_bytes: int
+    payload: bytes
+    total_bytes: int
+    trailer_bytes: int | None = None
+
+
+def _解析容器(raw: bytes) -> _容器:
+    """解析 ``.qd`` 容器，返回密文区。
+
+    支持两种头部：``flag=0``（8 字节）与 ``flag=64``（72 字节，含 64 字节元数据）。
+    密文长度由头部前 4 字节声明，必须为正且 8 字节对齐。
+
+    密文之后可能是若干「长度前缀 JSON」字段组成的尾部。普通章节为 3 段，
+    图文混排章节会追加 Blocks/Resources 列表，因此循环读取而不是固定 3 次。
+    文件末尾可能还有 1KiB 块对齐留下的填充，一并容忍。
+    """
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        raise 起点错误("cache_not_bytes")
+    data = bytes(raw)
+    if len(data) > _MAX_CACHE_BYTES:
+        raise 起点错误("cache_too_large")
+    if len(data) < 24:
+        raise 起点错误("cache_too_short")
+
+    flag = struct.unpack_from("<I", data, 0)[0]
+    if flag == 0:
+        header = 8
+    elif flag == 64:
+        header = 72
+        if len(data) < header + 16:
+            raise 起点错误("cache_too_short")
+    else:
+        raise 起点错误("unsupported_container_flag")
+
+    length = struct.unpack_from("<I", data, header - 4)[0]
+    if length == 0 or length % 8:
+        raise 起点错误("invalid_ciphertext_length")
+
+    end = header + length + 16
+    if end > len(data):
+        raise 起点错误("ciphertext_exceeds_container")
+
+    trailer = None
+    if end != len(data):
+        offset = header + length
+        try:
+            for _ in range(_MAX_TRAILER_FIELDS):
+                if offset >= len(data):
+                    break
+                if offset + 4 > len(data):
+                    raise ValueError
+                count = struct.unpack_from("<I", data, offset)[0]
+                offset += 4
+                if count > 1024 * 1024 or offset + count > len(data):
+                    raise ValueError
+                if count:
+                    item = json.loads(data[offset:offset + count].decode("utf-8"))
+                    if item is not None and not isinstance(item, (dict, list)):
+                        raise ValueError
+                offset += count
+        except (ValueError, UnicodeError, struct.error):
+            raise 起点错误("invalid_chapter_trailer") from None
+        if offset > len(data):
+            raise 起点错误("invalid_chapter_trailer")
+        end = offset
+        trailer = end - header - length
+
+    return _容器(header_bytes=header, payload=data[header:header + length],
+                 total_bytes=end, trailer_bytes=trailer)
+
+
+# --------------------------------------------------------------------------
+# 分层解密
+# --------------------------------------------------------------------------
+
+def _派生密钥(uid: str, qid: str, cid: str) -> tuple[bytes, bytes]:
+    """第一层 3DES 的双轮密钥。
+
+    与 App 一致：消息为 ``uid + qid + cid + FIXED_KEY``；
+    外层 key 用 qid 做 HMAC-SHA1，内层 key 用 uid 对「外层key+qid」做 HMAC-MD5，
+    各取 24 字节 Base64。解密顺序是先内层后外层。
+    """
+    message = (uid + qid + cid + _固定密钥盐).encode("utf-8")
+    outer = base64.b64encode(hmac.new(qid.encode(), message, hashlib.sha1).digest())[:24]
+    inner = base64.b64encode(
+        hmac.new(uid.encode(), outer + qid.encode(), hashlib.md5).digest()
+    )[:24]
+    return outer, inner
+
+
+def _解一层(payload: bytes, uid: str, qid: str, cid: str) -> Any:
+    outer, inner = _派生密钥(uid, qid, cid)
+    mid = unpad(DES3.new(inner, DES3.MODE_CBC, b"\x00" * 8).decrypt(payload), 8)
+    plain = unpad(DES3.new(outer, DES3.MODE_CBC, b"\x00" * 8).decrypt(mid), 8)
+    return json.loads(plain.decode("utf-8"))
+
+
+def _解fock(blob: bytes, qid: str, cid: str, keypool: str) -> tuple[str, dict[str, Any]]:
+    """解 FOCK 变体 A，返回 (正文, 诊断)。
+
+    头部 256 字节用 ``sha256(qid + FOCK_EXTRA)`` 做 AES-CBC 解出：
+    ``[0:8]`` magic、``[8:16]`` keypool 索引、``[16:128]`` 版本、``[128:256]`` 正文头。
+    正文用 ``sha256(pool_key + qid + cid)`` 的前 8 字节做两轮 DES-CBC。
+
+    非 A 变体不在此实现。实测变体在请求间随机轮换，同一章重发可拿到 A 型，
+    因此调用方应重试而不是在此猜测算法。
+    """
+    if not 264 <= len(blob) <= _MAX_CACHE_BYTES:
+        raise 起点错误("invalid_fock_blob")
+
+    digest = hashlib.sha256(qid.encode() + FOCK_EXTRA).digest()
+    header = AES.new(digest, AES.MODE_CBC, iv=digest[:16]).decrypt(blob[:256])
+
+    magic = header[:8]
+    if magic != FOCK_VARIANT_A:
+        raise 起点错误("unsupported_fock_variant", variant=magic.decode("latin1"))
+
+    token = header[8:16].rstrip(b"\0")
+    if not re.fullmatch(rb"[0-9]{1,8}", token):
+        raise 起点错误("invalid_fock_keypool_index")
+    version = header[16:128].split(b"\0", 1)[0]
+
+    try:
+        pool_raw = base64.b64decode(keypool, validate=True)
+        pool = unpad(AES.new(digest, AES.MODE_CBC, iv=digest[:16]).decrypt(pool_raw), 16)
+    except (ValueError, TypeError, binascii.Error):
+        raise 起点错误("invalid_keypool") from None
+    if not pool or (len(pool) + 1) % 17:
+        raise 起点错误("invalid_keypool")
+
+    index = int(token)
+    if index >= (len(pool) + 1) // 17:
+        raise 起点错误("keypool_index_out_of_range")
+
+    key = hashlib.sha256(
+        pool[index * 17:index * 17 + 16] + qid.encode() + cid.encode()
+    ).digest()
+
+    head = header[128:256]
+    body = (head if head != bytes(128) else b"") + blob[256:-8]
+    if not body or len(body) % 8:
+        raise 起点错误("invalid_fock_body")
+
+    try:
+        first = DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(body)
+        plain = unpad(DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(first), 8)
+    except ValueError:
+        raise 起点错误("fock_decrypt_failed") from None
+
+    text = plain.decode("utf-8")
+    return text, {
+        "variant": "A",
+        "keypool_index": index,
+        "key_version": int(version) if version.isdigit() else None,
+    }
+
+
+def 解qd(raw: bytes, *, uid: str, qid: str, cid: str, keypool: str | None) -> dict[str, Any]:
+    """完整解开一个 ``.qd``，返回 ``{"status", "success", "content", ...}``。
+
+    失败只返回状态，不抛异常，便于批量处理后统计与重试。
+    """
+    结果: dict[str, Any] = {"status": "error:unprocessed", "success": False,
+                            "content": "", "characters": 0}
+    try:
+        容器 = _解析容器(raw)
+    except 起点错误 as exc:
+        结果["status"] = "error:container"
+        结果["error"] = str(exc)
+        return 结果
+
+    try:
+        payload = _解一层(容器.payload, uid, qid, cid)
+    except (ValueError, UnicodeError, TypeError):
+        结果["status"] = "error:layer1"
+        return 结果
+    if not isinstance(payload, dict):
+        结果["status"] = "unsupported:payload"
+        return 结果
+
+    # 两种等价外形：{"Content": str} 或 {"code":0,"type":N,"content": str}
+    if isinstance(payload.get("Content"), str):
+        结果.update(success=True, status="ok", content=payload["Content"],
+                    characters=len(payload["Content"]), kind="plain")
+        return 结果
+
+    if "content" not in payload or "type" not in payload:
+        结果["status"] = "unsupported:payload"
+        return 结果
+    if payload.get("code") not in (0, None):
+        结果["status"] = "error:content_code"
+        return 结果
+
+    try:
+        blob = base64.b64decode(payload["content"], validate=True)
+    except (ValueError, binascii.Error):
+        结果["status"] = "error:content_base64"
+        return 结果
+
+    if payload["type"] == 0:
+        try:
+            text = blob.decode("utf-8")
+        except UnicodeError:
+            结果["status"] = "error:content_utf8"
+            return 结果
+        结果.update(success=True, status="ok", content=text,
+                    characters=len(text), kind="type0")
+        return 结果
+
+    if keypool is None:
+        结果["status"] = "error:missing_keypool"
+        return 结果
+    try:
+        text, diag = _解fock(blob, qid=qid, cid=cid, keypool=keypool)
+    except 起点错误 as exc:
+        结果["status"] = "unsupported:fock" if "variant" in str(exc) else "error:fock"
+        结果["error"] = str(exc)
+        return 结果
+
+    if not text.strip():
+        结果["status"] = "unsupported:empty"
+        return 结果
+    结果.update(success=True, status="ok", content=text, characters=len(text),
+                kind="fock", fock=diag)
+    return 结果
+
+
+# --------------------------------------------------------------------------
+# 设备身份与请求签名
+# --------------------------------------------------------------------------
+
+@dataclass(slots=True)
+class 起点设备:
+    """一份自洽的起点设备身份。
+
+    ``imei`` 是 QDInfo 第 14/18 段的字段名，并非真实 IMEI；服务端要求它与
+    ``qimei`` 完全一致，填成 android_id 会被判为身份不自洽而不发放权益。
+    """
+
+    qimei: str
+    uid: str
+    model: str = "PGBM10"
+    version: str = "7.9.484"
+    version_code: str = "2016"
+    channel: str = "10000421"
+    android_version: str = "15"
+    app_id: str = "12"
+    platform: str = "1"
+    cert_md5: str = _证书MD5
+    width: int = 1080
+    height: int = 1920
+    token: str = ""
+    yw_guid: str = ""
+    yw_key: str = ""
+    extra_cookies: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def imei(self) -> str:
+        return self.qimei
+
+
+def _签名字符串(params: Sequence[tuple[str, Any]]) -> str:
+    """按键小写后的字典序拼出参与签名的查询串。
+
+    键统一转小写并按小写排序；值使用解码后的原始字符串，由传输层负责编码一次。
+    """
+    pairs = [(str(k).lower(), str(v)) for k, v in params]
+    keys = [k for k, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise 起点错误("duplicate_param")
+    return "&".join(f"{k}={v}" for k, v in sorted(pairs, key=lambda p: p[0]))
+
+
+def _签名(params: Sequence[tuple[str, Any]], ts: str, 设备: 起点设备) -> str:
+    """QDSign：9 段明文 ``|`` 拼接后 3DES-CBC 加密，前置 IV 再按 60 字符分组。
+
+    明文顺序固定为：``zce|时间戳|uid|imei|平台|版本|标志|参数MD5|证书MD5``。
+    参数 MD5 取自 ``_签名字符串`` 的结果，因此与调用方传入顺序无关。
+    """
+    query = _签名字符串(params)
+    params_md5 = hashlib.md5(query.encode("utf-8")).hexdigest()
+    plain = "|".join((
+        "zce", str(ts), str(设备.uid), str(设备.imei),
+        "1", 设备.version, "0", params_md5, 设备.cert_md5,
+    )).encode("utf-8")
+    encrypted = DES3.new(_签名KEY, DES3.MODE_CBC, iv=_签名IV).encrypt(_pad(plain, 8))
+    encoded = base64.b64encode(_签名IV + encrypted).decode("ascii")
+    return " ".join(encoded[i:i + 60] for i in range(0, len(encoded), 60))
+
+
+def _qd_info(设备: 起点设备, ts: str) -> str:
+    """构造 QDInfo：20 段明文 ``|`` 拼接后 3DES-CBC 加密再 Base64。
+
+    第 14 段（0-based）与第 18 段都必须等于 ``qimei``；这两段就是服务端用来
+    校验身份自洽性的字段，填错会被判为身份不自洽而不发放阅读权益。
+    """
+    values = [
+        设备.qimei,            # 0  qimei
+        设备.version,          # 1
+        str(设备.width),       # 2
+        str(设备.height),      # 3
+        设备.channel,          # 4
+        设备.app_id,           # 5
+        设备.platform,         # 6
+        设备.model,            # 7
+        设备.version_code,     # 8
+        设备.channel,          # 9
+        "4",                   # 10
+        str(设备.uid),         # 11
+        str(ts),               # 12
+        "0",                   # 13
+        设备.imei,             # 14 必须 = qimei
+        "",                    # 15
+        "",                    # 16
+        "",                    # 17
+        设备.imei,             # 18 必须 = qimei
+        "1",                   # 19
+    ]
+    plain = "|".join(values).encode("utf-8")
+    raw = DES3.new(_信息KEY, DES3.MODE_CBC, iv=bytes(8)).encrypt(_pad(plain, 8))
+    return base64.b64encode(raw).decode("ascii")
+
+
+class 异步起点客户端:
+    """起点 App 协议客户端。
+
+    与 ``AsyncFkzsClient`` 保持相同的对外形状（``search`` / ``get_book`` /
+    ``get_catalog`` / ``download_all`` / ``close``），便于走统一的下载调度。
+    """
+
+    platform_name = "起点"
+    worker_prefix = "mantou-qidian"
+    concurrency = 2
+    timeout = 60.0
+
+    搜索关键词上限 = 30
+
+    def __init__(self, *, 设备: 起点设备, concurrency: int = 2,
+                 timeout: float = 60.0, session: Any = None) -> None:
+        self.设备 = 设备
+        self.concurrency = max(1, int(concurrency))
+        self.timeout = float(timeout)
+        self._session = session
+        self.stats: dict[str, int] = {"http_429": 0, "http_5xx": 0, "retries": 0}
+        self._keypool_cache: dict[str, dict[str, Any]] = {}
+        self._circuit_open = False
+
+    async def __aenter__(self) -> "异步起点客户端":
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        await self.close()
+
+    async def close(self) -> None:
+        session = self._session
+        self._session = None
+        if session is not None:
+            try:
+                await session.close()
+            except Exception:
+                pass
+
+    # -- HTTP -------------------------------------------------------------
+
+    async def _http(self, method: str, url: str, *, params: Any = None,
+                    data: Any = None, headers: Mapping[str, str] | None = None,
+                    allow_redirects: bool = False, limit: int = 64 * 1024 * 1024) -> bytes:
+        session = self._session
+        if session is None:
+            try:
+                import aiohttp
+            except ImportError:  # pragma: no cover
+                raise 起点错误("aiohttp_missing") from None
+            session = aiohttp.ClientSession()
+            self._session = session
+        try:
+            async with session.request(
+                method, url, params=params, data=data, headers=headers,
+                timeout=self.timeout, allow_redirects=allow_redirects,
+            ) as response:
+                status = response.status
+                if status == 429:
+                    self.stats["http_429"] += 1
+                    raise 起点错误("http_429", retryable=True, retry_after=2.0)
+                if status >= 500:
+                    self.stats["http_5xx"] += 1
+                    raise 起点错误("http_5xx", retryable=True)
+                # 202/401/402/403 是起点的验证或风控信号：不可重试，需人工介入。
+                if status in (202, 401, 402, 403):
+                    self._circuit_open = True
+                    raise 起点错误("http_challenge", status=status, retryable=False)
+                if status not in (200, 206):
+                    raise 起点错误("http_error", status=status)
+                body = await response.read()
+                if len(body) > limit:
+                    raise 起点错误("response_too_large")
+                return body
+        except 起点错误:
+            raise
+        except asyncio.TimeoutError:
+            raise 起点错误("timeout", retryable=True) from None
+        except Exception as exc:
+            raise 起点错误("network_error", detail=type(exc).__name__) from None
+
+    def _headers(self, params: Sequence[tuple[str, Any]], *, form: bool = False) -> dict[str, str]:
+        设备 = self.设备
+        ts = str(int(time.time() * 1000))
+        info = _qd_info(设备, ts)
+        # Cookie 里的 QDInfo / appId / areaId / lang / mode 都是服务端要求项，
+        # 缺少任一项会被判为非法客户端（HTTP 402）。
+        cookie = [
+            f"QDInfo={info}", f"appId={设备.app_id}",
+            "areaId=30", "lang=cn", "mode=normal",
+        ]
+        cookie.append(f"qid={设备.imei}")
+        cookie.append(f"qidth={设备.imei}")
+        if 设备.token:
+            cookie.append(f"cmfuToken={设备.token}")
+        if 设备.yw_guid and 设备.yw_key:
+            cookie.append(f"ywguid={设备.yw_guid}")
+            cookie.append(f"ywkey={设备.yw_key}")
+        for k, v in 设备.extra_cookies.items():
+            cookie.append(f"{k}={v}")
+        headers = {
+            "QDInfo": info,
+            "QDSign": _签名(params, ts, 设备),
+            "tstamp": ts,
+            "Cookie": "; ".join(cookie) + ";",
+            "User-Agent": (
+                f"QDReaderAndroid/{设备.version}/{设备.version_code}/{设备.channel} "
+                f"(Android {设备.android_version}; {设备.model})"
+            ),
+            "Accept": "application/json",
+        }
+        if form:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        return headers
+
+    async def _get(self, path: str, params: Sequence[tuple[str, Any]], *,
+                   attempts: int = 3) -> dict[str, Any]:
+        if self._circuit_open:
+            raise 起点错误("circuit_open", retryable=False)
+        last: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                body = await self._http("GET", GATEWAY + path, params=list(params),
+                                        headers=self._headers(params))
+                payload = json.loads(body.decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise 起点错误("invalid_json")
+                result = payload.get("Result", payload.get("result"))
+                if result != 0:
+                    # -190021 是风控拒绝，不可在短时间内重试。
+                    if result in (-190021, -190020):
+                        raise 起点错误("risk_control", result=result, retryable=False)
+                    raise 起点错误("api_error", result=result,
+                                   message=str(payload.get("Message") or "")[:120])
+                return payload
+            except 起点错误 as exc:
+                last = exc
+                if not getattr(exc, "retryable", False):
+                    raise
+                await asyncio.sleep(0.6 * (attempt + 1))
+        raise last or 起点错误("request_failed")
+
+    async def _post(self, path: str, params: Sequence[tuple[str, Any]], *,
+                    attempts: int = 3) -> dict[str, Any]:
+        if self._circuit_open:
+            raise 起点错误("circuit_open", retryable=False)
+        last: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                body = await self._http("POST", GATEWAY + path, data=list(params),
+                                        headers=self._headers(params, form=True))
+                payload = json.loads(body.decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise 起点错误("invalid_json")
+                result = payload.get("Result", payload.get("result"))
+                if result != 0:
+                    if result in (-190021, -190020):
+                        raise 起点错误("risk_control", result=result, retryable=False)
+                    raise 起点错误("api_error", result=result,
+                                   message=str(payload.get("Message") or "")[:120])
+                return payload
+            except 起点错误 as exc:
+                last = exc
+                if not getattr(exc, "retryable", False):
+                    raise
+                await asyncio.sleep(0.6 * (attempt + 1))
+        raise last or 起点错误("request_failed")
+
+    # -- 业务接口 ---------------------------------------------------------
+
+    async def search(self, keyword: str, page: int = 1, page_size: int = 20) -> dict[str, Any]:
+        keyword = str(keyword or "").strip()
+        if not keyword:
+            return {"items": [], "total": 0}
+        size = max(1, min(int(page_size), self.搜索关键词上限))
+        payload = await self._get(SEARCH_PATH, [
+            ("keyword", keyword), ("pageIndex", page), ("pageSize", size),
+        ])
+        data = payload.get("Data") or payload.get("data") or {}
+        # 搜索结果同时含两处：Data.CardList 里是完整书卡（含字数/章节数/评分/人气），
+        # 顶层另有精简书籍列表。优先用书卡补全字段。
+        cards = _收集卡片书籍(data.get("CardList") or data.get("cardList") or [])
+        卡片索引: dict[str, dict[str, Any]] = {}
+        for card in cards:
+            bid = str(card.get("BookId") or card.get("book_id") or "")
+            if bid:
+                卡片索引.setdefault(bid, card)
+
+        精简 = _收集卡片书籍(data) if not 卡片索引 else []
+        候选 = list(卡片索引.values()) if 卡片索引 else 精简
+
+        items = []
+        for book in 候选:
+            bid = str(book.get("BookId") or book.get("book_id") or book.get("bookId") or "")
+            title = book.get("BookName") or book.get("title") or book.get("bookName")
+            if not bid or not title:
+                continue
+            items.append({
+                "book_id": bid,
+                "title": str(title),
+                "author": str(book.get("AuthorName") or book.get("author") or "未知"),
+                "intro": str(book.get("Description") or book.get("description") or ""),
+                "word_count": _正整数(book.get("WordsCount") or book.get("word_count")),
+                "chapter_count": _正整数(book.get("SectionCount") or book.get("chapter_count")),
+                "status": str(book.get("ActionStatusString") or book.get("status") or ""),
+                "category": str(book.get("CategoryName") or ""),
+                "sub_category": str(book.get("SubCategoryName") or ""),
+                "score": _小数字(book.get("Rate") or book.get("score")),
+                "heat": str(book.get("ExtValues") or ""),
+                "url": "",
+            })
+            if len(items) >= size:
+                break
+        return {"items": items, "total": len(items)}
+
+    async def get_book(self, book_id: Any) -> dict[str, Any]:
+        bid = str(book_id).strip()
+        if not re.fullmatch(r"[1-9][0-9]*", bid):
+            raise 起点错误("invalid_book_id")
+        payload = await self._get(BOOK_DETAIL_PATH, [("bookId", bid)])
+        data = payload.get("Data") or payload.get("data") or {}
+        # 书籍主信息在 BaseBookInfo（含 BookName/WordsCount/BookStatus/CategoryName），
+        # 作者信息在 AuthorInfo，字段名是 Author 而不是 AuthorName。
+        book = data.get("BaseBookInfo") or data.get("BookInfo") or data
+        author_info = data.get("AuthorInfo") or {}
+        if not isinstance(book, dict):
+            raise 起点错误("invalid_book_payload")
+        author = (author_info.get("Author")
+                  or book.get("AuthorName") or book.get("Author") or "未知")
+        words = (book.get("WordsCount") or book.get("WordCount")
+                 or book.get("WordsCnt") or book.get("wordsCount"))
+        # 详情接口不返回章节总数，只有目录接口才知道；这里保留可空，
+        # 由调用方按需用 get_catalog 的结果补。
+        chapters_total = (book.get("TotalChapterNum") or book.get("ChapterCount")
+                          or book.get("SectionCount") or book.get("chapterCount"))
+        return {
+            "book_id": bid,
+            "title": str(book.get("BookName") or book.get("bookName") or f"起点小说{bid}"),
+            "author": str(author),
+            "intro": str(book.get("Description") or book.get("description") or ""),
+            "word_count": _正整数(words),
+            "chapter_count": _正整数(chapters_total),
+            "status": str(book.get("BookStatus") or book.get("ActionStatus") or ""),
+            "category": str(book.get("CategoryName") or ""),
+            "author_level": str(author_info.get("AuthorLevel") or ""),
+            "author_id": str(author_info.get("AuthorId") or ""),
+        }
+
+    async def get_catalog(self, book_id: Any, toc_id: Any = None) -> list[dict[str, Any]]:
+        bid = str(book_id).strip()
+        if not re.fullmatch(r"[1-9][0-9]*", bid):
+            raise 起点错误("invalid_book_id")
+        payload = await self._get(TOC_PATH, [("bookId", bid)])
+        data = payload.get("Data") or payload.get("data") or {}
+        # 章节在 Data.Chapters 顶层（不按卷嵌套），字段为缩写：
+        # C=章号, N=章名, W=字数, Vc=卷号, END=是否卷末。
+        chapters = data.get("Chapters") or data.get("chapters") or []
+        catalog: list[dict[str, Any]] = []
+        for chapter in chapters:
+            if not isinstance(chapter, dict):
+                continue
+            cid = chapter.get("C") or chapter.get("ChapterId") or chapter.get("chapterId")
+            if cid is None or int(cid) <= 0:
+                continue  # -10000 等负值是版权信息占位，不是正文
+            catalog.append({
+                "book_id": bid,
+                "chapter_id": str(cid),
+                "title": str(chapter.get("N") or chapter.get("ChapterName") or cid),
+                "free": not bool(chapter.get("O")),
+                "word_count": chapter.get("W"),
+                "volume": chapter.get("Vc"),
+            })
+        if not catalog:
+            raise 起点错误("empty_catalog")
+        return catalog
+
+    async def 获取密钥池(self, book_id: Any) -> dict[str, Any]:
+        bid = str(book_id)
+        cached = self._keypool_cache.get(bid)
+        if cached is not None:
+            return cached
+        payload = await self._get(CONTENT_KEY_PATH, [("bookId", bid)])
+        data = payload.get("Data") or payload.get("data") or {}
+        keypool = (data.get("KeyPool") or data.get("keypool")
+                   or data.get("Key") or data.get("key"))
+        if not isinstance(keypool, str) or not keypool:
+            raise 起点错误("missing_keypool")
+        result = {"keypool": keypool,
+                  "key_version": (data.get("KeyVersion") or data.get("keyVersion"))}
+        self._keypool_cache[bid] = result
+        return result
+
+    async def 已购章节(self, book_id: Any) -> list[str]:
+        bid = str(book_id)
+        payload = await self._get(BOUGHT_LIST_PATH, [("bookId", bid)])
+        data = payload.get("Data")
+        if not isinstance(data, list):
+            return []
+        return [str(x) for x in data if str(x).isdigit()]
+
+    async def 整本下载(self, book_id: Any, chapter_ids: Sequence[str], *,
+                       rounds: int = 4) -> dict[str, Any]:
+        """一次请求取全部章节，返回 ``{chapter_id: 正文}``。
+
+        服务端对超大包会随机返回少量非 A 型 FOCK 变体，这些章在下一轮请求中
+        通常即可拿到 A 型，因此按轮补齐而不是在单轮内强行解密。
+
+        批量里混入未授权章节会触发风控（Result=-190021），故调用方应先确定
+        授权边界；这里对风控直接抛出，不做重试。
+        """
+        bid = str(book_id).strip()
+        ids = [str(x) for x in chapter_ids if str(x).isdigit()]
+        requested = list(ids)
+        if not ids:
+            raise 起点错误("empty_chapter_list")
+        keypool = (await self.获取密钥池(bid)).get("keypool")
+        if not isinstance(keypool, str) or not keypool:
+            raise 起点错误("missing_keypool")
+
+        collected: dict[str, str] = {}
+        attempts_left = max(1, rounds) * 2
+        round_index = 0
+        while attempts_left > 0 and ids:
+            attempts_left -= 1
+            round_index += 1
+            payload = await self._post(BATCH_CONTENT_PATH, [
+                ("b", bid), ("c", ",".join(ids)), ("useImei", 0),
+            ])
+            data = payload.get("Data") or payload.get("data") or {}
+            status_list = data.get("DownloadChapters") or data.get("downloadChapters") or []
+            # 少数章节可能因风控或多端占用暂时返回 Status=0，与永久无权限不同。
+            # 这类章从本轮请求中剔除后立即重试，不占用「补齐轮」的次数。
+            denied = [int(item.get("ChapterId", 0)) for item in status_list
+                      if isinstance(item, dict) and int(item.get("Status", 0)) != 1]
+            denied_set = {str(x) for x in denied if x > 0}
+            if denied_set:
+                ids = [cid for cid in ids if cid not in denied_set]
+                logger.info("起点整本下载：%d 章暂未放行，已剔除后重试", len(denied_set))
+                if not ids:
+                    break
+                await asyncio.sleep(0.6)
+                continue
+
+            url = data.get("DownloadUrl") or data.get("downloadUrl")
+            if not isinstance(url, str) or not url:
+                raise 起点错误("missing_download_url")
+            blob = base64.b64decode(url)
+            archive = await self._下载解包(blob, bid, keypool)
+
+            added = 0
+            for name, raw in archive.items():
+                cid = _从文件名取章号(name)
+                if cid is None or cid in collected:
+                    continue
+                r = 解qd(raw, uid=self.设备.uid, qid=self.设备.qimei,
+                         cid=cid, keypool=keypool)
+                if r["success"]:
+                    collected[cid] = r["content"]
+                    added += 1
+
+            logger.info("起点整本下载：第 %d 轮，新增 %d，累计 %d/%d",
+                        round_index, added, len(collected), len(requested))
+            if len(collected) >= len(requested):
+                break
+            await asyncio.sleep(0.6)
+
+        missing = [cid for cid in requested if cid not in collected]
+        return {"chapters": collected, "missing": missing,
+                "total": len(requested), "success_count": len(collected)}
+
+    async def _下载解包(self, blob: bytes, book_id: str, keypool: str) -> dict[str, bytes]:
+        """解 DownloadUrl（FOCK 加密的地址）并下载 ZIP。"""
+        digest = hashlib.sha256(self.设备.qimei.encode() + FOCK_EXTRA).digest()
+        header = AES.new(digest, AES.MODE_CBC, iv=digest[:16]).decrypt(blob[:256])
+        if header[:8] != FOCK_VARIANT_A:
+            raise 起点错误("unsupported_url_variant",
+                          variant=header[:8].decode("latin1"), retryable=True)
+
+        token = header[8:16].rstrip(b"\0")
+        if not re.fullmatch(rb"[0-9]{1,8}", token):
+            raise 起点错误("invalid_url_keypool_index")
+        pool_raw = base64.b64decode(keypool, validate=True)
+        pool = unpad(AES.new(digest, AES.MODE_CBC, iv=digest[:16]).decrypt(pool_raw), 16)
+        index = int(token)
+        if index >= (len(pool) + 1) // 17:
+            raise 起点错误("url_keypool_index_out_of_range")
+
+        key = hashlib.sha256(
+            pool[index * 17:index * 17 + 16]
+            + self.设备.qimei.encode()
+            + book_id.encode()
+        ).digest()
+        head = header[128:256]
+        body = (head if head != bytes(128) else b"") + blob[256:-8]
+        first = DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(body)
+        url = unpad(DES.new(key[:8], DES.MODE_CBC, iv=key[:8]).decrypt(first), 8).decode("utf-8")
+
+        raw = await self._http("GET", url, headers={
+            "Accept": "application/octet-stream",
+            "User-Agent": self._headers([])["User-Agent"],
+        }, limit=_MAX_CACHE_BYTES)
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                return {info.filename: archive.read(info) for info in archive.infolist()}
+        except zipfile.BadZipFile:
+            raise 起点错误("bad_zip", retryable=True) from None
+
+    async def download_all(self, book_id: Any, catalog: list[dict[str, Any]], *,
+                           toc_id: Any = None) -> list[dict[str, Any]]:
+        """统一的整本下载入口，返回值形状与其它书源一致。"""
+        ids = [str((meta or {}).get("chapter_id") or "") for meta in catalog]
+        ids = [cid for cid in ids if cid.isdigit()]
+        if not ids:
+            raise 起点错误("empty_catalog")
+        if len(set(ids)) != len(ids):
+            raise 起点错误("duplicate_chapter")
+
+        result = await self.整本下载(book_id, ids)
+        if result["missing"]:
+            raise 起点错误("incomplete_book", missing_count=len(result["missing"]))
+
+        by_id = result["chapters"]
+        return [
+            {"chapter_id": cid, "title": (meta or {}).get("title") or cid,
+             "content": by_id[cid]}
+            for cid, meta in zip(ids, catalog)
+        ]
+
+
+def _正整数(value: Any) -> int | None:
+    """把 "1419" / 1419 这类值转成正整数；无法转换返回 None。"""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    return int(text) if text.isdigit() and int(text) > 0 else None
+
+
+def _小数字(value: Any) -> float | None:
+    """把 "9.2" 这类评分转成 float；无法转换返回 None。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _从文件名取章号(name: str) -> str | None:
+    """ZIP 条目名为 ``{书号}_{章号}_{状态}.qd``。"""
+    parts = name.split("_")
+    if len(parts) < 2:
+        return None
+    cid = parts[1]
+    return cid if cid.isdigit() else None
+
+
+def _收集卡片书籍(node: Any, depth: int = 0) -> list[dict[str, Any]]:
+    """在搜索卡片流里找出所有带 book_id 与 title 的书籍对象。
+
+    起点把书卡包在 ``CardList``/``ItemData`` 等容器里，层级不固定，
+    因此按深度优先展开，命中即收集，最多下探 6 层避免异常结构。
+    """
+    found: list[dict[str, Any]] = []
+    if depth > 6:
+        return found
+    if isinstance(node, dict):
+        bid = node.get("book_id") or node.get("BookId") or node.get("bookId")
+        title = node.get("title") or node.get("BookName") or node.get("bookName")
+        if bid and title:
+            found.append(node)
+            return found
+        for value in node.values():
+            found.extend(_收集卡片书籍(value, depth + 1))
+    elif isinstance(node, list):
+        for value in node:
+            found.extend(_收集卡片书籍(value, depth + 1))
+    return found
+
+
+# --------------------------------------------------------------------------
+# 与馒头Bot 的对接层
+# --------------------------------------------------------------------------
+
+_下载命令正则 = re.compile(r"起点(?:中文网|小说)?[\s：:]+(\d{5,12})", re.I)
+
+
+def 是否起点书号指令(命令文本: Any) -> bool:
+    """快速判断一条消息是否是起点书号下载指令。"""
+    return isinstance(命令文本, str) and bool(_下载命令正则.fullmatch(命令文本.strip()))
+
+
+def 提取起点来源(event: Any, 命令文本: Any = "") -> str | None:
+    """从命令文本或消息文本中取出起点书号。
+
+    命中 ``起点 <书号>`` 形式即返回书号；也接受裸书号（找书结果分发时的用法）。
+    """
+    消息文本 = (event.get("message_str") if isinstance(event, Mapping)
+                else getattr(event, "message_str", ""))
+    for 文本 in (命令文本, 消息文本):
+        if not isinstance(文本, str):
+            continue
+        简洁 = 文本.strip()
+        匹配 = _下载命令正则.fullmatch(简洁)
+        if 匹配:
+            return 匹配.group(1)
+        if re.fullmatch(r"[1-9][0-9]{4,11}", 简洁):
+            return 简洁
+    return None
+
+
+def 规范化起点书籍信息(书籍编号: str, 详情: Mapping[str, Any]) -> dict[str, Any]:
+    标题 = str(详情.get("title") or "").strip()
+    return {
+        "book_id": 书籍编号,
+        "title": 标题 or f"起点小说{书籍编号}",
+        "author": str(详情.get("author") or "未知"),
+        "intro": str(详情.get("intro") or ""),
+        "platform": "起点",
+    }
+
+
+async def 搜索起点小说(关键词: str, *, 最大页数: int = 1,
+                     需要数量: int = 20, 配置: Any = None) -> list[dict[str, Any]]:
+    """供找书统一调用的搜索入口。
+
+    按 ``最大页数`` 翻页累积，直到凑够 ``需要数量`` 或页数用尽。
+    设备身份优先取已注册的提供者，否则从 ``配置`` 的 qidian_account_settings 读取；
+    两者都没有时返回空列表（起点书源在界面上表现为无结果）。
+    """
+    设备 = _从全局配置取设备(配置)
+    if 设备 is None:
+        return []
+    关键词 = str(关键词 or "").strip()
+    if not 关键词:
+        return []
+    上限 = max(1, min(int(需要数量), 异步起点客户端.搜索关键词上限))
+    页数 = max(1, int(最大页数))
+    结果: list[dict[str, Any]] = []
+    已见: set[str] = set()
+    不完整 = False
+    try:
+        async with 异步起点客户端(设备=设备, concurrency=1) as client:
+            for 页 in range(1, 页数 + 1):
+                if len(结果) >= 上限:
+                    break
+                搜索 = await client.search(关键词, page=页, page_size=min(20, 上限 - len(结果)))
+                条目 = 搜索.get("items") or []
+                if not 条目:
+                    break
+                for 书 in 条目:
+                    bid = str(书.get("book_id") or "")
+                    if not bid or bid in 已见 or not 书.get("title"):
+                        continue
+                    已见.add(bid)
+                    结果.append({
+                        "status": 书.get("status"), "platform": "起点",
+                        "book_id": bid, "title": 书["title"],
+                        "author": 书.get("author") or "未知", "url": "",
+                        "word_count": 书.get("word_count"),
+                        "chapter_count": 书.get("chapter_count"),
+                        "intro": 书.get("intro") or "", "score": 书.get("score"),
+                        "heat": 书.get("heat"),
+                    })
+                    if len(结果) >= 上限:
+                        break
+    except Exception as exc:
+        logger.debug("起点小说搜索失败：error_type=%s", type(exc).__name__)
+        if not 结果:
+            return []
+        不完整 = True
+    if 不完整:
+        try:
+            setattr(结果, "incomplete", True)
+        except (AttributeError, TypeError):
+            pass
+    return 结果
+
+
+_设备提供者: Any = None
+# 配置解析结果的短时缓存，避免每条消息都重建设备对象。
+_配置缓存: dict[str, Any] = {"key": None, "设备": None}
+
+
+def 注册设备提供者(provider: Any) -> None:
+    """由配置层注入一个返回 ``起点设备`` 或 ``None`` 的同步函数。
+
+    主插件在初始化时注册一次即可；未注册时回退到插件配置读取。
+    """
+    global _设备提供者
+    _设备提供者 = provider
+    _配置缓存["key"] = None
+
+
+def 从配置构造设备(配置: Any) -> 起点设备 | None:
+    """从插件配置里的 ``qidian_account_settings`` 构造设备身份。
+
+    必填项为 qimei 与 uid；token/yw_guid/yw_key 缺失时降级为游客请求
+    （只能取免费章节）。返回 ``None`` 表示未配置。
+    """
+    if 配置 is None:
+        return None
+    try:
+        节点 = (配置.get("qidian_account_settings") if isinstance(配置, Mapping)
+                else getattr(配置, "qidian_account_settings", None))
+    except Exception:
+        return None
+    if isinstance(节点, Mapping):
+        取 = lambda k, d="": str(节点.get(k) or d).strip()
+    else:
+        取 = lambda k, d="": str(getattr(节点, k, d) or d).strip() if 节点 is not None else ""
+
+    qimei = 取("qidian_qimei")
+    uid = 取("qidian_uid")
+    if not qimei or not uid:
+        return None
+    if not re.fullmatch(r"[0-9a-fA-F]{16,64}", qimei) or not re.fullmatch(r"[1-9][0-9]*", uid):
+        logger.warning("起点配置无效：qimei 或 uid 格式不正确，起点书源不可用")
+        return None
+
+    return 起点设备(
+        qimei=qimei, uid=uid,
+        model=取("qidian_model") or "PGBM10",
+        android_version=取("qidian_android_version") or "15",
+        token=取("qidian_token"),
+        yw_guid=取("qidian_yw_guid"),
+        yw_key=取("qidian_yw_key"),
+    )
+
+
+def _配置指纹(配置: Any) -> str:
+    """用关键字段做缓存键；配置变更后自动重建设备。"""
+    try:
+        return "|".join((
+            str((配置.get("qidian_account_settings") or {}).get("qidian_qimei", ""))
+            if isinstance(配置, Mapping) else "",
+            str(getattr(配置, "qidian_account_settings", "") or ""),
+        ))
+    except Exception:
+        return ""
+
+
+def _从全局配置取设备(配置: Any = None) -> 起点设备 | None:
+    提供者 = _设备提供者
+    if 提供者 is not None:
+        try:
+            设备 = 提供者()
+        except Exception:
+            设备 = None
+        if isinstance(设备, 起点设备):
+            return 设备
+    指纹 = _配置指纹(配置)
+    if 指纹 and _配置缓存.get("key") == 指纹:
+        return _配置缓存.get("设备")
+    设备 = 从配置构造设备(配置)
+    _配置缓存["key"] = 指纹
+    _配置缓存["设备"] = 设备
+    return 设备
+
+
+def 生成起点下载回复流(event: Any, 来源: str, 配置: Any = None) -> AsyncIterator[Any]:
+    设备 = _从全局配置取设备(配置)
+    if 设备 is None:
+        raise 起点错误("missing_device")
+
+    async def 流程() -> AsyncIterator[Any]:
+        async with 异步起点客户端(设备=设备, concurrency=2) as client:
+            详情 = await client.get_book(来源)
+            信息 = 规范化起点书籍信息(来源, 详情)
+            yield f"开始下载《{信息['title']}》…"
+            目录 = await client.get_catalog(来源)
+            结果 = await client.download_all(来源, 目录)
+            yield 生成疯狂追书小说文件内容(信息, 结果)
+
+    return 流程()
+
+
+def 获取起点小说回复流(event: Any, 命令文本: str, 配置: Any = None) -> AsyncIterator[Any] | None:
+    来源 = 提取起点来源(event, 命令文本)
+    return 生成起点下载回复流(event, 来源, 配置) if 来源 else None
