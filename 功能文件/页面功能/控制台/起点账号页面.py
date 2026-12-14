@@ -27,6 +27,10 @@
                   </div>
                 </div>
               </section>
+              <dialog id="qidian-account-dialog" class="qq-reader-modal qidian-modal" aria-labelledby="qidian-detail-title" aria-modal="true" tabindex="-1">
+                <header class="qq-reader-modal-head"><h3 id="qidian-detail-title">起点账号详情</h3><button id="qidian-detail-close" class="qq-reader-modal-close" type="button" aria-label="关闭起点账号详情">×</button></header>
+                <div class="qq-reader-modal-body"><section id="qidian-detail" class="qq-reader-detail"></section></div>
+              </dialog>
             </section>
 """
 
@@ -41,11 +45,13 @@
     .qidian-account-meta small { color:var(--muted); font-size:12px; }
     .qidian-account .qq-reader-account-vip small { color:var(--muted); }
     .qidian-account .qq-reader-account-top #qidian-refresh { margin-left:auto; }
+    #qidian-detail-status:empty { display:none; }
+    .qidian-modal { z-index:60; }
     @media (max-width:540px) { .qidian-cookie-form .qq-auth-actions button { width:100%; } }
 """
 
 起点账号脚本 = r"""
-      const qidianState = {generation:0, request:0, auth:null, pending:false, editing:false, message:''};
+      const qidianState = {generation:0, request:0, auth:null, pending:false, editing:false, message:'', detailFocus:null};
       const qidianActive = () => Boolean(consoleAppid && activeView === 'bot' && !$('bot-panel-qidian')?.hidden);
       const qidianCurrent = (appid, scope, generation) => qidianActive() && appid === consoleAppid && scope === consoleGeneration && generation === qidianState.generation;
       const qidianEditable = () => Boolean(qidianState.auth && qidianState.auth.editable);
@@ -58,16 +64,17 @@
         renderQidianAccount();
         if (qidianState.editing) $('qidian-cookie')?.focus({preventScroll:true});
       };
+      const qidianAvatarHtml = (account) => {
+        const 名称 = String(account?.nickname || account?.uid || '起');
+        const 原图 = safeMediaUrl(String(account?.avatar_url || ''));
+        const 代理 = 原图 ? botApiUrl(`message/media?src=${encodeURIComponent(原图)}&mode=image`) : '';
+        return `<span class="qq-reader-avatar" aria-hidden="true"><span>${esc(名称.trim().slice(0,1) || '起')}</span>${代理 ? `<img src="${esc(代理)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>`;
+      };
       const renderQidianAccount = () => {
         const host = $('qidian-account');
         if (!host) return;
         const auth = qidianState.auth, account = auth?.account, editable = qidianEditable() && !qidianState.pending;
-        const 头像 = (account) => {
-          const 名称 = String(account?.nickname || account?.uid || '起');
-          const 原图 = safeMediaUrl(String(account?.avatar_url || ''));
-          const 代理 = 原图 ? botApiUrl(`message/media?src=${encodeURIComponent(原图)}&mode=image`) : '';
-          return `<span class="qq-reader-avatar" aria-hidden="true"><span>${esc(名称.trim().slice(0,1) || '起')}</span>${代理 ? `<img src="${esc(代理)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>`;
-        };
+        if (!account && $('qidian-account-dialog')?.open) closeQidianDetail(false);
         const 会员行 = (account) => {
           if (account.is_member) {
             return `<span class="is-vip">${esc(account.member_title || '起点会员')}</span><small>到期 ${esc(account.member_expire_text || '—')}</small>`;
@@ -93,16 +100,44 @@
           if (typeof account.month_ticket === 'number' && account.month_ticket) 项.push(`月票 ${account.month_ticket}`);
           return 项.join(' · ');
         };
+        const opened = $('qidian-account-dialog')?.open === true;
         const card = !account
           ? '<div class="empty qq-reader-empty">还没有保存起点账号。粘贴一份完整 Cookie 即可开始使用起点书源。</div>'
-          : `<article class="qq-reader-account ${auth.configured ? 'is-current' : ''}"><div class="qq-reader-account-top"><span class="tag ${auth.configured ? 'ok' : 'off'}">${auth.configured ? '当前使用' : '未配置'}</span>${account.nickname ? `<button class="outline-button" type="button" id="qidian-refresh" ${editable ? '' : 'disabled'}>刷新资料</button>` : ''}</div><button class="qq-reader-account-open" type="button" id="qidian-open" ${editable ? '' : 'disabled'} aria-label="刷新起点资料">${头像(account)}<span><strong>${esc(account.nickname || ('UID ' + account.uid))}</strong><small>${account.nickname ? esc(account.yw_guid || account.uid) : '设备 ' + esc(account.device)}</small></span><span class="qq-reader-arrow" aria-hidden="true">›</span></button>${限免行(account) ? `<div class="qq-reader-account-vip">${限免行(account)}</div>` : ''}<div class="qq-reader-account-vip">${会员行(account)}</div></article>`;
+          : `<article class="qq-reader-account ${auth.configured ? 'is-current' : ''}"><div class="qq-reader-account-top"><span class="tag ${auth.configured ? 'ok' : 'off'}">${auth.configured ? '当前使用' : '未配置'}</span>${account.nickname ? `<button class="outline-button" type="button" id="qidian-refresh" ${editable ? '' : 'disabled'}>刷新资料</button>` : ''}</div><button class="qq-reader-account-open" type="button" id="qidian-open" aria-haspopup="dialog" aria-controls="qidian-account-dialog" aria-expanded="${opened}" ${qidianState.pending ? 'disabled' : ''}>${qidianAvatarHtml(account)}<span><strong>${esc(account.nickname || ('UID ' + account.uid))}</strong><small>${account.nickname ? esc(account.yw_guid || account.uid) : '设备 ' + esc(account.device)}</small></span><span class="qq-reader-arrow" aria-hidden="true">›</span></button>${限免行(account) ? `<div class="qq-reader-account-vip">${限免行(account)}</div>` : ''}<div class="qq-reader-account-vip">${会员行(account)}</div></article>`;
         host.innerHTML = `<div class="qq-reader-toolbar"><span>${account ? '已保存 1 个起点账号' : '尚未保存起点账号'}</span><div class="qq-auth-actions">${qidianState.editing ? '' : `<button id="qidian-edit" class="outline-button" type="button" ${editable ? '' : 'disabled'}>${account ? '更换 Cookie' : '添加账号'}</button>`}${account ? `<button id="qidian-delete" class="qq-reader-delete" type="button" ${editable ? '' : 'disabled'}>清除账号</button>` : ''}</div></div>${card}`;
         if (auth && auth.editable === false) qidianMessage('数据库未配置，起点账号无法保存。');
         $('qidian-edit')?.addEventListener('click', () => setQidianEditing(true));
         $('qidian-delete')?.addEventListener('click', () => { if (confirm('清除已保存的起点账号？清除后起点书源将不可用。')) void deleteQidianAccount(); });
         $('qidian-refresh')?.addEventListener('click', () => void refreshQidianProfile());
-        $('qidian-open')?.addEventListener('click', () => void refreshQidianProfile());
+        $('qidian-open')?.addEventListener('click', (event) => openQidianDetail(event.currentTarget));
+        if (opened) renderQidianDetail();
         if ($('qidian-cookie-form')) $('qidian-cookie-form').hidden = !qidianState.editing;
+      };
+      const closeQidianDetail = (restore = true) => {
+        const dialog = $('qidian-account-dialog'); if (dialog?.open) dialog.close();
+        $('qidian-open')?.setAttribute('aria-expanded', 'false');
+        const focus = qidianState.detailFocus; qidianState.detailFocus = null;
+        if (restore && qidianActive()) (focus?.isConnected ? focus : $('qidian-open'))?.focus({preventScroll:true});
+      };
+      const renderQidianDetail = () => {
+        const detail = $('qidian-detail'), auth = qidianState.auth || {}, account = auth.account || {};
+        if (!detail) return;
+        if (!account.uid || !qidianActive()) { closeQidianDetail(false); detail.replaceChildren(); return; }
+        const editable = auth.editable === true && !qidianState.pending;
+        const f = account.limit_free || {}, vip = f.active ? f : null;
+        const 会员类型 = account.is_member ? (account.member_title || '起点会员') : '非VIP';
+        const 会员到期 = account.is_member ? (account.member_expire_text || '未返回') : (account.member_expire_text || '—');
+        detail.innerHTML = `<div class="qq-reader-detail-head">${qidianAvatarHtml(account)}<div class="qq-reader-detail-copy"><strong>${esc(account.nickname || ('UID ' + account.uid))}</strong><small>账号 ${esc(account.yw_guid || account.uid)}</small></div><button class="outline-button" id="qidian-detail-refresh" type="button" ${editable ? '' : 'disabled'}>${qidianState.pending ? '正在刷新…' : '刷新资料'}</button></div><dl class="qq-reader-profile"><div><dt>登录状态</dt><dd>${account.has_token ? '已验证' : '仅设备身份'}</dd></div><div><dt>会员状态</dt><dd>${account.is_member ? '已开通' : '未开通'}</dd></div><div><dt>会员类型</dt><dd>${esc(会员类型)}</dd></div><div><dt>到期时间</dt><dd>${esc(vip ? (f.end_date || f.end_text || '未返回') : 会员到期)}</dd></div>${vip ? `<div><dt>限免剩余</dt><dd>${esc(String(f.days_left ?? 0))} 天</dd></div>` : ''}<div><dt>悦文授权</dt><dd>${account.has_yuewen ? '已保存' : '未保存'}</dd></div><div><dt>等级</dt><dd>${esc(account.level_name || '未返回')}${account.level ? ' · ' + esc(account.level) : ''}</dd></div><div><dt>资料更新</dt><dd>${esc(account.updated_at ? qqReaderDate(account.updated_at) : '未记录')}</dd></div></dl><p class="qq-reader-field-hint">起点账号凭证仅保存在本机数据库。刷新资料会重新查询官方账号页与新人福利中心，可能略有延迟。</p><div class="qq-auth-actions"><button class="primary-button" id="qidian-detail-refresh-bottom" type="button" ${editable ? '' : 'disabled'}>刷新资料</button><button class="qq-reader-delete" id="qidian-detail-delete" type="button" ${editable ? '' : 'disabled'}>清除账号</button></div>`;
+        $('qidian-detail-refresh')?.addEventListener('click', () => void refreshQidianProfile());
+        $('qidian-detail-refresh-bottom')?.addEventListener('click', () => void refreshQidianProfile());
+        $('qidian-detail-delete')?.addEventListener('click', () => { if (confirm('清除已保存的起点账号？清除后起点书源将不可用。')) void deleteQidianAccount(); });
+      };
+      const openQidianDetail = (button) => {
+        if (!qidianActive() || !qidianState.auth?.account?.uid || qidianState.pending) return;
+        qidianState.detailFocus = button; renderQidianDetail();
+        const dialog = $('qidian-account-dialog'); if (dialog && !dialog.open) dialog.showModal();
+        button?.setAttribute('aria-expanded', 'true');
+        $('qidian-detail-close')?.focus({preventScroll:true});
       };
       const refreshQidianProfile = async () => {
         if (!qidianEditable() || qidianState.pending) return;
@@ -170,6 +205,7 @@
       };
       const leaveQidian = () => {
         qidianState.generation += 1; qidianState.request += 1; qidianState.auth = null; qidianState.pending = false; qidianState.editing = false;
+        closeQidianDetail(false); qidianState.detailFocus = null;
         clearQidianCookie(); qidianMessage('');
         if ($('qidian-account')) $('qidian-account').innerHTML = '<div class="empty">正在读取起点账号…</div>';
         if ($('qidian-cookie-form')) $('qidian-cookie-form').hidden = true;
@@ -177,6 +213,8 @@
       const syncQidianTab = () => { if (qidianActive()) void loadQidianAccount(); else leaveQidian(); };
       $('qidian-save')?.addEventListener('click', () => void saveQidianAccount());
       $('qidian-cancel')?.addEventListener('click', () => { setQidianEditing(false); qidianMessage(''); });
+      $('qidian-detail-close')?.addEventListener('click', () => closeQidianDetail());
+      $('qidian-account-dialog')?.addEventListener('cancel', (event) => { event.preventDefault(); closeQidianDetail(); });
       $('qidian-cookie')?.addEventListener('keydown', (event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void saveQidianAccount(); } });
       botTabs?.addEventListener('click', () => queueMicrotask(syncQidianTab));
       botTabs?.addEventListener('keydown', (event) => { if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) queueMicrotask(syncQidianTab); });
