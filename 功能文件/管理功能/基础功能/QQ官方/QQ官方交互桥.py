@@ -22,6 +22,7 @@ except Exception:
 群成员事件意图位 = 1 << 24
 群机器人退出事件意图位 = 1 << 25
 群成员加入桥版本 = 16
+帮助互动桥版本 = 2
 QQ官方语音Silk补丁版本 = 1
 当前插件上下文: Any = None
 平台同步任务: asyncio.Task | None = None
@@ -902,7 +903,10 @@ def 安装QQ官方帮助交互(上下文: Any = None) -> bool:
     _安装好友事件回调(客户端类)
     _注册好友事件解析器(适配器模块)
     _移除旧群成员欢迎回调(客户端类, 适配器类)
-    if not getattr(适配器类, "_mantou_帮助互动已安装", False):
+    # 旧版只记录是否安装，热更新时需替换仍会打印翻页日志的回调。
+    if getattr(适配器类, "_mantou_帮助互动桥版本", 0) != 帮助互动桥版本:
+        from 功能文件.管理功能.基础功能.基础指令 import 帮助功能
+
         原互动回调 = getattr(客户端类, "on_interaction_create", None)
 
         async def 新互动回调(self: Any, 交互: Any) -> Any:
@@ -918,13 +922,15 @@ def 安装QQ官方帮助交互(上下文: Any = None) -> bool:
             await _回应交互(self, 交互, 0)
             try:
                 await _投递帮助回调(self, 交互, 数据, 适配器模块)
-                logger.info(f"QQ官方互动回调已投递：data={数据}")
+                if 数据 not in 帮助功能.静默翻页回调数据:
+                    logger.info(f"QQ官方互动回调已投递：data={数据}")
             except Exception as 异常:
                 logger.warning(f"QQ官方互动回调投递失败：data={数据}, error={异常}")
             return None
 
         客户端类.on_interaction_create = 新互动回调
         适配器类._mantou_帮助互动已安装 = True
+        适配器类._mantou_帮助互动桥版本 = 帮助互动桥版本
         logger.info("QQ官方帮助回调桥已安装：已订阅 INTERACTION 事件")
 
     if getattr(适配器类, "_mantou_群成员加入桥版本", 0) != 群成员加入桥版本:

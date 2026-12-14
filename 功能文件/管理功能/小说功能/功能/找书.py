@@ -817,6 +817,10 @@ def _找书平台显示名(平台: str) -> str:
     return "知乎小说" if 平台 == "盐言" else 平台
 
 
+def _格式化找书空结果(平台显示名: str = "") -> str:
+    return f"在{平台显示名}找不到" if 平台显示名 else "找不到"
+
+
 def _格式化找书等待提示(查询: dict[str, str]) -> str:
     平台 = _找书平台显示名(查询.get("platform", ""))
     if 平台:
@@ -3543,6 +3547,8 @@ def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str, str]:
 def 格式化找书结果(会话: dict[str, Any]) -> str:
     当前页, 页码, 总页 = _获取找书分页(会话)
     平台 = _找书平台显示名(清理文本(会话.get("requested_platform") or ""))
+    if not 当前页:
+        return _格式化找书空结果(平台)
     关键词 = 清理搜索关键词(会话.get("keyword"))
     行: list[str] = [f"{平台}找书结果 · {页码}/{总页}"]
     if 关键词:
@@ -3557,13 +3563,10 @@ def 格式化找书结果(会话: dict[str, Any]) -> str:
             continue
         书名, 作者, 来源, 状态 = _找书展示字段(项)
         行.extend([f"书名：{书名}", f"作者：{作者} · {来源} · {状态}", ""])
-    if not 当前页:
-        行.append("没有找到相关书籍")
     翻页 = (["上一页"] if 页码 > 1 else []) + (["下一页"] if 页码 < 总页 else [])
     if 翻页:
         行.append("  ".join(翻页))
-    if 当前页:
-        行.append("直接发送编号下载")
+    行.append("直接发送编号下载")
     return "\n".join(行)
 
 
@@ -3589,6 +3592,8 @@ def 格式化找书结果MD(会话: dict[str, Any]) -> str:
     """每本两行，书名、作者、平台和状态均可点选同一本书。"""
     当前页, 页码, 总页 = _获取找书分页(会话)
     平台 = _找书平台显示名(清理文本(会话.get("requested_platform") or ""))
+    if not 当前页:
+        return _格式化找书空结果(平台)
     关键词 = 清理搜索关键词(会话.get("keyword"))
     行: list[str] = [f"**{平台}找书结果 · {页码}/{总页}**"]
     if 关键词:
@@ -3608,10 +3613,7 @@ def 格式化找书结果MD(会话: dict[str, Any]) -> str:
             f"作者：{_生成找书文字指令(指令, f'{作者} · {来源} · {状态}')}",
             "",
         ])
-    if 当前页:
-        行.append("直接发送编号，或点击书名、作者后发送")
-    else:
-        行.append("没有找到相关书籍")
+    行.append("直接发送编号，或点击书名、作者后发送")
     return "\n".join(行)
 
 
@@ -3824,7 +3826,7 @@ async def _开始找书(
             if 正在处理的找书.get(会话键) is not 查询标记:
                 return None
             if 部分平台无匹配:
-                return f"已完成的查询未找到和「{关键词}」相关的书，部分平台查询未完成。"
+                return _格式化找书空结果()
             return f"{_找书平台显示名(指定平台)}搜索失败，请稍后再试"
         if 正在处理的找书.get(会话键) is not 查询标记:
             return None
@@ -3833,7 +3835,7 @@ async def _开始找书(
             f"平台={指定平台 or '全部可用平台'}, 总数={len(结果)}, 会话={会话键}"
         )
         if not 结果:
-            return f"{_找书平台显示名(指定平台)}没有找到和「{关键词}」相关的书"
+            return _格式化找书空结果(_找书平台显示名(指定平台))
         会话 = {
             "keyword": 关键词,
             "requested_platform": 指定平台,
