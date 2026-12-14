@@ -94,6 +94,7 @@ def _上传错误字段(异常: BaseException) -> dict[str, str]:
             "connect_timeout", "read_timeout", "server_timeout", "total_timeout", "dns", "tls",
             "payload", "connect", "network", "http", "io", "invalid_data", "invalid_response", "unknown",
             "server_storage_write", "server_storage_unconfigured",
+            "server_file_invalid", "server_format_not_allowed", "server_telegram_unconfigured", "server_telegram_upload",
         } else "",
         "source_error_type": 根类型 if type(根类型) is str and 根类型 in {
             "ConnectionTimeoutError", "SocketTimeoutError", "ServerTimeoutError", "ClientConnectorDNSError",
@@ -137,7 +138,7 @@ _媒体MIME扩展名 = {
     "image/png": ".png", "image/x-png": ".png", "image/gif": ".gif", "image/webp": ".webp",
     "image/bmp": ".bmp", "image/tiff": ".tif", "image/avif": ".avif",
     "image/heic": ".heic", "image/heif": ".heif", "image/svg+xml": ".svg", "image/x-icon": ".ico",
-    "video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm", "video/x-msvideo": ".avi",
+    "video/ogg": ".ogv", "video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm", "video/x-msvideo": ".avi",
     "audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/ogg": ".ogg",
     "audio/flac": ".flac", "audio/aac": ".aac", "audio/mp4": ".m4a",
     "application/pdf": ".pdf", "application/zip": ".zip", "application/x-zip-compressed": ".zip",
@@ -198,10 +199,11 @@ def _媒体签名MIME(路径: Path) -> str:
         return "application/vnd.rar"
     if 头.startswith(b"7z\xbc\xaf\x27\x1c"):
         return "application/x-7z-compressed"
-    if 头.startswith(b"ID3") or len(头) >= 2 and 头[0] == 0xFF and (头[1] & 0xE0) == 0xE0:
-        return "audio/mpeg"
+    # ADTS 同步字也符合下方的 MPEG 前缀，先判定更具体的 AAC 帧头。
     if len(头) >= 2 and 头[0] == 0xFF and (头[1] & 0xF6) == 0xF0:
         return "audio/aac"
+    if 头.startswith(b"ID3") or len(头) >= 2 and 头[0] == 0xFF and (头[1] & 0xE0) == 0xE0:
+        return "audio/mpeg"
     return ""
 
 
@@ -895,7 +897,14 @@ async def _执行归档(参数: dict[str, Any]) -> None:
             本地["content_type"] = 识别MIME
         种类 = _种类({**项目, **本地})
         参数["_resolved_media_kind"] = 种类
-        原名 = _媒体文件名(本地.get("original_name") or 本地.get("name") or 项目.get("name") or 项目.get("filename"), 识别MIME)
+        来源名 = 本地.get("original_name") or 本地.get("name") or 项目.get("name") or 项目.get("filename")
+        原名 = _媒体文件名(来源名, 识别MIME)
+        当前进度 = 归档.get("progress") if isinstance(归档, dict) else None
+        if isinstance(当前进度, dict) and (签名MIME == "audio/aac" or 识别MIME == "video/ogg"):
+            # 旧版准备上传时 AAC 被当作 MP3，Ogg 视频没有扩展名映射。
+            旧名 = _媒体文件名(来源名, "audio/mpeg" if 签名MIME == "audio/aac" else "")
+            if 当前进度.get("original_name") == 旧名:
+                原名 = 旧名
         本地["original_name"] = 原名
         await _保存状态(参数, _新状态(参数, "downloaded", local_path=str(路径), local_complete=True,
                                          media_kind=种类, content_type=识别MIME or "application/octet-stream"))
@@ -910,9 +919,8 @@ async def _执行归档(参数: dict[str, Any]) -> None:
                 raise 图床归档错误("progress_invalid")
             干净进度 = _清理进度(进度)
             await _保存状态(参数, _新状态(参数, "uploading", progress=干净进度, local_path=str(路径), local_complete=True))
-        当前进度 = 归档.get("progress") if isinstance(归档, dict) else None
         结果 = await 自建图床.上传文件(
-            路径, Token, 文件名=原名, 媒体种类=种类,
+            路径, Token, 文件名=原名, 媒体种类=种类, 签名MIME=签名MIME,
             提交前=提交前, 进度回调=保存进度, 进度=copy.deepcopy(当前进度) if isinstance(当前进度, dict) else None,
         )
         if not isinstance(结果, dict) or not _图床地址(结果.get("url")):

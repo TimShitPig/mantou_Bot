@@ -566,10 +566,10 @@ class STVClient:
                         data = await self._chapter_raw(host, bookid, cid)
                     self._chapter_code(data)
                     try:
-                        content = html_to_chinese_text(data.get("data") or "")
+                        content = html_to_chinese_text(data.get("data"))
                     except (ValueError, TypeError) as exc:
                         if mode == modes[-1]:
-                            raise STVError("chinese_body_missing", 200) from exc
+                            raise _chapter_body_error(data, exc) from None
                         continue
                     if not content.strip():
                         raise STVError("chapter_empty", 200)
@@ -627,10 +627,10 @@ class STVClient:
                                 continue
                             raise
                         try:
-                            content = html_to_chinese_text(item.get("data") or "")
+                            content = html_to_chinese_text(item.get("data"))
                         except (ValueError, TypeError) as exc:
                             if mode == "chinese":
-                                raise STVError("chinese_body_missing", 200) from exc
+                                raise _chapter_body_error(item, exc) from None
                             fallback.append(index)
                             continue
                         if not content.strip():
@@ -1012,6 +1012,16 @@ var window = { navigator: navigator, document: document, location: location,
 """
 
 
+_BODY_REASONS = frozenset({"empty", "invalid_type", "missing_t", "no_han", "mixed_latin", "parse_error"})
+
+
+def _chapter_body_error(data: dict[str, Any], exc: ValueError | TypeError) -> STVError:
+    error = STVError("chinese_body_missing", 200, data.get("code"))
+    reason = exc.args[0] if exc.args else None
+    error.body_reason = reason if type(reason) is str and reason in _BODY_REASONS else "parse_error"
+    return error
+
+
 class _ChineseBodyParser(HTMLParser):
     """读取 App 词条的中文 t 属性，不使用越南语可见词面。"""
     def __init__(self):
@@ -1026,7 +1036,7 @@ class _ChineseBodyParser(HTMLParser):
         if not suppressed and tag == "i":
             source = values.get("t")
             if not isinstance(source, str) or not source.strip():
-                raise ValueError("接口词条缺少中文 t 属性，未使用越南语替代正文")
+                raise ValueError("missing_t")
             self.output.append(source)
             self.tokens += 1
             suppressed = True
@@ -1062,14 +1072,19 @@ class _ChineseBodyParser(HTMLParser):
 
 def html_to_chinese_text(html):
     """从 App 返回的中文正文或 i[t] 词条提取中文，不经机器翻译。"""
+    if html is None:
+        raise ValueError("empty")
+    if not isinstance(html, str):
+        raise ValueError("invalid_type")
     parser = _ChineseBodyParser()
     parser.feed(html)
     parser.close()
     text = "".join(parser.output)
     if not re.search(r"[\u3400-\u9fff\U00020000-\U0003134f]", text):
-        raise ValueError("接口未返回可提取的中文正文，未将越南语当作中文保存")
-    if re.search(r"[\u00c0-\u024f\u1e00-\u1eff]", text):
-        raise ValueError("接口正文仍含未还原的越南语片段，未保存不完整中文")
+        raise ValueError("no_han" if text.strip() else "empty")
+    # 跳过拉丁字符区间内的乘号 U+00D7 和除号 U+00F7。
+    if re.search(r"[\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff]", text):
+        raise ValueError("mixed_latin")
     if parser.tokens:
         # 服务端在越南语词条间插入空格；保留换行和 ASCII 词内空格。
         han = r"\u3400-\u9fff\U00020000-\U0003134f"
@@ -2155,6 +2170,10 @@ def _日志(配置: Any, state: dict[str, Any], event: str, exc: Exception | Non
                   exc.reason if isinstance(exc, 数据库连接错误) else getattr(exc, "category", "unknown"),
                   getattr(exc, "http_status", None),
                   exc.mysql_code if isinstance(exc, 数据库连接错误) else getattr(exc, "code", None)]
+        if isinstance(exc, STVError) and exc.category == "chinese_body_missing":
+            message += ", body_reason=%s"
+            reason = getattr(exc, "body_reason", None)
+            values.append(reason if type(reason) is str and reason in _BODY_REASONS else "unknown")
         if event == "cultivation":
             stage = getattr(exc, "request_stage", "unknown")
             stage = stage if isinstance(stage, str) and stage in {"account_info", "cultivation_page"} else "unknown"

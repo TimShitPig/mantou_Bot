@@ -263,13 +263,25 @@ async def _读取错误分类(响应) -> str:
             if len(原文) + len(块) > _错误响应上限:
                 return "http"
             原文.extend(块)
-        if 响应.status != 500:
+        if 响应.status == 400:
+            if 原文 == b"Error: fileType or fileName is wrong, check the integrity of this file!":
+                return "server_file_invalid"
+            if 原文 == b"Error: No Telegram channel provided":
+                return "server_telegram_unconfigured"
+            # 此响应也可能来自文件发出后的处理失败，不能据此重传。
+            if 原文 == b"upload error, check your environment params about telegram channel!":
+                return "server_telegram_upload"
+        elif 响应.status != 500:
             return "http"
-        if 原文 == b"Error: Failed to write to KV database":
+        elif 原文 == b"Error: Failed to write to KV database":
             return "server_storage_write"
         try:
             数据 = json.loads(原文.decode("utf-8"))
         except (ValueError, UnicodeError, RecursionError):
+            return "http"
+        if 响应.status == 400:
+            if 数据 == {"code": "UPLOAD_FORMAT_NOT_ALLOWED", "error": "This file format is not allowed for upload"}:
+                return "server_format_not_allowed"
             return "http"
         if (
             isinstance(数据, dict) and 数据.get("success") is False
@@ -449,7 +461,7 @@ async def _上传源(打开源, 上传Token, 名称, 种类, 类型, 提交前=N
 
 
 async def 上传文件(
-    路径, 上传Token: str, *, 文件名: str = "", 媒体种类: str = "file",
+    路径, 上传Token: str, *, 文件名: str = "", 媒体种类: str = "file", 签名MIME: str = "",
     提交前=None, 进度回调=None, 进度=None,
 ) -> dict[str, Any]:
     """分片有界读取；只从已确认的下一片继续，不自动重放提交。"""
@@ -459,7 +471,13 @@ async def 上传文件(
     except (TypeError, ValueError):
         raise 图床错误("file_path") from None
     名称 = _规范文件名(名称)
-    类型 = mimetypes.guess_type(名称)[0] or "application/octet-stream"
+    # 仅传递文件头识别出的固定类型，不把下载响应头或历史字段直接写进表单。
+    if not isinstance(签名MIME, str) or (签名MIME and not re.fullmatch(r"[a-z]+/[a-z0-9.+-]+", 签名MIME)):
+        raise 图床错误("file_type")
+    类型 = 签名MIME
+    if not 类型 or (isinstance(进度, dict) and 进度 and 进度.get("content_type") != 类型):
+        # 旧版进度绑定了系统推断的 MIME，仍由 _准备进度 逐项核对。
+        类型 = mimetypes.guess_type(名称)[0] or "application/octet-stream"
     return await _上传源(
         lambda: 文件路径.open("rb"), 上传Token, 名称, 媒体种类, 类型,
         提交前=提交前, 进度回调=进度回调, 进度=进度,
