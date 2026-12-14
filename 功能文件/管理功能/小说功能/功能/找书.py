@@ -274,6 +274,7 @@ _找书平台调用状态: ContextVar[dict[str, bool] | None] = ContextVar("找�
 # 搜索时只预检最可能展示在前面的候选，避免用户点击后才发现没有目录。
 番茄目录预检缓存秒数 = 600
 番茄目录预检并发数 = 4
+番茄目录预检预算秒数 = 2.5
 番茄目录预检最大候选数 = 8
 番茄目录预检缓存: dict[str, tuple[float, bool | None]] = {}
 # QQ 阅读找书会保留有免费章节的 VIP/单章付费书籍；搜索候选必须先完成详情
@@ -1580,7 +1581,7 @@ async def 搜索番茄(
     结果: list[dict[str, Any]] = []
     偏移 = 0
     每批 = 30
-    搜索截止 = asyncio.get_running_loop().time() + 20.0
+    搜索截止 = asyncio.get_running_loop().time() + 10.0
     if 截止时间 is not None:
         搜索截止 = min(搜索截止, 截止时间)
     原始关键词 = 原始关键词 or 关键词
@@ -1669,28 +1670,11 @@ async def 搜索番茄畅听(
     )
 
 
-async def 预检番茄目录(书籍编号: str) -> bool | None:
-    """返回番茄候选的目录状态。
-
-    ``False`` 代表接口明确没有任何章节，应从找书结果中剔除；网络异常则
-    返回 ``None``，保留候选，避免短暂网络波动把本来可下载的书误删。
-    """
-    书籍编号 = str(书籍编号 or "").strip()
-    if not 书籍编号 or 番茄小说 is None:
-        return None
-
-    现在 = time.time()
-    if len(番茄目录预检缓存) >= 512:
-        for 缓存编号, (缓存时间, _缓存状态) in list(番茄目录预检缓存.items()):
-            if 现在 - 缓存时间 >= 番茄目录预检缓存秒数:
-                番茄目录预检缓存.pop(缓存编号, None)
-    缓存 = 番茄目录预检缓存.get(书籍编号)
-    if 缓存 is not None and 缓存[1] is not None and 现在 - 缓存[0] < 番茄目录预检缓存秒数:
-        return 缓存[1]
-
+async def 预检番茄目录(客户端: Any, 书籍编号: str) -> bool | None:
+    """仅明确没有章节时返回 False，网络异常保留待核验的候选。"""
     状态: bool | None = None
     try:
-        目录 = await _平台同步调用(番茄小说.resolve_directory, 书籍编号)
+        目录 = await 番茄小说.异步解析番茄目录(客户端, 书籍编号)
         状态 = bool(目录)
     except Exception as 异常:
         错误文本 = str(异常)
@@ -1702,7 +1686,7 @@ async def 预检番茄目录(书籍编号: str) -> bool | None:
             _标记找书平台失败()
             logger.debug("找书番茄目录预检暂不可判断：错误类型=%s", type(异常).__name__)
     if 状态 is not None:
-        番茄目录预检缓存[书籍编号] = (现在, 状态)
+        番茄目录预检缓存[书籍编号] = (time.time(), 状态)
     return 状态
 
 
@@ -1718,39 +1702,69 @@ def 获取番茄预检候选(
     return 排序找书结果(结果, 关键词, 搜索类型)[:数量上限]
 
 
-async def 过滤无目录番茄搜索结果(
-    结果: list[dict[str, Any]],
-    关键词: str,
-    *,
-    搜索类型: str = "auto",
-    最大数量: int = 番茄目录预检最大候选数,
-    超时: float | None = None,
-) -> list[dict[str, Any]]:
-    """过滤已明确无目录的番茄候选，保留网络状态未知的候选。"""
-    if not 结果 or 番茄小说 is None:
-        return 结果
+def _番茄目录缓存状态(编号: str, 现在: float) -> bool | None:
+    缓存 = 番茄目录预检缓存.get(编号)
+    if 缓存 is not None and 现在 - 缓存[0] < 番茄目录预检缓存秒数:
+        return 缓存[1]
+    return None
 
-    候选 = 获取番茄预检候选(
-        结果,
-        关键词,
-        搜索类型=搜索类型,
-        最大数量=最大数量,
-    )
+
+async def _预检番茄候选(
+    结果: list[dict[str, Any]], 关键词: str, 状态表: dict[str, bool | None],
+    *, 搜索类型: str, 最大数量: int, 截止: float,
+) -> None:
+    """排序、排队、建连和目录请求共用绝对截止，每本完成即记录。"""
+    循环 = asyncio.get_running_loop()
+    截止 = min(截止, 循环.time() + 番茄目录预检预算秒数)
+    if 循环.time() >= 截止:
+        raise asyncio.TimeoutError
+    候选 = 获取番茄预检候选(结果, 关键词, 搜索类型=搜索类型, 最大数量=最大数量)
     if not 候选:
-        return 结果
-
+        return
+    现在 = time.time()
+    if len(番茄目录预检缓存) >= 512:
+        for 编号, (缓存时间, _) in list(番茄目录预检缓存.items()):
+            if 现在 - 缓存时间 >= 番茄目录预检缓存秒数:
+                番茄目录预检缓存.pop(编号, None)
+    待查 = []
+    for 编号 in dict.fromkeys(str(项.get("book_id") or "").strip() for 项 in 候选):
+        缓存状态 = _番茄目录缓存状态(编号, 现在)
+        if 缓存状态 is not None:
+            状态表[编号] = 缓存状态
+        elif 编号:
+            待查.append(编号)
+    if not 待查:
+        return
+    if 循环.time() >= 截止:
+        raise asyncio.TimeoutError
     限流 = asyncio.Semaphore(番茄目录预检并发数)
 
-    async def 检查(项: dict[str, Any]) -> tuple[str, bool | None]:
-        书籍编号 = str(项.get("book_id") or "").strip()
+    async def 检查(编号: str) -> None:
         async with 限流:
-            return 书籍编号, await 预检番茄目录(书籍编号)
+            if 循环.time() < 截止:
+                状态表[编号] = await 预检番茄目录(客户端, 编号)
 
-    状态表 = dict(await _收集已完成目录预检((检查(项) for 项 in 候选), 超时))
+    async with asyncio.timeout_at(截止):
+        # 加载本地证书可能阻塞。构造阶段不发请求，进入上下文后才开始查目录。
+        客户端 = await _平台同步调用(番茄小说.创建番茄正文HTTP客户端, 番茄目录预检并发数)
+        async with 客户端, asyncio.TaskGroup() as 任务组:
+            for 编号 in 待查:
+                任务组.create_task(检查(编号))
+    if any(编号 not in 状态表 for 编号 in 待查):
+        _标记找书平台失败()
+
+
+def 过滤无目录番茄搜索结果(
+    结果: list[dict[str, Any]], 状态表: dict[str, bool | None],
+) -> list[dict[str, Any]]:
+    """只移除明确无目录的书，未完成的检查不改变候选。"""
+    现在 = time.time()
     筛选后: list[dict[str, Any]] = []
     for 项 in 结果:
         书籍编号 = str(项.get("book_id") or "").strip()
         状态 = 状态表.get(书籍编号)
+        if 状态 is None:
+            状态 = _番茄目录缓存状态(书籍编号, 现在)
         if 状态 is False:
             logger.info(
                 f"找书跳过无目录番茄候选：书籍编号={书籍编号}, "
@@ -2978,42 +2992,52 @@ async def _聚合搜索未缓存(
             )
 
         async def 预检平台结果(
-            平台: str, 结果: list[dict[str, Any]], 阶段: str, 截止: float | None,
-        ) -> list[dict[str, Any]]:
+            平台: str, 结果: list[dict[str, Any]], 阶段: str, 截止: float,
+            结果表: dict[str, list[dict[str, Any]]],
+        ) -> None:
             结果 = [项 for 项 in 结果 if isinstance(项, dict)]
             for 排名, 项 in enumerate(结果):
                 项.setdefault("_platform_rank", 排名)
             if not 结果 or 平台 not in {"番茄", "番茄畅听", "QQ阅读"}:
-                return 结果
+                结果表[平台] = 结果
+                return
             状态: dict[str, bool] = {}
             标记 = _找书平台调用状态.set(状态)
-            # 在平台任务的截止时间前汇总已完成的章检，给清理和合并留出时间。
-            超时 = None if 截止 is None else max(0, 截止 - asyncio.get_running_loop().time() - 0.05)
+            # 预留清理时间。即使外层先取消，番茄仍按本批已完成的单书状态汇总。
+            截止 -= 0.05
             try:
                 if 平台 in {"番茄", "番茄畅听"}:
-                    return await 过滤无目录番茄搜索结果(
-                        结果, 匹配关键词, 搜索类型=搜索类型,
-                        最大数量=5 if 阶段 == "补搜" else 番茄目录预检最大候选数,
-                        超时=超时,
-                    )
-                # QQ 搜索还会附带推荐书；无关候选不应消耗目录预算或标记本次失败。
-                候选 = 排序找书结果(结果, 匹配关键词, 搜索类型)
-                return await 过滤章节单独付费QQ阅读搜索结果(候选, 超时=超时)
+                    状态表: dict[str, bool | None] = {}
+                    try:
+                        await _预检番茄候选(
+                            结果, 匹配关键词, 状态表, 搜索类型=搜索类型, 截止=截止,
+                            最大数量=5 if 阶段 == "补搜" else 番茄目录预检最大候选数,
+                        )
+                    finally:
+                        结果表[平台] = 过滤无目录番茄搜索结果(结果, 状态表)
+                else:
+                    # QQ 阅读只提交完整验证了目录和免费章节的书籍。
+                    候选 = 排序找书结果(结果, 匹配关键词, 搜索类型)
+                    超时 = max(0, 截止 - asyncio.get_running_loop().time())
+                    结果表[平台] = await 过滤章节单独付费QQ阅读搜索结果(候选, 超时=超时)
+            except asyncio.TimeoutError:
+                状态["timeout"] = True
             except Exception:
                 状态["failed"] = True
-                return []
             finally:
-                if 状态.get("failed"):
+                if 状态.get("timeout"):
+                    记录失败(平台, f"{阶段}预检", "precheck_timeout")
+                elif 状态.get("failed"):
                     记录失败(平台, f"{阶段}预检", "precheck_error")
                 _找书平台调用状态.reset(标记)
 
         async def 收集平台结果(
-            任务表: dict[asyncio.Task[list[dict[str, Any]]], str], 平台阶段: dict[str, str],
-            阶段: str, 超时: float | None,
-        ) -> dict[str, list[dict[str, Any]]]:
-            """收集各平台结果；未在预算内完成的平台按原规则记待完成阶段。"""
+            任务表: dict[asyncio.Task[None], str], 平台阶段: dict[str, str],
+            阶段: str, 超时: float,
+        ) -> None:
+            """等所有任务收尾后再读取结果表，避免丢失预检中已经取得的书目。"""
             if not 任务表:
-                return {}
+                return
             try:
                 已完成, 未完成 = await asyncio.wait(任务表, timeout=超时)
                 for 任务 in 未完成:
@@ -3022,8 +3046,6 @@ async def _聚合搜索未缓存(
                     待完成阶段.add(f"{阶段}:{平台}:{进度}")
                     if 进度 != "queue":
                         记录失败(平台, 阶段, f"{进度}_timeout")
-                完成结果 = {}
-                # 按平台提交顺序合并，完成快慢不改变排序。
                 for 任务, 平台 in 任务表.items():
                     if 任务 not in 已完成:
                         continue
@@ -3031,13 +3053,12 @@ async def _聚合搜索未缓存(
                         记录失败(平台, 阶段, "task_cancelled")
                         continue
                     try:
-                        完成结果[平台] = 任务.result()
+                        任务.result()
                     except _找书平台查询错误:
                         # 平台搜索任务只在单平台原查询失败时抛出具体原因。
                         raise
                     except Exception:
                         记录失败(平台, 阶段, "task_error")
-                return 完成结果
             finally:
                 for 任务 in 任务表:
                     if not 任务.done():
@@ -3045,32 +3066,34 @@ async def _聚合搜索未缓存(
                 await asyncio.gather(*任务表, return_exceptions=True)
 
         原查询阶段: dict[str, str] = {}
+        原查询结果: dict[str, list[dict[str, Any]]] = {}
         循环 = asyncio.get_running_loop()
         # 指定平台也要有截止时间：单路查询同样需要上限，否则只能等
         # aiohttp 的 30 秒总超时，用户会以为卡住。
         原查询截止 = 循环.time() + 找书单平台超时秒数
 
-        async def 搜索并预检(平台: str, 工厂: Callable[[], Awaitable[list[Any]]]) -> list[dict[str, Any]]:
+        async def 搜索并预检(平台: str, 工厂: Callable[[], Awaitable[list[Any]]]) -> None:
             原查询阶段[平台] = "search"
             结果 = await 平台搜索任务(平台, 工厂)
             原查询阶段[平台] = "precheck"
-            return await 预检平台结果(平台, 结果, "原查询", 原查询截止)
+            await 预检平台结果(平台, 结果, "原查询", 原查询截止, 原查询结果)
 
         原查询任务 = {
             asyncio.create_task(搜索并预检(平台, 工厂)): 平台
             for 平台, 工厂 in 平台搜索工厂(
                 平台关键词,
                 找书指定平台候选数 if 指定平台 else 找书全平台单页候选数,
-                原查询截止 if 原查询截止 is not None else 循环.time() + 找书单平台超时秒数,
+                原查询截止,
             )
             if 平台 in 允许平台集合
         }
-        原查询结果 = await 收集平台结果(
+        await 收集平台结果(
             原查询任务, 原查询阶段, "原查询",
-            max(0, 原查询截止 - 循环.time()) if 原查询截止 is not None else None,
+            max(0, 原查询截止 - 循环.time()),
         )
         已完成平台 = sorted(原查询结果.keys() - 失败平台)
-        结果集合 = list(原查询结果.values())
+        # 结果表按完成时间写入，合并仍按平台提交顺序。
+        结果集合 = [原查询结果[平台] for 平台 in 原查询任务.values() if 平台 in 原查询结果]
         合并 = 去重合并(结果集合)
         组合查询 = _识别书名作者查询(关键词, 搜索类型, 合并)
         if 组合查询:
@@ -3125,7 +3148,7 @@ async def _聚合搜索未缓存(
             平台顺序 = tuple(补搜工厂[0])
             作者命中词序 = 0 if 搜索类型 == "author" and 已有强匹配 else len(补搜词)
 
-            async def 补搜平台(平台: str) -> list[dict[str, Any]]:
+            async def 补搜平台(平台: str) -> None:
                 nonlocal 作者命中词序
                 for 词序, 工厂表 in enumerate(补搜工厂):
                     if 平台 in 失败平台 or 词序 > 作者命中词序:
@@ -3157,17 +3180,23 @@ async def _聚合搜索未缓存(
                     if 结果 and 平台 in {"番茄", "番茄畅听", "QQ阅读"}:
                         # 预检重新排队，让已排队的其他平台先获得搜索名额。
                         平台阶段[平台] = "precheck_queue"
-                        async with 补搜并发:
-                            平台阶段[平台] = "precheck"
-                            结果 = await 预检平台结果(平台, 结果, "补搜", 补搜截止时间)
-                    按词结果[词序][平台] = 结果
+                        try:
+                            async with 补搜并发:
+                                平台阶段[平台] = "precheck"
+                                await 预检平台结果(平台, 结果, "补搜", 补搜截止时间, 按词结果[词序])
+                        finally:
+                            # 未获名额时仍应用已有的目录结论，不能把原查询剔除的书带回来。
+                            if 平台阶段[平台] == "precheck_queue" and 平台 in {"番茄", "番茄畅听"}:
+                                按词结果[词序][平台] = 过滤无目录番茄搜索结果(结果, {})
+                        结果 = 按词结果[词序].get(平台, [])
+                    else:
+                        按词结果[词序][平台] = 结果
                     if 搜索类型 == "author" and any(
                         int(项.get("_match_tier") or 0) >= 5
                         for 项 in 排序找书结果(结果, 匹配关键词, 搜索类型)
                     ):
                         作者命中词序 = min(作者命中词序, 词序)
                         break
-                return []
 
             任务表 = {
                 asyncio.create_task(补搜平台(平台)): 平台
@@ -3232,7 +3261,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v48-title-author-heat", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v49-fanqie-precheck", 书耽账号,
         指定平台,
     )
 
