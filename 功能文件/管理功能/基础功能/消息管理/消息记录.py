@@ -7328,6 +7328,24 @@ def _群信息异常摘要(异常: Exception) -> dict[str, str]:
     }
 
 
+def _处理群资料查询移除(
+    会话标识: str, appid: str, 异常: Exception, 请求代次: int, *, 阶段: str,
+) -> dict[str, Any] | None:
+    """只在查询结果已按现有规则归入已移除时记录状态，发送失败仍单独告警。"""
+    已移除 = 获取群机器人状态(会话标识, appid) == "removed"
+    状态 = _处理群失效成员状态(会话标识, appid, 异常, 请求代次)
+    if 状态 is not None and 状态.get("status") == "removed":
+        详情 = _群信息异常摘要(异常)
+        记录 = logger.debug if 已移除 else logger.info
+        记录(
+            "消息记录群会话归入「已移除」，保留聊天记录：stage=%s, group_id=%s, appid=%s, "
+            "category=%s, http_status=%s, code=%s, err_code=%s",
+            阶段, 会话标识, appid, 详情["category"], 详情["http_status"] or "unknown",
+            详情["code"], 详情["err_code"],
+        )
+    return 状态
+
+
 def _构造已移除群摘要(
     会话标识: str, 已有: dict[str, Any] | None = None, appid: str = ""
 ) -> dict[str, Any]:
@@ -7427,6 +7445,9 @@ async def _查询群机器人状态(
             return 最新状态
         if not _群资料失败需记录(异常):
             return 最新状态
+        移除状态 = _处理群资料查询移除(会话标识, appid, 异常, 请求代次, 阶段="bot_state")
+        if 移除状态 is not None:
+            return 移除状态
         详情 = _群信息异常摘要(异常)
         logger.warning(
             "消息记录群机器人状态查询失败：stage=bot_state, group_id=%s, appid=%s, "
@@ -7440,7 +7461,7 @@ async def _查询群机器人状态(
             详情["err_code"] or "unknown",
             详情["detail"],
         )
-        return _处理群失效成员状态(会话标识, appid, 异常, 请求代次) or 现有
+        return 现有
 
 
 async def 查询群主动消息权限(会话标识: str, appid: str = "") -> bool | None:
@@ -8444,6 +8465,9 @@ async def 刷新群信息(
         失败缓存.setdefault("group_openid", 会话标识)
         失败缓存["next_refresh_at"] = int(time.time()) + 冷却秒数
         _写入群作用域信息(会话标识, 失败缓存, appid)
+        移除状态 = _处理群资料查询移除(会话标识, appid, exc, 状态代次, 阶段="group_info")
+        if 移除状态 is not None and 移除状态.get("status") == "removed":
+            return _构造已移除群摘要(会话标识, appid=appid)
         详情 = _群信息异常摘要(exc)
         logger.warning(
             "消息记录群信息刷新失败：stage=group_info, group_id=%s, appid=%s, "
@@ -8458,9 +8482,6 @@ async def 刷新群信息(
             详情["detail"],
             冷却秒数,
         )
-        移除状态 = _处理群失效成员状态(会话标识, appid, exc, 状态代次)
-        if 移除状态 is not None and 移除状态.get("status") == "removed":
-            return _构造已移除群摘要(会话标识, appid=appid)
         return None
 
 

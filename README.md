@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，控制台集成在 AstrBot 工作台插件页中，并提供 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.702-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.703-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.702 |
+| 版本 | v6.1.703 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -393,7 +393,7 @@ http://服务器IP:8090/openapi/qq-reader/v1/chapters?key=你的Key&book_id=书�
 | GitHub 已更新但仍是旧行为 | 检查实际插件目录和启动版本；拉取/重装之后再重载，必要时重启容器 |
 | `rate_limit_check.stage`、会话被暂停 | AstrBot 核心限流；检查当前平台实际使用的 `platform_settings.rate_limit`，`stall` 等待、`discard` 丢弃 |
 | 群资料刷新受限 | `bot_state` 每分钟 30 次，`info` 和 `announces` 各每秒 30 次，按 AppID/接口共享；强制刷新不绕过配额和失败冷却 |
-| 群状态被标记已移除 | 可信退群事件，或 HTTP400/SDK 缺失 HTTP 时完整码对 `11255/40011028`、`11293/40011026`；429、权限、认证、网络失败不能据此判离群 |
+| 群状态被标记已移除 | 可信退群事件，或 HTTP400/SDK 缺失 HTTP 时完整码对 `11255/40011028`、`11293/40011026`；首次归入「已移除」时记 INFO，重复确认记 DEBUG，历史记录保留。限流、权限、认证和网络故障仍告警，不据此判离群 |
 | 凭据错误 `100016` | 检查当前 QQ 官方平台 AppID/ClientSecret；认证通道冷却 60 秒，保留状态与历史 |
 | 下载/发送失败 | 核对同一任务的阶段、数字状态码和版本；不要只凭目录数量差异、单次超时或 Event loop lag 猜原因 |
 | QQ 官方 Markdown 发送失败 | 核对 `reply_mode`、`target_type`、HTTP、`code` 和 `err_code`；只有 `40034105` 表示主动推送被拒绝，不能把所有发送异常当权限问题 |
