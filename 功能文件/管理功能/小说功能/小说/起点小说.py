@@ -1816,10 +1816,6 @@ def _读取起点账号记录(配置: Any) -> dict[str, Any] | None:
             信息 = _起点账号信息(记录.get("cookie"))
             if 信息:
                 信息["updated_at"] = max(0, 安全整数(记录.get("updated_at"), 0)) or 信息["updated_at"]
-                # 安装时间由控制台保存时写入（见 保存起点账号），用于推算限免剩余天数。
-                安装时间 = 安全整数(记录.get("install_time"), 0)
-                if 安装时间 > 0:
-                    信息["install_time"] = 安装时间
                 return 信息
         return None
     return None
@@ -1836,12 +1832,9 @@ def 读取起点账号摘要(配置: Any) -> dict[str, Any]:
     记录 = _读取起点账号记录(配置)
     if not 记录:
         return {"configured": False, "account": None}
-    # 限免剩余天数按「安装时间 + 15 天」推算（实测依据见 _按安装时间算限免）。
+    # 限免倒计时来自 welfarecenter 接口（见 异步刷新起点限免），
+    # 由 异步刷新起点账号资料 写入缓存。
     资料 = _读取起点资料缓存(记录["uid"])
-    if not 资料.get("limit_free"):
-        限免 = _按安装时间算限免(记录.get("install_time"))
-        if 限免:
-            资料["limit_free"] = 限免
     return {
         "configured": True,
         "account": {
@@ -1850,7 +1843,6 @@ def 读取起点账号摘要(配置: Any) -> dict[str, Any]:
             "has_token": bool(记录.get("token")),
             "has_yuewen": bool(记录.get("yw_guid") and 记录.get("yw_key")),
             "updated_at": int(记录.get("updated_at") or 0),
-            "install_time": int(记录.get("install_time") or 0),
             # 账号资料（昵称/头像/会员/余额）由 异步刷新起点账号资料 写入缓存。
             **资料,
         },
@@ -1870,7 +1862,21 @@ def _读取起点资料缓存(uid: str) -> dict[str, Any]:
         return {}
     if time.time() - float(项.get("_fetched_at") or 0) > _资料缓存秒数:
         return {}
-    return {k: v for k, v in 项.items() if not k.startswith("_")}
+    结果 = {k: v for k, v in 项.items() if not k.startswith("_")}
+    # 限免倒计时：RemainTime 是响应时刻的绝对值，缓存期间按流逝时间扣减，
+    # 否则 10 分钟内显示的天数会静止不动。
+    限免 = 结果.get("limit_free")
+    if isinstance(限免, dict) and 限免.get("remain_ms"):
+        流逝 = max(0.0, (time.time() - float(限免.get("_fetched_at") or 0)) * 1000)
+        剩余 = max(0, int(限免["remain_ms"]) - int(流逝))
+        限免 = dict(限免)
+        限免["remain_ms"] = 剩余
+        限免["days_left"] = int(剩余 // 86_400_000)
+        限免["active"] = 剩余 > 0
+        限免["status"] = 1 if 剩余 > 0 else 2
+        限免.pop("_fetched_at", None)
+        结果["limit_free"] = 限免
+    return 结果
 
 
 def _解析起点账号资料(数据: Mapping[str, Any]) -> dict[str, Any]:
@@ -1918,127 +1924,7 @@ def _解析起点账号资料(数据: Mapping[str, Any]) -> dict[str, Any]:
         "free_balance": _整数(余额.get("QdFreeBalance")) + _整数(余额.get("YdFreeBalance")),
         "coupon": _整数(余额.get("Coupon")),
         "month_ticket": _整数(余额.get("MonthTicket")),
-        # 新人限免：由 _解析新人限免() 在拿到书城页面数据后填充。
-        "limit_free": _解析新人限免(数据),
     }
-
-
-def _按安装时间算限免(安装毫秒: Any, 限免天数: int = 15) -> dict[str, Any]:
-    """按 App 的安装时间推算新人限免剩余天数。
-
-    **实测依据（2026-12-14，模拟器 127.0.0.1:16736，账号 509125262）**：
-
-    起点 App 把限免信息存在本地 ``QDConfig`` 库的 ``setting`` 表里：
-
-    * ``SettingInstallTime`` = ``1797113959964``（2026-12-13 06:19）
-    * ``IsFreshmanLimitFree`` / ``IsFreeReadingUser`` = ``True``
-    * ``IsFreshman`` / ``IsNewDevice`` / ``NewQimei`` = ``1``
-    * 另有 ``SettingBookShowNewUserLimit<书号>`` = ``1``（逐书标记）
-
-    界面「新人限免中 剩余 N 天」由**安装时间 + 限免总时长**算得，反推验证：
-
-    | 假设总时长 | 截图时刻(2026-12-14 18:35)剩余 | 界面显示 |
-    |---|---|---|
-    | 14 天 | 12.49 天 | 12 天 ✗ |
-    | **15 天** | **13.49 天** | **13 天 ✓** |
-    | 16 天 | 14.49 天 | 14 天 ✗ |
-
-    只有 15 天与截图「剩余 13 天」吻合，即到期时间 = 安装时间 + 15 天。
-
-    注意：``app_config.json`` 里的 ``IsFreshmanLimitFree`` 是**客户端缓存**，
-    服务端撤销后不会立即同步（项目文档 QD-071 已记录），因此这里只用它判断
-    「是否新人」，实际剩余天数按时间算，过期即不再显示。
-    """
-    try:
-        安装 = int(安装毫秒 or 0) / 1000
-    except (TypeError, ValueError):
-        return {}
-    if 安装 <= 0:
-        return {}
-    到期 = 安装 + max(1, int(限免天数)) * 86400
-    现在 = time.time()
-    剩余秒 = 到期 - 现在
-    if 剩余秒 <= 0:
-        return {
-            "status": 2, "active": False, "days": 限免天数, "days_left": 0,
-            "end_time": int(到期 * 1000),
-            "end_text": time.strftime("%Y-%m-%d %H:%M", time.localtime(到期)),
-            "source": "install_time",
-        }
-    return {
-        "status": 1,
-        "active": True,
-        "days": 限免天数,
-        # 界面用向下取整（13.49 → 显示 13），保持一致。
-        "days_left": int(剩余秒 // 86400),
-        "end_time": int(到期 * 1000),
-        "end_text": time.strftime("%Y-%m-%d %H:%M", time.localtime(到期)),
-        "source": "install_time",
-    }
-
-
-def _解析新人限免(数据: Any) -> dict[str, Any]:
-    """从书城页面数据里提取「新人限免中 剩余 N 天」。
-
-    字段位置（依据项目内 `pure_python/qidian_benefits.py` 的静态还原）：
-      ``Data.<卡片>.Data.CommonExt.FreshmanWelfare.LimitFreeReceiveInfo`` 下有
-      ``LimitFreeStatus``（-2 需登录 / -1 缺状态 / 0 未领取 / 1 已领取 / 2 已过期）、
-      ``LimitFreeEndTime``（毫秒时间戳）、``LimitFreeDays``（天数）。
-
-    注意：这些字段在 ``getsquarepagepiece``（书城页面分片）里，需要**真实页面坐标**
-    （site/pageId/scene/pg/pz/abTestSize/skipDetailSwitch/srcItemId）才能请求成功；
-    坐标随 App 版本和页面变化，纯猜测会返回 ``-3 参数错误``。因此这里做成
-    「拿到数据就解析、拿不到就返回空」，不硬编码坐标、不额外发请求。
-    """
-    if not isinstance(数据, (dict, list)):
-        return {}
-
-    命中: dict[str, Any] = {}
-
-    def 走(节点: Any, 深度: int = 0) -> None:
-        if 命中 or 深度 > 12:
-            return
-        if isinstance(节点, dict):
-            福利 = 节点.get("FreshmanWelfare")
-            if isinstance(福利, dict):
-                领取 = 福利.get("LimitFreeReceiveInfo")
-                if isinstance(领取, dict) and "LimitFreeStatus" in 领取:
-                    try:
-                        状态 = int(领取.get("LimitFreeStatus"))
-                    except (TypeError, ValueError):
-                        状态 = -1
-                    try:
-                        结束 = max(0, int(领取.get("LimitFreeEndTime") or 0))
-                    except (TypeError, ValueError):
-                        结束 = 0
-                    try:
-                        天数 = max(0, int(领取.get("LimitFreeDays") or 0))
-                    except (TypeError, ValueError):
-                        天数 = 0
-                    # 剩余天数优先按结束时间实时算，避免服务端天数不刷新。
-                    剩余 = 天数
-                    if 结束 > 0:
-                        剩余毫秒 = 结束 - int(time.time() * 1000)
-                        剩余 = max(0, 剩余毫秒 // 86_400_000)
-                    命中.update({
-                        "status": 状态,
-                        "active": 状态 == 1 and (结束 == 0 or 剩余 > 0),
-                        "days": 天数,
-                        "days_left": 剩余,
-                        "end_time": 结束,
-                        "end_text": (time.strftime("%Y-%m-%d %H:%M",
-                                                   time.localtime(结束 // 1000))
-                                     if 结束 else ""),
-                    })
-                    return
-            for v in 节点.values():
-                走(v, 深度 + 1)
-        elif isinstance(节点, list):
-            for v in 节点[:50]:
-                走(v, 深度 + 1)
-
-    走(数据)
-    return 命中
 
 
 async def 异步刷新起点账号资料(配置: Any) -> dict[str, Any]:
@@ -2062,15 +1948,88 @@ async def 异步刷新起点账号资料(配置: Any) -> dict[str, Any]:
         logger.warning("起点账号资料刷新失败：错误类型=%s", type(exc).__name__)
     finally:
         await 客户端.close()
+    # 顺带拉一次新人福利中心（限免倒计时来自这里，见 _解析限免倒计时）。
+    try:
+        await 异步刷新起点限免(配置)
+    except Exception as exc:
+        logger.debug("起点限免刷新失败：错误类型=%s", type(exc).__name__)
     return 读取起点账号摘要(配置)
 
 
-def 保存起点账号(配置: Any, cookie: Any, 安装时间: Any = 0) -> dict[str, Any]:
-    """校验并保存一份完整 Cookie，返回最新摘要。
+# 新人福利中心接口。APK 反编译（libapp.so 里 Flutter 层的 Dart 字符串）发现，
+# 这是唯一直接返回「剩余限免时间」的接口：
+#   Data.WelfareCountdownModule = {
+#       "IsExperiment": 0, "LimitfreeValidText": "今日生效中",
+#       "RemainTime": 1138825336,        ← 剩余毫秒数，服务端实时计算
+#       "Title": "海量作品限免", "Type": 1,
+#   }
+# 实测（2026-12-14，账号 509125262）：连续两次调用 RemainTime 分别为
+# 1138810411、1138807998，逐次递减，换算 13.18 天 → 界面显示「剩余 13 天」。
+_福利中心路径 = "/argus/api/v1/freshman/welfarecenter"
 
-    ``安装时间`` 是起点 App 的安装时间戳（毫秒），用于推算新人限免剩余天数
-    （见 ``_按安装时间算限免``）。控制台从本地 ``QDConfig`` 库读取后传入；
-    取不到时传 0，限免行不显示，其余功能不受影响。
+
+def _解析限免倒计时(数据: Mapping[str, Any]) -> dict[str, Any]:
+    """从 welfarecenter 响应里提取限免倒计时。
+
+    ``RemainTime`` 是**毫秒**，绝对值随请求时刻递减，所以必须记录
+    「响应到达时刻」才能换算到期时间；缓存后按流逝时间扣减，避免显示静止。
+    """
+    if not isinstance(数据, Mapping):
+        return {}
+    模块 = 数据.get("WelfareCountdownModule")
+    if not isinstance(模块, Mapping):
+        return {}
+    try:
+        剩余毫秒 = max(0, int(模块.get("RemainTime") or 0))
+    except (TypeError, ValueError):
+        return {}
+    if not 剩余毫秒:
+        return {}
+    现在 = time.time()
+    到期 = 现在 + 剩余毫秒 / 1000
+    return {
+        "status": 1 if 剩余毫秒 > 0 else 2,
+        "active": 剩余毫秒 > 0,
+        "title": str(模块.get("Title") or "新人限免")[:32],
+        "valid_text": str(模块.get("LimitfreeValidText") or "")[:24],
+        # 界面按整天向下取整（13.18 → 13）。
+        "days_left": int(剩余毫秒 // 86_400_000),
+        "remain_ms": 剩余毫秒,
+        "end_time": int(到期 * 1000),
+        "end_text": time.strftime("%Y-%m-%d %H:%M", time.localtime(到期)),
+        "source": "welfarecenter",
+        "_fetched_at": 现在,
+    }
+
+
+async def 异步刷新起点限免(配置: Any) -> dict[str, Any]:
+    """从 welfarecenter 接口刷新新人限免剩余时间，写入资料缓存。
+
+    纯 Python 直连，不需要模拟器。失败只记日志，不影响账号可用性。
+    """
+    设备 = _从全局配置取设备(配置)
+    if 设备 is None:
+        return 读取起点账号摘要(配置)
+    客户端 = 异步起点客户端(设备=设备, timeout=15)
+    try:
+        载荷 = await 客户端._get(_福利中心路径, [])
+        数据 = 载荷.get("Data") or 载荷.get("data") or {}
+        限免 = _解析限免倒计时(数据)
+        if 限免:
+            uid = str(设备.uid)
+            项 = dict(_资料缓存.get(uid) or {})
+            项["limit_free"] = 限免
+            项.setdefault("_fetched_at", time.time())
+            _资料缓存[uid] = 项
+    except Exception as exc:
+        logger.warning("起点限免刷新失败：错误类型=%s", type(exc).__name__)
+    finally:
+        await 客户端.close()
+    return 读取起点账号摘要(配置)
+
+
+def 保存起点账号(配置: Any, cookie: Any) -> dict[str, Any]:
+    """校验并保存一份完整 Cookie，返回最新摘要。
 
     Cookie 无效时抛 ``ValueError``，由控制台转成可读提示。
     """
@@ -2079,12 +2038,6 @@ def 保存起点账号(配置: Any, cookie: Any, 安装时间: Any = 0) -> dict[
     信息 = _起点账号信息(cookie)
     if not 信息:
         raise ValueError("起点 Cookie 无效")
-    try:
-        安装毫秒 = max(0, int(安装时间 or 0))
-    except (TypeError, ValueError):
-        安装毫秒 = 0
-    if 安装毫秒:
-        信息["install_time"] = 安装毫秒
     写入运行状态值(
         配置, 起点登录态命名空间, 起点登录态状态键,
         json.dumps(信息, ensure_ascii=True, separators=(",", ":")),

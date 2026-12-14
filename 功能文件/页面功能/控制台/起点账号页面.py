@@ -20,9 +20,6 @@
                     <label class="qq-reader-field-label" for="qidian-cookie">起点完整 Cookie</label>
                     <textarea id="qidian-cookie" class="qq-reader-cookie" rows="4" autocomplete="off" spellcheck="false" placeholder="从起点 App 复制整段 Cookie，例如 qid=…; QDInfo=…; cmfuToken=…"></textarea>
                     <p class="qq-reader-field-hint">会从中自动解析设备标识、账号 UID、登录令牌与 ywguid/ywkey。Cookie 只写入数据库，不回显、不写日志。</p>
-                    <label class="qq-reader-field-label" for="qidian-install">起点 App 安装时间（可选，用于显示新人限免剩余天数）</label>
-                    <input id="qidian-install" class="qq-reader-input" type="datetime-local" step="1" autocomplete="off">
-                    <p class="qq-reader-field-hint">填起点 App 在这台设备上的首次安装时间。留空则不显示限免倒计时，其余功能不受影响。</p>
                     <div class="qq-auth-actions">
                       <button id="qidian-save" class="primary-button" type="button">保存账号</button>
                       <button id="qidian-cancel" class="outline-button" type="button">取消</button>
@@ -83,7 +80,7 @@
           const f = account.limit_free || {};
           if (!f.status && f.status !== 0) return '';
           if (f.active) {
-            return `<span class="is-vip">新人限免中</span><small>剩余 ${esc(String(f.days_left ?? 0))} 天${f.end_text ? ' · 到期 ' + esc(f.end_text) : ''}</small>`;
+            return `<span class="is-vip">${esc(f.title || '新人限免中')}</span><small>剩余 ${esc(String(f.days_left ?? 0))} 天${f.valid_text ? ' · ' + esc(f.valid_text) : ''}${f.end_text ? ' · 到期 ' + esc(f.end_text) : ''}</small>`;
           }
           if (f.status === 2) return `<span>新人限免已过期</span><small>${esc(f.end_text || '')}</small>`;
           if (f.status === 0) return `<span>新人限免未领取</span><small>可在起点 App 内领取</small>`;
@@ -105,13 +102,6 @@
         $('qidian-delete')?.addEventListener('click', () => { if (confirm('清除已保存的起点账号？清除后起点书源将不可用。')) void deleteQidianAccount(); });
         $('qidian-refresh')?.addEventListener('click', () => void refreshQidianProfile());
         if ($('qidian-cookie-form')) $('qidian-cookie-form').hidden = !qidianState.editing;
-        // 编辑时把已保存的安装时间回填到输入框。
-        const 安装框 = $('qidian-install');
-        if (安装框 && qidianState.editing && account?.install_time && !安装框.value) {
-          const d = new Date(Number(account.install_time));
-          const pad = (n) => String(n).padStart(2, '0');
-          安装框.value = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-        }
       };
       const refreshQidianProfile = async () => {
         if (!qidianEditable() || qidianState.pending) return;
@@ -147,17 +137,10 @@
         if (!qidianEditable() || qidianState.pending) return;
         const cookie = $('qidian-cookie')?.value.trim() || '';
         if (!cookie) return qidianMessage('请先粘贴起点完整 Cookie。');
-        // 安装时间可选：datetime-local 的值按本地时区解析成毫秒时间戳。
-        const 安装输入 = $('qidian-install')?.value || '';
-        let 安装时间 = 0;
-        if (安装输入) {
-          const 毫秒 = new Date(安装输入).getTime();
-          if (Number.isFinite(毫秒) && 毫秒 > 0) 安装时间 = 毫秒;
-        }
         const appid = consoleAppid, scope = consoleGeneration, generation = qidianState.generation;
         qidianState.pending = true; qidianMessage('正在保存…');
         try {
-          const data = await api('qidian-auth', {method:'POST', body:JSON.stringify({cookie, install_time:安装时间}), botAppid:appid});
+          const data = await api('qidian-auth', {method:'POST', body:JSON.stringify({cookie}), botAppid:appid});
           if (!qidianCurrent(appid, scope, generation)) return;
           qidianState.auth = data; qidianState.editing = false; clearQidianCookie();
           qidianMessage('起点账号已保存，现在可以直接搜索和下载。'); renderQidianAccount(); toast('起点账号已保存');

@@ -1,3 +1,18 @@
+## v6.1.687
+- **起点新人限免剩余天数改为官方接口实时数据**（不再是安装时间推算）。
+- 找到真正的接口：`GET /argus/api/v1/freshman/welfarecenter`（Flutter `libapp.so` 的 Dart 字符串里发现，之前 Java 反编译里没有）。
+- 返回 `Data.WelfareCountdownModule`：
+  ```json
+  {"IsExperiment": 0, "LimitfreeValidText": "今日生效中",
+   "RemainTime": 1138825336, "Title": "海量作品限免", "Type": 1}
+  ```
+  **`RemainTime` 是服务端实时计算的剩余毫秒数**。实测连续两次调用为 1138810411、1138807998（逐次递减），换算 **13.18 天 → 显示「剩余 13 天」**，与 App 截图完全一致；到期 2026-12-27 23:59。
+- 纯 Python 直连，无需模拟器；耗时约 0.4~0.6 秒。
+- 新增 `_解析限免倒计时()`、`异步刷新起点限免()`；`异步刷新起点账号资料()` 会同步拉取限免数据并写入缓存；缓存读取时按流逝时间扣减 `RemainTime`，保证 10 分钟缓存期内天数仍然准确。
+- 控制台限免行显示接口返回的 `Title` 与 `LimitfreeValidText`：「海量作品限免 · 剩余 13 天 · 今日生效中 · 到期 2026-12-27 23:59」。
+- **移除**之前的「安装时间 + 15 天」推算方案与 `_按安装时间算限免`、`_解析新人限免`，以及控制台的安装时间输入框（该方案只是巧合吻合）。
+- 排查结论备注：`getsquarepagepiece` 的 `FreshmanWelfare` 在当前账号下只返回 `LoginGuideModule`（未登录引导卡），没有 `LimitFreeReceiveInfo`；`/argus/api/v1/freshman/limitfreepopup` 返回 `-11205 用户不符合可见范围`；`getlimitfreelist` 返回 `-1`。真正可用的是 `welfarecenter`。
+
 ## v6.1.686
 - **起点新人限免剩余天数已实现**，显示方式与 QQ阅读一致（「新人限免中 剩余 N 天 · 到期 时间」）。
 - **抓取过程与实测结论**（模拟器 127.0.0.1:16736，账号 509125262，2026-12-14）：

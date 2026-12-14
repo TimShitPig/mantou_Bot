@@ -3382,13 +3382,10 @@ async def _处理起点账号保存(request: web.Request) -> web.Response:
     cookie = 数据.get("cookie")
     if not isinstance(cookie, str) or not cookie.strip() or len(cookie) > 8192:
         return _控制台错误(400, "请粘贴起点完整 Cookie")
-    # 安装时间可选：用于推算新人限免剩余天数（见 起点小说._按安装时间算限免）。
-    # 取不到时传 0，限免行不显示，不影响账号保存。
-    安装时间 = 数据.get("install_time", 0)
     try:
         from 功能文件.管理功能.小说功能.小说 import 起点小说
 
-        摘要 = await _控制台线程执行(起点小说.保存起点账号, 配置, cookie, 安装时间)
+        摘要 = await _控制台线程执行(起点小说.保存起点账号, 配置, cookie)
         return _QQ阅读JSON({"ok": True, "editable": True, "message": "起点账号已保存", **摘要})
     except ValueError:
         return _控制台错误(400, "Cookie 里解析不出设备标识或账号 UID，请确认复制完整")
