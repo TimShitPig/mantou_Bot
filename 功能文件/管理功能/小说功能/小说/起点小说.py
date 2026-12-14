@@ -1840,8 +1840,98 @@ def 读取起点账号摘要(配置: Any) -> dict[str, Any]:
             "has_token": bool(记录.get("token")),
             "has_yuewen": bool(记录.get("yw_guid") and 记录.get("yw_key")),
             "updated_at": int(记录.get("updated_at") or 0),
+            # 账号资料（昵称/头像/会员/余额）由 异步刷新起点账号资料 写入缓存。
+            **_读取起点资料缓存(记录["uid"]),
         },
     }
+
+
+# 账号资料缓存：key 是 uid，value 是资料字典 + 抓取时刻。
+# 控制台每次打开都请求一次官方接口太浪费，缓存 10 分钟。
+_资料缓存: dict[str, dict[str, Any]] = {}
+_资料缓存秒数 = 600
+
+
+def _读取起点资料缓存(uid: str) -> dict[str, Any]:
+    """取缓存的账号资料；过期或没有时返回空，由调用方决定是否刷新。"""
+    项 = _资料缓存.get(str(uid))
+    if not isinstance(项, dict):
+        return {}
+    if time.time() - float(项.get("_fetched_at") or 0) > _资料缓存秒数:
+        return {}
+    return {k: v for k, v in 项.items() if not k.startswith("_")}
+
+
+def _解析起点账号资料(数据: Mapping[str, Any]) -> dict[str, Any]:
+    """把 getaccountpage 的 Data 解析成控制台需要的资料字段。
+
+    实测字段（2026-12-14，账号 509125262）：
+      ``UserBasicInfo.NickName`` 昵称、``UserBasicInfo.Head`` 头像、
+      ``UserBasicInfo.LevelName`` 等级名、``UserBasicInfo.Level`` 等级、
+      ``Member.IsMember``/``ExpireTime`` 会员状态与到期时间、
+      ``AccountBalance.QdFreeBalance``/``YdFreeBalance`` 免费余额、
+      ``AccountBalance.Coupon``/``MonthTicket`` 券与月票。
+    """
+    基本 = 数据.get("UserBasicInfo") or {}
+    会员 = 数据.get("Member") or {}
+    余额 = 数据.get("AccountBalance") or {}
+    if not isinstance(基本, dict):
+        基本 = {}
+    if not isinstance(会员, dict):
+        会员 = {}
+    if not isinstance(余额, dict):
+        余额 = {}
+
+    def _整数(值: Any) -> int:
+        try:
+            return max(0, int(值 or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    头像 = str(基本.get("Head") or "").strip()
+    # 起点头像是 me.qidian.com 的固定路径，统一升到 200x200 更清晰。
+    头像 = re.sub(r"/100x100/", "/200x200/", 头像) if 头像 else ""
+    到期 = _整数(会员.get("ExpireTime"))
+    return {
+        "nickname": str(基本.get("NickName") or "").strip()[:64],
+        "avatar_url": 头像[:512],
+        "level_name": str(基本.get("LevelName") or "").strip()[:32],
+        "level": str(基本.get("Level") or "").strip()[:16],
+        "growth": _整数((基本.get("UserGrowth") or {}).get("Growth")
+                        if isinstance(基本.get("UserGrowth"), dict) else 0),
+        "is_member": bool(_整数(会员.get("IsMember"))),
+        "member_title": str(会员.get("Title") or "").strip()[:32],
+        "member_expire_at": 到期,
+        "member_expire_text": (time.strftime("%Y-%m-%d %H:%M", time.localtime(到期))
+                               if 到期 else ""),
+        "free_balance": _整数(余额.get("QdFreeBalance")) + _整数(余额.get("YdFreeBalance")),
+        "coupon": _整数(余额.get("Coupon")),
+        "month_ticket": _整数(余额.get("MonthTicket")),
+    }
+
+
+async def 异步刷新起点账号资料(配置: Any) -> dict[str, Any]:
+    """拉取一次官方账号资料并写缓存，返回最新摘要。
+
+    控制台打开起点页签时调用；失败只记日志，不影响账号本身可用。
+    """
+    设备 = _从全局配置取设备(配置)
+    if 设备 is None:
+        return 读取起点账号摘要(配置)
+    客户端 = 异步起点客户端(设备=设备, timeout=20)
+    try:
+        载荷 = await 客户端._get("/argus/api/v3/user/getaccountpage", [])
+        数据 = 载荷.get("Data") or 载荷.get("data") or {}
+        if isinstance(数据, dict) and 数据.get("UserBasicInfo"):
+            _资料缓存[str(设备.uid)] = {
+                **_解析起点账号资料(数据),
+                "_fetched_at": time.time(),
+            }
+    except Exception as exc:
+        logger.warning("起点账号资料刷新失败：错误类型=%s", type(exc).__name__)
+    finally:
+        await 客户端.close()
+    return 读取起点账号摘要(配置)
 
 
 def 保存起点账号(配置: Any, cookie: Any) -> dict[str, Any]:

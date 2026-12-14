@@ -3336,10 +3336,38 @@ async def _处理起点账号(request: web.Request) -> web.Response:
         from 功能文件.管理功能.小说功能.小说 import 起点小说
 
         摘要 = await _控制台线程执行(起点小说.读取起点账号摘要, 配置)
+        # 已配置账号时顺带刷新一次官方资料（昵称/头像/会员/余额）。
+        # 内部有 10 分钟缓存，重复打开页签不会反复请求。
+        if 摘要.get("configured") and not 摘要.get("account", {}).get("nickname"):
+            try:
+                摘要 = await asyncio.wait_for(
+                    起点小说.异步刷新起点账号资料(配置), timeout=12)
+            except Exception as exc:
+                logger.debug("帮助控制台 起点资料刷新失败：错误类型=%s",
+                             type(exc).__name__)
         return _QQ阅读JSON({"ok": True, "editable": _数据库会话可用(配置), **摘要})
     except Exception as exc:
         logger.warning("帮助控制台 起点账号读取失败：错误类型=%s", type(exc).__name__)
         return _控制台错误(500, "起点账号读取失败")
+
+
+async def _处理起点账号刷新(request: web.Request) -> web.Response:
+    """强制刷新起点账号资料（昵称/头像/会员/余额）。"""
+    if not _请求已授权(request):
+        return _控制台错误(401, "请先登录控制台")
+    配置 = _当前作用域配置()
+    try:
+        from 功能文件.管理功能.小说功能.小说 import 起点小说
+
+        摘要 = await asyncio.wait_for(
+            起点小说.异步刷新起点账号资料(配置), timeout=20)
+        return _QQ阅读JSON({"ok": True, "editable": _数据库会话可用(配置),
+                           "message": "起点资料已刷新", **摘要})
+    except asyncio.TimeoutError:
+        return _控制台错误(504, "起点资料刷新超时，请稍后重试")
+    except Exception as exc:
+        logger.warning("帮助控制台 起点资料刷新失败：错误类型=%s", type(exc).__name__)
+        return _控制台错误(502, "起点资料刷新失败，请稍后重试")
 
 
 async def _处理起点账号保存(request: web.Request) -> web.Response:
