@@ -136,7 +136,8 @@
     .studio-bot-facts dd { margin: 0; overflow-wrap: anywhere; font-weight: 680; font-variant-numeric: tabular-nums; }
     .studio-bot-tabs {
       display: grid;
-      grid-template-columns: repeat(6, minmax(max-content, 1fr));
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(max-content, 1fr);
       gap: 4px;
       width: min(100%, 850px);
       overflow-x: auto;
@@ -392,12 +393,13 @@
     }
     @media (max-width: 560px) {
       .studio-bot-tabs {
+        grid-auto-flow: row;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 8px;
         width: 100%;
         overflow: visible;
       }
-      .studio-bot-tabs button:last-child { grid-column: auto; }
+      .studio-bot-tabs button:last-child:nth-child(odd) { grid-column: 1 / -1; }
     }
     #page-bot .qq-reader-toolbar { flex-wrap: wrap; margin: 0 0 16px; gap: 10px; font-size: 12px; }
     #page-bot .qq-reader-accounts { gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 226px), 280px)); }

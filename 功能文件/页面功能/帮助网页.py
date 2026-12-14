@@ -22,7 +22,7 @@ except Exception:
 _载入前已有页面模块 = set(sys.modules)
 
 from . import QQ阅读开放接口, 知乎账号后台
-from .控制台 import 知乎账号页面
+from .控制台 import 知乎账号页面, 起点账号页面
 from . import 帮助网页后端 as 后端
 from .公共样式 import 新版外观样式
 from .控制台 import (
@@ -41,6 +41,7 @@ from .登录认证 import 控制台密码, 登录页面, 登录页面样式, 登
 # 先刷新主题和片段，再重载缓存完整 HTML 的页面模板。
 for _页面模块 in (
     知乎账号页面,
+    起点账号页面,
     业务工作台,
     业务工作台样式,
     业务工作台脚本,
@@ -325,6 +326,7 @@ async def 停止帮助网页服务(服务: 帮助网页服务 | None, *, 保留�
         await QQ阅读开放接口.停止接口服务(保留任务=保留会话)
         await 后端._取消全部夸克网页扫码()
         await 后端._取消全部QQ阅读网页扫码()
+        await 后端._取消全部起点扫码()
         await 后端._取消全部QQ阅读App登录()
         await 后端._取消全部晋江网页扫码()
         await 后端.停止实时连接()

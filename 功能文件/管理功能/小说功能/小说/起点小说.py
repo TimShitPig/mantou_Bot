@@ -1957,12 +1957,11 @@ def _起点设备标识展示(qimei: str) -> str:
 
 def 读取起点账号摘要(配置: Any) -> dict[str, Any]:
     """控制台用的账号摘要；不返回 Cookie 原文。"""
+    指纹 = _配置指纹(配置)
     记录 = _读取起点账号记录(配置)
     if not 记录:
         return {"configured": False, "account": None}
-    # 限免倒计时来自 welfarecenter 接口（见 异步刷新起点限免），
-    # 由 异步刷新起点账号资料 写入缓存。
-    资料 = _读取起点资料缓存(记录["uid"])
+    资料 = _读取起点资料缓存(指纹, 记录["uid"])
     return {
         "configured": True,
         "account": {
@@ -1972,26 +1971,25 @@ def 读取起点账号摘要(配置: Any) -> dict[str, Any]:
             "has_token": bool(记录.get("token")),
             "has_yuewen": bool(记录.get("yw_guid") and 记录.get("yw_key")),
             "updated_at": int(记录.get("updated_at") or 0),
-            # 账号资料（昵称/头像/会员/余额）由 异步刷新起点账号资料 写入缓存。
+            "is_member": None,
+            "profile_updated_at": None,
             **资料,
         },
     }
 
 
-# 账号资料缓存：key 是 uid，value 是资料字典 + 抓取时刻。
-# 控制台每次打开都请求一次官方接口太浪费，缓存 10 分钟。
-_资料缓存: dict[str, dict[str, Any]] = {}
+# 指纹已包含数据库、AppID 和账号代次，UID 相同的不同机器人也不共用资料。
+_资料缓存: dict[tuple[str, str], dict[str, Any]] = {}
 _资料缓存秒数 = 600
+_资料缓存上限 = 128
 
 
-def _读取起点资料缓存(uid: str) -> dict[str, Any]:
-    """取缓存的账号资料；过期或没有时返回空，由调用方决定是否刷新。"""
-    项 = _资料缓存.get(str(uid))
-    if not isinstance(项, dict):
+def _读取起点资料缓存(指纹: str, uid: str) -> dict[str, Any]:
+    """过期或没有资料时返回空，由控制台决定是否补查。"""
+    项 = _资料缓存.get((指纹, uid))
+    if not 项 or time.time() - 项["profile_updated_at"] >= _资料缓存秒数:
         return {}
-    if time.time() - float(项.get("_fetched_at") or 0) > _资料缓存秒数:
-        return {}
-    结果 = {k: v for k, v in 项.items() if not k.startswith("_")}
+    结果 = dict(项)
     # 限免倒计时：RemainTime 是响应时刻的绝对值，缓存期间按流逝时间扣减，
     # 否则 10 分钟内显示的天数会静止不动。
     限免 = 结果.get("limit_free")
@@ -2038,6 +2036,10 @@ def _解析起点账号资料(数据: Mapping[str, Any]) -> dict[str, Any]:
     # 起点头像是 me.qidian.com 的固定路径，统一升到 200x200 更清晰。
     头像 = re.sub(r"/100x100/", "/200x200/", 头像) if 头像 else ""
     到期 = _整数(会员.get("ExpireTime"))
+    标记 = 会员.get("IsMember")
+    会员状态 = None
+    if type(标记) in (bool, int, str) and 标记 in (0, 1, "0", "1"):
+        会员状态 = 标记 in (1, "1")
     return {
         "nickname": str(基本.get("NickName") or "").strip()[:64],
         "avatar_url": 头像[:512],
@@ -2045,7 +2047,7 @@ def _解析起点账号资料(数据: Mapping[str, Any]) -> dict[str, Any]:
         "level": str(基本.get("Level") or "").strip()[:16],
         "growth": _整数((基本.get("UserGrowth") or {}).get("Growth")
                         if isinstance(基本.get("UserGrowth"), dict) else 0),
-        "is_member": bool(_整数(会员.get("IsMember"))),
+        "is_member": 会员状态,
         "member_title": str(会员.get("Title") or "").strip()[:32],
         "member_expire_at": 到期,
         "member_expire_text": (time.strftime("%Y-%m-%d", time.localtime(到期))
@@ -2057,32 +2059,54 @@ def _解析起点账号资料(数据: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def 异步刷新起点账号资料(配置: Any) -> dict[str, Any]:
-    """拉取一次官方账号资料并写缓存，返回最新摘要。
-
-    控制台打开起点页签时调用；失败只记日志，不影响账号本身可用。
-    """
-    设备 = _从全局配置取设备(配置)
+    """只在取得当前账号的真实资料后返回成功，限免信息尽力补充。"""
+    指纹 = _配置指纹(配置)
+    设备 = await asyncio.to_thread(_从全局配置取设备, 配置)
     if 设备 is None:
-        return 读取起点账号摘要(配置)
+        raise 起点错误("missing_credential")
+    _核对起点账号(配置, 指纹, 设备)
     客户端 = 异步起点客户端(设备=设备, timeout=20)
     try:
         载荷 = await 客户端._get("/argus/api/v3/user/getaccountpage", [])
         数据 = 载荷.get("Data") or 载荷.get("data") or {}
-        if isinstance(数据, dict) and 数据.get("UserBasicInfo"):
-            _资料缓存[str(设备.uid)] = {
-                **_解析起点账号资料(数据),
-                "_fetched_at": time.time(),
-            }
+        基本 = 数据.get("UserBasicInfo") if isinstance(数据, dict) else None
+        if not isinstance(基本, dict) or not 基本:
+            raise 起点错误("profile_missing")
+        返回编号 = 基本.get("UserId")
+        if 返回编号 not in (None, "") and str(返回编号).strip() != 设备.uid:
+            raise 起点错误("identity_mismatch")
+        资料 = _解析起点账号资料(数据)
+        # 旧版响应可能没有 UserId，仍接受可展示的账号资料。
+        if (返回编号 in (None, "") and 资料["is_member"] is None
+                and not any(资料[k] for k in ("nickname", "avatar_url", "level_name", "level", "member_title"))):
+            raise 起点错误("profile_missing")
+        资料["profile_updated_at"] = int(time.time())
+    except asyncio.TimeoutError:
+        raise
     except Exception as exc:
         logger.warning("起点账号资料刷新失败：错误类型=%s", type(exc).__name__)
+        raise 起点错误("profile_unavailable") from None
     finally:
         await 客户端.close()
-    # 顺带拉一次新人福利中心（限免倒计时来自这里，见 _解析限免倒计时）。
+
+    _核对起点账号(配置, 指纹, 设备)
+    # 限免是可选资料，不能因福利中心响应过慢丢掉已取得的账号信息。
     try:
-        await 异步刷新起点限免(配置)
-    except Exception as exc:
-        logger.debug("起点限免刷新失败：错误类型=%s", type(exc).__name__)
-    return 读取起点账号摘要(配置)
+        限免 = await asyncio.wait_for(_查询起点限免(设备), timeout=3)
+    except asyncio.TimeoutError:
+        限免 = {}
+    if 限免:
+        资料["limit_free"] = 限免
+    _核对起点账号(配置, 指纹, 设备)
+    _资料缓存[指纹, 设备.uid] = 资料
+    while len(_资料缓存) > _资料缓存上限:
+        _资料缓存.pop(next(iter(_资料缓存)), None)
+    摘要 = await asyncio.to_thread(读取起点账号摘要, 配置)
+    _核对起点账号(配置, 指纹, 设备)
+    账号 = 摘要.get("account") or {}
+    if 账号.get("uid") != 设备.uid or not 账号.get("profile_updated_at"):
+        raise 起点错误("profile_unavailable")
+    return 摘要
 
 
 # 新人福利中心接口。APK 反编译（libapp.so 里 Flutter 层的 Dart 字符串）发现，
@@ -2132,30 +2156,18 @@ def _解析限免倒计时(数据: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-async def 异步刷新起点限免(配置: Any) -> dict[str, Any]:
-    """从 welfarecenter 接口刷新新人限免剩余时间，写入资料缓存。
-
-    纯 Python 直连，不需要模拟器。失败只记日志，不影响账号可用性。
-    """
-    设备 = _从全局配置取设备(配置)
-    if 设备 is None:
-        return 读取起点账号摘要(配置)
+async def _查询起点限免(设备: 起点设备) -> dict[str, Any]:
+    """沿用资料请求的设备，结果由调用方核对账号后与资料一起写入。"""
     客户端 = 异步起点客户端(设备=设备, timeout=15)
     try:
         载荷 = await 客户端._get(_福利中心路径, [])
         数据 = 载荷.get("Data") or 载荷.get("data") or {}
-        限免 = _解析限免倒计时(数据)
-        if 限免:
-            uid = str(设备.uid)
-            项 = dict(_资料缓存.get(uid) or {})
-            项["limit_free"] = 限免
-            项.setdefault("_fetched_at", time.time())
-            _资料缓存[uid] = 项
+        return _解析限免倒计时(数据)
     except Exception as exc:
         logger.warning("起点限免刷新失败：错误类型=%s", type(exc).__name__)
+        return {}
     finally:
         await 客户端.close()
-    return 读取起点账号摘要(配置)
 
 
 def 保存起点账号(配置: Any, cookie: Any) -> dict[str, Any]:
