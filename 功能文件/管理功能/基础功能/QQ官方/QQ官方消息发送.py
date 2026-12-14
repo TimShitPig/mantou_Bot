@@ -76,6 +76,9 @@ def QQ消息错误分类(异常: Any) -> str:
     业务码 = {字段["code"], 字段["err_code"]}
     if 状态 == 429 or 40034100 in 业务码:
         return "rate_limit"
+    if (状态 == 400 and 业务码 - {None, 0} == {40054007}
+            and isinstance(异常, QQ消息发送错误) and 异常.reason == "http_error"):
+        return "message_too_long"
     for 码, 分类 in (
         (40034105, "permissions_denied"), (40034127, "markdown_permission_denied"),
         (40034005, "reply_expired"), (40034006, "content_violation"),
@@ -176,6 +179,14 @@ async def 提交QQ消息(http: Any, route: Any, payload: dict[str, Any], appid: 
         if not isinstance(结果, dict):
             raise QQ消息发送错误(状态, reason="invalid_response")
         错误 = QQ消息发送错误(状态, 结果.get("code"), 结果.get("err_code"))
+        # 同时带有消息 ID、损坏字段或冲突业务码时，不能确认整条消息已被拒绝。
+        if 40054007 in (错误.code, 错误.err_code) and (
+            结果.get("id") or any(
+                值 is not None and _数字(值) not in (0, 40054007)
+                for 值 in (结果.get("code"), 结果.get("err_code"))
+            )
+        ):
+            raise QQ消息发送错误(状态, reason="invalid_response")
         if not 200 <= 状态 < 300:
             raise 错误
         for 原值 in (结果.get("code"), 结果.get("err_code")):

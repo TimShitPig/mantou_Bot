@@ -17,7 +17,7 @@ from collections import Counter
 from contextlib import AsyncExitStack
 from contextvars import ContextVar
 from difflib import SequenceMatcher
-from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine, Iterable
+from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator
 
 import aiohttp
 from yarl import URL
@@ -3649,6 +3649,13 @@ def 格式化找书结果MD(会话: dict[str, Any]) -> str:
     return "\n".join(行)
 
 
+def _找书超限分段(正文: str) -> tuple[str, str] | None:
+    """仅在本页生成的书目分隔线处断开，保留原编码、占位和跨页选书指令。"""
+    分隔 = f"\n\n{找书书目分隔线}\n\n"
+    候选 = ((正文[:匹配.start()], 正文[匹配.end():]) for 匹配 in re.finditer(re.escape(分隔), 正文))
+    return min(候选, key=lambda 两段: max(len(段.encode("utf-8")) for 段 in 两段), default=None)
+
+
 def 生成找书翻页键盘(
     会话: dict[str, Any], 用户标识: str, *, 私聊: bool = False,
 ) -> dict[str, Any] | None:
@@ -3913,6 +3920,8 @@ async def _翻阅找书结果(
         if 页码 >= 总页:
             return "已经是最后一页了"
         会话["page"] = 页码 + 1
+    # 翻走后又回到同一页时，也要终止上次尚未发完的回复。
+    会话["page_revision"] = object()
     # 保留原序号；关闭的平台只隐藏对应书目，避免数字指向其他书。
     展示结果 = [项 if 项["platform"] in 允许平台 else None for 项 in 会话["results"]]
     return {**会话, "results": 展示结果}
@@ -3941,15 +3950,33 @@ async def 处理找书指令(
     if 当前会话 is None:
         return None
     页码 = 会话["page"]
+    页面标记 = 会话.get("page_revision")
+
+    def 仍是当前页() -> bool:
+        return (
+            找书会话.get(会话键) is 当前会话 and 当前会话["page"] == 页码
+            and 当前会话.get("page_revision") is 页面标记
+        )
+
     await asyncio.gather(
         _补全本页番茄状态(会话), _补全本页米读状态(会话),
         _补全本页平台状态(会话), _补全本页知乎资料(会话),
     )
-    if 找书会话.get(会话键) is not 当前会话 or 当前会话["page"] != 页码:
+    if not 仍是当前页():
         return None
     if 是QQ官方机器人(event):
+        正文 = 格式化找书结果MD(会话)
+
+        def 超限分段() -> Iterator[str]:
+            for 段 in _找书超限分段(正文) or ():
+                # 原消息或上一段等待响应期间，用户可能已经重新找书或翻页。
+                if not 仍是当前页():
+                    return
+                yield 段
+
         return {
-            "md": 格式化找书结果MD(会话),
+            "md": 正文,
+            "length_fallback": 超限分段,
             "keyboard": 生成找书翻页键盘(
                 会话, 获取找书用户标识(event), 私聊=not bool(获取群号(event)),
             ),

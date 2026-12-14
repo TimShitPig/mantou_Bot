@@ -4,7 +4,7 @@ import copy
 import hashlib
 import re
 import time
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from astrbot.api import logger
 
@@ -1131,7 +1131,9 @@ async def 发送Markdown键盘消息(
     自动提及: bool = True,
     被动事件ID: str | None = None,
     记录展示文本: str | None = None,
+    超限分段: Callable[[], Iterator[str]] | None = None,
 ) -> bool:
+    原始正文 = md文本
     if 自动提及:
         md文本 = 构造QQ官方提及Markdown(event, md文本)
         if 记录展示文本 is not None:
@@ -1289,8 +1291,42 @@ async def 发送Markdown键盘消息(
     except Exception as e:
         if 实际主动发送 and 目标会话 and 主动消息无权限(e):
             记录主动消息权限(目标会话, 目标类型, False, 发送AppID)
-        内容违规 = QQ消息错误分类(e) == "content_violation"
-        if 内容违规:
+        分类 = QQ消息错误分类(e)
+        if 分类 == "message_too_long":
+            logger.info(
+                "QQ官方Markdown长度超限：code=40054007, type=%s, chars=%s, utf8_bytes=%s, reply_mode=%s, target_type=%s",
+                "search" if 超限分段 else "other", len(md文本), len(md文本.encode("utf-8", errors="replace")),
+                回复模式, 目标类型,
+            )
+            # 仅接受业务层给出的完整书目边界。原消息明确拒绝后，最多顺序发送两段。
+            if 超限分段 and not 实际主动发送 and 记录展示文本 is None:
+                提及前缀 = md文本.removesuffix(原始正文)
+                for 序号, 段 in enumerate(超限分段(), 1):
+                    段正文 = 提及前缀 + 段
+                    分段消息体 = dict(消息体)
+                    分段消息体["markdown"] = {"content": 段正文}
+                    分段消息体["msg_seq"] = (消息体["msg_seq"] + 序号 - 1) % 10000 + 1
+                    if 序号 == 1:
+                        分段消息体.pop("keyboard", None)
+                    try:
+                        分段结果 = await 提交消息(分段消息体)
+                    except Exception as 分段异常:
+                        _记录QQ官方Markdown发送失败(
+                            分段异常, f"length_part_{序号}", 回复模式=回复模式, 目标类型=目标类型,
+                        )
+                        return False
+                    _记录MD键盘发送(
+                        群openid, 用户openid, 段正文, appid=发送AppID,
+                        消息ID=_提取发送响应消息ID(分段结果),
+                        自身REFIDX=_提取发送响应REFIDX(分段结果),
+                        键盘=键盘 if 序号 == 2 else None,
+                    )
+                    if 序号 == 2:
+                        logger.debug("QQ官方Markdown分段发送完成：type=search, parts=2")
+                        return True
+            _记录QQ官方Markdown发送失败(e, 回复模式=回复模式, 目标类型=目标类型)
+            return False
+        if 分类 == "content_violation":
             降级文本 = 清空QQ官方书名作者(md文本)
             if 降级文本:
                 记录文本 = 降级文本 if 记录展示文本 is None else (清空QQ官方书名作者(记录展示文本) or 记录展示文本)
