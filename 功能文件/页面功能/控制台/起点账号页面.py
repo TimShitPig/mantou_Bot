@@ -14,7 +14,7 @@
                   <div><h3 id="qidian-section-title">起点账号</h3><p>粘贴一次完整 Cookie 即可，保存后立即生效，无需重载插件。</p></div>
                 </header>
                 <div class="studio-panel-body">
-                  <div id="qidian-account" class="qidian-account"><div class="empty">正在读取起点账号…</div></div>
+                  <div id="qidian-account" class="qq-reader-accounts qidian-account"><div class="empty">正在读取起点账号…</div></div>
                   <p id="qidian-account-status" class="config-message" role="status" aria-live="polite"></p>
                   <div id="qidian-cookie-form" class="qidian-cookie-form" hidden>
                     <label class="qq-reader-field-label" for="qidian-cookie">起点完整 Cookie</label>
@@ -36,7 +36,11 @@
 
 起点账号样式 = r"""
     #qidian-account-status:empty { display:none; }
-    .qidian-account { display:grid; gap:10px; }
+    /* 卡片尺寸与 QQ阅读 对齐：复用 .qq-reader-accounts 的栅格（宽 226~280px）。
+       #page-bot .qq-reader-accounts 的 ID 级规则会覆盖这里的默认值。 */
+    .qidian-account { display:grid; gap:14px; grid-template-columns:repeat(auto-fill,minmax(min(100%,226px),280px)); }
+    /* 工具栏是脚本注入到容器里的，必须横跨整行，否则会占掉一个卡片格子。 */
+    .qidian-account > .qq-reader-toolbar { grid-column:1 / -1; }
     .qidian-cookie-form[hidden] { display:none!important; }
     .qidian-cookie-form { display:grid; gap:10px; margin-top:14px; padding-top:14px; border-top:1px solid var(--line); }
     .qidian-cookie-form .qq-reader-cookie { min-height:96px; }

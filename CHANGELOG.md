@@ -1,3 +1,7 @@
+## v6.1.693
+- 起点账号卡片**尺寸与 QQ阅读 对齐**：`#qidian-account` 由自定义的 `.qidian-account{display:grid;gap:10px}` 改为复用 `.qq-reader-accounts` 栅格——宽 `226~280px`、间距 `14px`，并在 `max-width:560px` 时单列铺满，卡片内边距与圆角走 `#page-bot .qq-reader-account` 的 `16px / 11px`。
+- 工具栏（「已保存 1 个起点账号」+ 更换 Cookie / 清除账号）加 `grid-column:1 / -1` 横跨整行，不再占一个卡片格子。
+
 ## v6.1.692
 - 起点账号卡片改为**可点击打开详情弹窗**（与 QQ阅读 一致的交互）：
   - 卡片本体的名称栏是 `aria-haspopup="dialog"` 的按钮，点击弹出 `<dialog id="qidian-account-dialog">` 详情；
