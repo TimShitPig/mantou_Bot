@@ -2152,6 +2152,7 @@ def _番茄阅读UUID() -> str:
 async def _番茄阅读搜索JSON(
     session: Any, url: str, headers: dict[str, str], 截止时间: float,
     *, 注册正文: bytes | None = None, 响应诊断: dict[str, int] | None = None,
+    响应头截止: float | None = None,
 ) -> dict[str, Any]:
     阶段 = "guest_register" if 注册正文 is not None else "search"
     剩余 = 截止时间 - asyncio.get_running_loop().time()
@@ -2165,10 +2166,13 @@ async def _番茄阅读搜索JSON(
     # 被截断，表现为 HTTP 200 但 0 字节。放宽到 15 秒，仍受调用方绝对截止时间约束。
     单次上限 = min(15.0, 剩余)
     try:
-        async with 方法(
+        async with asyncio.timeout_at(响应头截止) as 计时, 方法(
             URL(url, encoded=True), headers=headers, allow_redirects=False,
             timeout=aiohttp.ClientTimeout(total=单次上限), **参数,
         ) as 响应:
+            if 响应头截止 is not None:
+                # 畅听只在等待连接和响应头时预留重试时间，读响应体可用完本轮预算。
+                计时.reschedule(截止时间)
             状态 = 响应.status
             if 状态 != 200:
                 raise 番茄小说搜索错误(
@@ -3092,15 +3096,23 @@ async def 搜索番茄畅听小说(
         参数["search_id"] = 搜索ID
     url = API_HOST + _番茄畅听搜索路径 + "?" + urllib.parse.urlencode(参数)
     for 尝试 in range(1, 4):
-        if 循环.time() >= 截止:
+        现在 = 循环.time()
+        剩余 = 截止 - 现在
+        if 剩余 <= 0:
             raise 番茄畅听搜索错误(
-                "search_timeout", reason="deadline_exceeded", attempts=尝试,
+                "search_timeout", reason="deadline_exceeded", attempts=尝试 - 1,
             )
+        等待 = 0.2 * 尝试
+        响应头截止 = 截止
+        # 扣除退避后能给两次请求各留至少 1.5 秒时，才拆分等待响应头的时间。
+        if 尝试 < 3 and 剩余 - 等待 >= 3.0:
+            响应头截止 = 现在 + (剩余 - 等待) / 2
         诊断 = {}
         try:
             try:
                 响应 = await _番茄阅读搜索JSON(
-                    session, url, {"Accept": "application/json"}, 截止, 响应诊断=诊断,
+                    session, url, {"Accept": "application/json"}, 截止,
+                    响应诊断=诊断, 响应头截止=响应头截止,
                 )
             except 番茄小说搜索错误 as 异常:
                 错误 = 番茄畅听搜索错误(
@@ -3117,8 +3129,7 @@ async def 搜索番茄畅听小说(
             异常.attempts = 尝试
             if not 异常.retryable or 尝试 >= 3:
                 raise
-            等待 = 0.2 * 尝试
-            if 截止 - 循环.time() <= 等待:
+            if 截止 - 循环.time() < 等待 + 1.0:
                 raise
             await asyncio.sleep(等待)
     raise 番茄畅听搜索错误("search_timeout", reason="deadline_exceeded", attempts=3)

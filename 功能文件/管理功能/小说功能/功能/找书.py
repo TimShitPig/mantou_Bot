@@ -2955,7 +2955,12 @@ async def _聚合搜索未缓存(
                     最大页数=5 if 指定平台 and not 补搜 else 1, 保留全部=bool(指定平台),
                 )),
                 ("番茄畅听", lambda: 搜索番茄畅听(
-                    session, 词, 需要数量=数量, 原始关键词=匹配关键词, 搜索类型=搜索类型, 截止时间=截止,
+                    session, 词, 需要数量=数量, 原始关键词=匹配关键词, 搜索类型=搜索类型,
+                    # 获得名额后再算单词时限，给外层取消和结果汇总预留时间。
+                    截止时间=(
+                        min(截止, 循环.time() + 找书联想超时秒数) - 0.05
+                        if 补搜 and 截止 is not None else 截止
+                    ),
                     最大页数=5 if 指定平台 and not 补搜 else 1, 保留全部=bool(指定平台),
                 )),
                 ("七猫", lambda: 搜索七猫(session, 词, 需要数量=数量)),
@@ -3156,6 +3161,9 @@ async def _聚合搜索未缓存(
                     平台阶段[平台] = "queue"
                     async with 补搜并发:
                         剩余时间 = 补搜截止时间 - 循环.time()
+                        if 平台 == "番茄畅听" and 剩余时间 < 1.0:
+                            logger.debug("找书番茄畅听补搜预算不足，跳过本次补搜：剩余秒数=%.1f", 剩余时间)
+                            break
                         if 剩余时间 <= 0:
                             待完成阶段.add(f"补搜:{平台}:queue")
                             break
@@ -3261,7 +3269,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v49-fanqie-precheck", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v50-fm-timeout", 书耽账号,
         指定平台,
     )
 
