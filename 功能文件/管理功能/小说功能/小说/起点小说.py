@@ -789,6 +789,9 @@ class 异步起点客户端:
                 raise 起点错误("rate_limited", result=result, message=服务端说明)
             if result == -190020:
                 raise 起点错误("no_entitlement", result=result, message=服务端说明)
+            if result == -1012:
+                # 作品失联：书已下架/删除，永久失败，重试无意义。
+                raise 起点错误("book_unavailable", result=result, message=服务端说明)
             raise 起点错误("api_error", result=result,
                            message=服务端说明)
         return payload
@@ -820,6 +823,9 @@ class 异步起点客户端:
                 raise 起点错误("rate_limited", result=result, message=服务端说明)
             if result == -190020:
                 raise 起点错误("no_entitlement", result=result, message=服务端说明)
+            if result == -1012:
+                # 作品失联：书已下架/删除，永久失败，重试无意义。
+                raise 起点错误("book_unavailable", result=result, message=服务端说明)
             raise 起点错误("api_error", result=result,
                            message=服务端说明)
         return payload
@@ -2066,6 +2072,8 @@ _未配置提示 = "请联系群主添加起点账号"
 # 限流/风控/密钥/解密等细节只写后端日志（见 AGENTS.md）。
 _下载失败文案 = "下载失败 请重试"
 _文件发送失败文案 = "文件发送失败，请稍后再试"
+# 书号无效/作品失联是永久失败，重试无意义，给用户明确提示避免反复尝试。
+_书号无效提示 = "书号不存在或作品已下架，请检查书号后重试"
 
 
 def _起点解密并发数(数量: int) -> int:
@@ -2174,6 +2182,8 @@ def _下载失败提示(exc: "起点错误") -> str:
     # 未配置账号是用户可自行处理的状态，保留原提示；其余一律固定文案。
     if 原因 == "missing_device":
         return _未配置提示
+    if 原因 == "book_unavailable":
+        return _书号无效提示
     return _下载失败文案
 
 
