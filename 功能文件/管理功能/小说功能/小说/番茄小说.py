@@ -2161,10 +2161,13 @@ async def _番茄阅读搜索JSON(
     参数 = {"data": 注册正文} if 注册正文 is not None else {}
     状态, 字节数 = 0, 0
     from yarl import URL
+    # 综合页搜索一次约 460 KB，注册约 1–3 秒；4 秒上限会让慢连接在读完响应体前
+    # 被截断，表现为 HTTP 200 但 0 字节。放宽到 15 秒，仍受调用方绝对截止时间约束。
+    单次上限 = min(15.0, 剩余)
     try:
         async with 方法(
             URL(url, encoded=True), headers=headers, allow_redirects=False,
-            timeout=aiohttp.ClientTimeout(total=min(4.0, 剩余)), **参数,
+            timeout=aiohttp.ClientTimeout(total=单次上限), **参数,
         ) as 响应:
             状态 = 响应.status
             if 状态 != 200:

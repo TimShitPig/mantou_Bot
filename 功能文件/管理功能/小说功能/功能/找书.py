@@ -1574,7 +1574,7 @@ async def 搜索番茄(
     结果: list[dict[str, Any]] = []
     偏移 = 0
     每批 = 30
-    搜索截止 = asyncio.get_running_loop().time() + 10.0
+    搜索截止 = asyncio.get_running_loop().time() + 20.0
     if 截止时间 is not None:
         搜索截止 = min(搜索截止, 截止时间)
     原始关键词 = 原始关键词 or 关键词
