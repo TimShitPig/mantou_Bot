@@ -2711,6 +2711,7 @@ def _推送群状态事件(会话标识: str, 状态: str, appid: str = "") -> N
             "membership_revision": int(记录.get("revision") or 0),
             "membership_source": str(记录.get("source") or ""),
             "membership_dismiss": 记录.get("dismiss"),
+            **_群机器人展示字段(记录),
         },
     }
 
@@ -6693,25 +6694,63 @@ def _群作用域缓存键(会话标识: str, appid: str) -> str:
     return json.dumps([str(appid or "").strip(), str(会话标识 or "").strip()], separators=(",", ":"))
 
 
+_群管理员权限项 = ("remove_member", "recall_others_message", "at_all_members")
+_群接收范围 = ("all", "only_mention", "mention_and_context")
+_群变更时间字段 = ("verified", "member_role", "allow_proactive_msg", "recv_msg_setting", *_群管理员权限项)
+_群变更待复核: set[tuple[str, int]] = globals().get("_群变更待复核", set())
+
+
+def _群资料标识(值: Any) -> str:
+    return 值 if isinstance(值, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", 值) else ""
+
+
+def _规范群管理员权限(列表: Any, 开关: str = "group_authorized") -> list[dict[str, Any]]:
+    """只用官方三项真实布尔值，缺项和相互矛盾的重复项均保持未知。"""
+    权限: dict[str, bool | None] = {}
+    if isinstance(列表, list):
+        for 项 in 列表:
+            if not isinstance(项, dict) or 项.get("permission") not in _群管理员权限项:
+                continue
+            名称, 值 = 项["permission"], 项.get(开关)
+            if type(值) is bool:
+                权限[名称] = 值 if 权限.get(名称, 值) is 值 else None
+    return [{"permission": 名称, "group_authorized": 权限[名称]}
+            for 名称 in _群管理员权限项 if 权限.get(名称) is not None]
+
+
+def _群机器人展示字段(状态: dict[str, Any]) -> dict[str, Any]:
+    角色 = 状态.get("member_role") or ""
+    return {
+        "bot_role": 角色,
+        "bot_is_admin": 状态.get("status") == "active" and 角色 in ("owner", "admin"),
+        "admin_permissions": _规范群管理员权限(状态.get("admin_permissions")),
+        "allow_proactive_msg": 状态.get("allow_proactive_msg") if 状态.get("status") == "active" else None,
+        "recv_msg_setting": (状态.get("recv_msg_setting") or "") if 状态.get("status") == "active" else "",
+        "owner_openid": 状态.get("owner_openid") or "",
+        "owner_union_openid": 状态.get("owner_union_openid") or "",
+    }
+
+
 def _规范群成员状态信息(信息: dict[str, Any]) -> dict[str, Any]:
     信息 = dict(信息)
     if "membership_status" not in 信息:
         return 信息
     状态 = _解析群机器人状态值({
+        **信息,
         "status": 信息.get("membership_status"),
         "checked_at": 信息.get("membership_checked_at") or 0,
         "source": 信息.get("membership_source"),
         "dismiss": 信息.get("membership_dismiss"),
         "revision": 信息.get("membership_revision"),
-        "member_role": 信息.get("member_role"),
-        "allow_proactive_msg": 信息.get("allow_proactive_msg"),
-        "recv_msg_setting": 信息.get("recv_msg_setting"),
     })
     信息.update({
         "membership_status": 状态["status"], "membership_source": 状态["source"],
         "membership_revision": 状态["revision"], "membership_checked_at": 状态["checked_at"],
         "membership_dismiss": 状态["dismiss"],
+        **_群机器人展示字段(状态),
     })
+    if 状态["member_role"] or 状态["status"] == "removed":
+        信息["is_admin"] = 信息["bot_is_admin"]
     if 状态["source"] == "legacy_unverified":
         信息.update({"member_role": "", "is_admin": False, "allow_proactive_msg": None,
                      "recv_msg_setting": "", "next_refresh_at": 0})
@@ -6794,14 +6833,24 @@ def _解析群机器人状态值(值: Any) -> dict[str, Any]:
             允许主动消息 = None
     elif not isinstance(允许主动消息, bool):
         允许主动消息 = None
+    角色 = _规范QQ群成员角色(原始.get("member_role")) if 状态 == "active" else ""
+    接收范围 = 原始.get("recv_msg_setting")
+    事件时间 = 原始.get("change_timestamps")
     return {
         "group_openid": str(原始.get("group_openid") or "").strip(),
         "status": 状态,
         "checked_at": max(0, 检查时间),
         "appid": str(原始.get("appid") or "").strip(),
-        "member_role": "" if 旧误判 else str(原始.get("member_role") or "").strip().lower(),
+        "member_role": 角色,
+        "member_openid": _群资料标识(原始.get("member_openid")) if 状态 == "active" else "",
+        "owner_openid": _群资料标识(原始.get("owner_openid")),
+        "owner_union_openid": _群资料标识(原始.get("owner_union_openid")),
+        "admin_permissions": _规范群管理员权限(原始.get("admin_permissions")) if 角色 in ("admin", "owner") else [],
+        "change_timestamps": {键: 事件时间[键] for 键 in _群变更时间字段
+                              if type(事件时间.get(键)) is int and 事件时间[键] > 0}
+                             if isinstance(事件时间, dict) and 状态 == "active" else {},
         "allow_proactive_msg": 允许主动消息,
-        "recv_msg_setting": "" if 旧误判 else str(原始.get("recv_msg_setting") or "").strip().lower(),
+        "recv_msg_setting": 接收范围 if not 旧误判 and 接收范围 in _群接收范围 else "",
         "source": 来源,
         "dismiss": 原始.get("dismiss") if 状态 == "removed" and 来源 == "GROUP_DEL_ROBOT" and type(原始.get("dismiss")) is bool else None,
         "revision": 修订,
@@ -6820,15 +6869,12 @@ def _读取群机器人状态(会话标识: str, appid: str = "") -> dict[str, A
     if 信息.get("membership_status"):
         return _解析群机器人状态值(
             {
+                **信息,
                 "status": 信息.get("membership_status"),
                 "source": 信息.get("membership_source"),
                 "dismiss": 信息.get("membership_dismiss"),
                 "revision": 信息.get("membership_revision"),
                 "checked_at": 信息.get("membership_checked_at") or 信息.get("updated_at") or 0,
-                "appid": 信息.get("appid") or "",
-                "member_role": 信息.get("member_role") or "",
-                "allow_proactive_msg": 信息.get("allow_proactive_msg"),
-                "recv_msg_setting": 信息.get("recv_msg_setting") or "",
             }
         )
     return _解析群机器人状态值({"appid": appid, "group_openid": 会话标识})
@@ -6853,6 +6899,10 @@ def _设置群机器人状态(
     持久化: bool = True,
     来源: str = "",
     解散: bool | None = None,
+    机器人标识: str = "",
+    管理员权限: list[dict[str, Any]] | None = None,
+    变更时间: dict[str, int] | None = None,
+    复核时间: int = 0,
 ) -> dict[str, Any]:
     会话标识 = str(会话标识 or "").strip()
     appid = str(appid or "").strip() or _获取群信息appid(会话标识)
@@ -6876,9 +6926,15 @@ def _设置群机器人状态(
         "revision": max(time.time_ns() // 1_000_000, int(原记录.get("revision") or 0) + 1),
         "group_openid": 会话标识,
         "status": 状态,
-        "checked_at": int(time.time()),
+        # 增量事件不能为整份角色快照续期。
+        "checked_at": 原记录["checked_at"] if 变更时间 is not None else int(time.time()),
         "appid": appid,
         "member_role": str(成员角色 or "").strip().lower(),
+        "member_openid": 机器人标识,
+        "owner_openid": 原记录["owner_openid"],
+        "owner_union_openid": 原记录["owner_union_openid"],
+        "admin_permissions": 管理员权限,
+        "change_timestamps": {"verified": 复核时间} if 复核时间 else 变更时间,
         "allow_proactive_msg": (
             允许主动消息
             if isinstance(允许主动消息, bool)
@@ -6899,36 +6955,147 @@ def _设置群机器人状态(
     信息["membership_source"] = 记录["source"]
     信息["membership_revision"] = 记录["revision"]
     信息["membership_dismiss"] = 记录["dismiss"]
-    if 记录["appid"]:
-        信息["appid"] = 记录["appid"]
-    if 记录["member_role"]:
-        信息["member_role"] = 记录["member_role"]
-    if isinstance(记录.get("allow_proactive_msg"), bool):
-        信息["allow_proactive_msg"] = 记录["allow_proactive_msg"]
-    if 记录.get("recv_msg_setting"):
-        信息["recv_msg_setting"] = 记录["recv_msg_setting"]
-    if 记录["member_role"] in {"owner", "admin"}:
-        信息["is_admin"] = True
-    elif 状态 == "removed":
-        信息["is_admin"] = False
+    信息["member_role"] = 记录["member_role"]
+    信息.update(_群机器人展示字段(记录))
+    信息["is_admin"] = 信息["bot_is_admin"]
     _写入群作用域信息(会话标识, 信息, appid)
-    if (状态, 记录["source"], 记录["dismiss"]) != (旧状态, 原记录["source"], 原记录["dismiss"]):
+    if any(记录[键] != 原记录[键] for 键 in ("status", "source", "dismiss", "member_role",
+                                          "allow_proactive_msg", "recv_msg_setting", "admin_permissions")):
         _推送群状态事件(会话标识, 状态, appid)
-    if 持久化 and _消息数据库已配置():
+    if 持久化:
+        _持久化群机器人状态(缓存键, 记录)
+    return 记录
+
+
+def _持久化群机器人状态(缓存键: str, 记录: dict[str, Any]) -> None:
+    if _消息数据库已配置():
         try:
             from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
             值 = json.dumps(记录, ensure_ascii=False, separators=(",", ":"))
-            _后台执行同步(
-                运行状态数据库.写入运行状态值,
-                当前插件配置,
-                群机器人状态命名空间,
-                缓存键,
-                值,
-            )
+            _后台执行同步(运行状态数据库.写入运行状态值, 当前插件配置, 群机器人状态命名空间, 缓存键, 值)
         except Exception as 异常:
             logger.debug("消息记录群成员状态持久化排队失败：错误类型=%s", type(异常).__name__)
-    return 记录
+
+
+async def 处理群机器人变更事件(客户端: Any, 事件名: str, 数据: dict[str, Any]) -> bool:
+    """只更新同一认证实例、同群、同一机器人的快照，实际群管操作仍单独鉴权。"""
+    if not isinstance(数据, dict) or 事件名 not in (
+        "group_member_role_change", "group_bot_permission_change",
+        "group_bot_proactive_msg_change", "group_bot_recv_scope_change",
+    ):
+        return False
+    http = _读取字段(_读取字段(客户端, "api"), "_http")
+    appid = str(_读取字段(_读取字段(http, "_token"), "app_id") or "").strip()
+    群号 = _群资料标识(数据.get("group_openid"))
+    目标 = _群资料标识(数据.get("member_openid" if 事件名 == "group_member_role_change" else "bot_openid"))
+    时间 = 数据.get("timestamp")
+    if (not re.fullmatch(r"[0-9]{4,32}", appid) or not 群会话允许查询资料(群号, appid)
+            or not 目标 or not _群资料标识(数据.get("op_member_openid"))
+            or type(时间) is not int or not 0 < 时间 <= time.time() + 60):
+        return False
+    if _消息数据库已配置() and not await 等待消息记录恢复():
+        return False
+    try:
+        if _获取群资料通道(群号, appid)[1] is not http or not 群会话允许查询资料(群号, appid):
+            return False
+    except RuntimeError:
+        return False
+    记录 = _读取群机器人状态(群号, appid)
+    变更时间 = dict(记录["change_timestamps"])
+    缓存键 = _群作用域缓存键(群号, appid)
+    复核键 = (缓存键, 时间)
+    if (记录["status"] == "removed" or 时间 < 记录["checked_at"]
+            or 时间 <= 变更时间.get("verified", 0) or 复核键 in _群变更待复核):
+        return False
+    if 记录["member_openid"] and 记录["member_openid"] != 目标:
+        return False
+
+    def 失效群管权限() -> None:
+        if 事件名 in ("group_member_role_change", "group_bot_permission_change"):
+            from 功能文件.管理功能.群聊功能 import 群管功能
+
+            群管功能.QQ官方机器人权限缓存.pop((id(客户端), 群号), None)
+
+    async def 复核() -> bool:
+        # 同秒冲突无法按到达次序裁决，作废事件前的在途查询，合并为一次完整快照。
+        失效群管权限()
+        _群变更待复核.add(复核键)
+        群机器人状态代次[缓存键] = 群机器人状态代次.get(缓存键, 0) + 1
+        try:
+            # 官方时间只有秒精度，本秒内重复切换时等这一秒结束后再读最终值。
+            剩余 = 时间 + 1 - time.time()
+            if 0 < 剩余 <= 1:
+                await asyncio.sleep(剩余)
+            # 普通群消息只推进请求代次，不应打断尚未发出的复核。
+            if (群会话允许查询资料(群号, appid) and _读取群机器人状态(群号, appid)["revision"] == 记录["revision"]):
+                try:
+                    if _获取群资料通道(群号, appid)[1] is not http:
+                        return False
+                except RuntimeError:
+                    return False
+                await _查询群机器人状态(群号, appid, 强制=True, 复核时间=时间)
+        finally:
+            _群变更待复核.discard(复核键)
+        return False
+
+    角色, 主动, 范围 = 记录["member_role"], 记录["allow_proactive_msg"], 记录["recv_msg_setting"]
+    原权限 = {项["permission"]: 项["group_authorized"] for 项 in 记录["admin_permissions"]}
+    权限 = dict(原权限)
+    if 事件名 in ("group_bot_proactive_msg_change", "group_bot_recv_scope_change"):
+        字段 = "allow_proactive_msg" if 事件名 == "group_bot_proactive_msg_change" else "recv_msg_setting"
+        值 = 数据.get(字段)
+        if ((字段 == "allow_proactive_msg" and type(值) is not bool)
+                or (字段 == "recv_msg_setting" and 值 not in _群接收范围)):
+            return False
+        if 时间 <= 变更时间.get(字段, 0):
+            if 时间 == 变更时间[字段] and 值 != 记录[字段]:
+                return await 复核()
+            return False
+        变更时间[字段] = 时间
+        if 字段 == "allow_proactive_msg":
+            主动 = 值
+        else:
+            范围 = 值
+    elif 事件名 == "group_member_role_change":
+        角色 = 数据.get("member_role")
+        if 角色 not in ("member", "admin", "owner") or 时间 < 变更时间.get("member_role", 0):
+            return False
+        快照 = {项["permission"]: 项["group_authorized"] for 项 in _规范群管理员权限(数据.get("admin_permissions"))}
+        if 角色 == "member":
+            快照 = {}
+        if any(变更时间.get(键) == 时间 and 快照.get(键) != 权限.get(键) for 键 in _群管理员权限项):
+            return await 复核()
+        权限 = {**快照, **{键: 值 for 键, 值 in 权限.items() if 变更时间.get(键, 0) > 时间}}
+        if 时间 == 变更时间.get("member_role"):
+            if 角色 != 记录["member_role"] or 权限 != 原权限:
+                return await 复核()
+            return False
+        变更时间["member_role"] = 时间
+    else:
+        增量 = _规范群管理员权限(数据.get("changes"), "enabled")
+        if not 增量 or 时间 < 变更时间.get("member_role", 0):
+            return False
+        if 角色 not in ("admin", "owner"):
+            return await 复核()
+        for 项 in 增量:
+            键 = 项["permission"]
+            上次 = max(变更时间.get(键, 0), 变更时间.get("member_role", 0))
+            if 时间 == 上次 and 项["group_authorized"] != 权限.get(键):
+                return await 复核()
+            if 时间 > 上次:
+                权限[键] = 项["group_authorized"]
+                变更时间[键] = 时间
+        if 变更时间 == 记录["change_timestamps"]:
+            return False
+    if not 记录["member_openid"]:
+        # 旧版快照缺少目标身份，只接纳事件之后的权威查询结果。
+        return await 复核()
+    _设置群机器人状态(群号, "active", appid, 角色, 主动, 范围, 来源=事件名.upper(),
+                  机器人标识=目标, 变更时间=变更时间,
+                  管理员权限=[{"permission": 键, "group_authorized": 值} for 键, 值 in 权限.items()])
+    失效群管权限()
+    return True
 
 
 def _提取群移除解散标记(事件: Any) -> bool | None:
@@ -7177,13 +7344,15 @@ def _构造已移除群摘要(
     摘要["membership_dismiss"] = 状态["dismiss"]
     if str(appid or "").strip():
         摘要.setdefault("appid", str(appid).strip())
+    摘要.update(_群机器人展示字段(状态))
+    摘要["member_role"] = ""
     摘要["is_admin"] = False
     _写入群作用域信息(会话标识, 摘要, appid)
     return 摘要
 
 
 async def _查询群机器人状态(
-    会话标识: str, appid: str = "", 强制: bool = False
+    会话标识: str, appid: str = "", 强制: bool = False, *, 复核时间: int = 0,
 ) -> dict[str, Any]:
     会话标识 = str(会话标识 or "").strip()
     appid = _获取群信息appid(会话标识, appid)
@@ -7192,29 +7361,31 @@ async def _查询群机器人状态(
     请求代次 = 群机器人状态代次.get(缓存键, 0)
     if not 群会话允许查询资料(会话标识, appid) or not _群机器人状态需检查(会话标识, 强制, appid):
         return 现有
+    请求时序: dict[str, float] = {}
     try:
         from botpy.http import Route
 
         appid, _http = _获取群资料通道(会话标识, appid)
-        请求时序: dict[str, float] = {}
-        响应 = await _请求群资料GET(_http,
-            Route(
-                "GET",
-                "/v2/groups/{group_openid}/bot_state",
-                group_openid=会话标识,
-            ),
-            请求时序=请求时序,
-        )
-        最新状态 = _读取群机器人状态(会话标识, appid)
-        if 群机器人状态代次.get(缓存键, 0) != 请求代次:
+        路由 = Route("GET", "/v2/groups/{group_openid}/bot_state", group_openid=会话标识)
+        # 同一 GET 可由其他入口先发起，必须检查实际请求创建时的代次。
+        # 复核若先等到旧请求，只补一次新查询，仍走同一合并、冷却和限流入口。
+        for _ in range(2 if 复核时间 else 1):
+            请求时序.clear()
+            响应 = await _请求群资料GET(_http, 路由, 请求时序=请求时序)
+            最新状态 = _读取群机器人状态(会话标识, appid)
+            if 群机器人状态代次.get(缓存键, 0) != 请求代次:
+                return 最新状态
+            if 请求时序.get("group_generation", 请求代次) == 请求代次:
+                break
+        else:
             return 最新状态
         if not isinstance(响应, dict):
             raise RuntimeError("群机器人状态响应无效")
         错误码 = 响应.get("code")
         if 错误码 not in (None, 0, "", "0"):
             return 现有
-        成员OpenID = str(响应.get("member_openid") or "").strip()
-        if not 成员OpenID:
+        成员OpenID = _群资料标识(响应.get("member_openid"))
+        if not 成员OpenID or ("group_openid" in 响应 and 响应["group_openid"] != 会话标识):
             raise RuntimeError("群机器人状态缺少成员标识")
         角色 = 响应.get("member_role")
         if 角色 not in {"owner", "admin", "member"}:
@@ -7237,7 +7408,8 @@ async def _查询群机器人状态(
             角色,
             允许主动消息,
             str(响应.get("recv_msg_setting") or ""),
-            持久化=True, 来源="bot_state",
+            持久化=True, 来源="bot_state", 机器人标识=成员OpenID,
+            管理员权限=响应.get("admin_permissions"), 复核时间=复核时间,
         )
         请求开始时间 = 请求时序.get("started_at", 0.0)
         if 响应.get("allow_proactive_msg") is True and 请求开始时间 > 0:
@@ -7250,7 +7422,8 @@ async def _查询群机器人状态(
         return 记录
     except Exception as 异常:
         最新状态 = _读取群机器人状态(会话标识, appid)
-        if 群机器人状态代次.get(缓存键, 0) != 请求代次:
+        if (群机器人状态代次.get(缓存键, 0) != 请求代次
+                or 请求时序.get("group_generation", 请求代次) != 请求代次):
             return 最新状态
         if not _群资料失败需记录(异常):
             return 最新状态
@@ -7364,11 +7537,17 @@ class _群资料配额耗尽(_群资料查询冷却中):
     reason = "rate_limited"
 
 
-async def _读取群资料官方响应(http: Any, route: Any, *, 用户资料AppID: str = "") -> dict[str, Any]:
+async def _读取群资料官方响应(
+    http: Any, route: Any, *, 用户资料AppID: str = "", 公告分页: tuple[str, str, int] | None = None,
+) -> dict[str, Any]:
     """复用已认证 SDK 会话，完整读取有界官方资料响应并保留数字错误码。"""
     端点 = getattr(route, "path", "")
     用户资料 = 端点 == _用户资料端点
+    群公告 = 公告分页 is not None
+    if 群公告 != (端点 == "/v2/groups/{group_openid}/announces"):
+        raise ValueError("群公告分页参数与端点不匹配")
     if str(getattr(route, "method", "")).upper() != "GET" or 端点 not in {
+        "/v2/groups/{group_openid}/announces",
         "/v2/groups/{group_openid}/bot_state", "/v2/groups/{group_openid}/info",
         "/v2/groups/{group_openid}/members/{member_openid}", _用户资料端点,
     }:
@@ -7380,6 +7559,7 @@ async def _读取群资料官方响应(http: Any, route: Any, *, 用户资料App
     访问令牌 = getattr(令牌, "access_token", None)
     if (not re.fullmatch(r"[0-9]{4,32}", appid)
         or (用户资料 and appid != 用户资料AppID)
+        or (公告分页 is not None and appid != 公告分页[0])
         or str(请求头.get("X-Union-Appid") or "").strip() != appid
         or not isinstance(访问令牌, str) or not 访问令牌.strip()
         or 请求头.get("Authorization") != "QQBot " + 访问令牌
@@ -7388,10 +7568,18 @@ async def _读取群资料官方响应(http: Any, route: Any, *, 用户资料App
     route.is_sandbox = http.is_sandbox
     地址 = _解析网址(route.url)
     路径规则 = r"/v2/users/[A-Za-z0-9_-]{5,128}/info" if 用户资料 else r"/v2/groups/[A-Za-z0-9_-]{1,128}/(bot_state|info|members/[A-Za-z0-9_-]{1,128})"
-    if (地址.scheme != "https" or 地址.netloc not in {"api.sgroup.qq.com", "sandbox.api.sgroup.qq.com"}
+    参数 = {}
+    if 公告分页 is not None:
+        路径规则 = r"/v2/groups/[A-Za-z0-9_-]{1,128}/announces"
+        参数["params"] = {"cursor": 公告分页[1], "limit": 公告分页[2]}
+    可用主机 = {"sandbox.api.sgroup.qq.com"} if http.is_sandbox else {"api.bot.qq.com", "api.sgroup.qq.com"}
+    if (地址.scheme != "https" or 地址.netloc not in 可用主机
         or 地址.query or 地址.fragment
         or not re.fullmatch(路径规则, 地址.path)):
         raise ValueError("资料请求仅接受固定官方GET")
+    # 旧版 botpy 的 Route 仍生成旧域名，群公告使用官方统一的正式 API 主机。
+    请求地址 = "https://api.bot.qq.com" + 地址.path if 群公告 and not http.is_sandbox else 地址.geturl()
+
     async def 配额中间件(请求: Any, 发送: Any) -> Any:
         try:
             return await 发送(请求)
@@ -7400,15 +7588,16 @@ async def _读取群资料官方响应(http: Any, route: Any, *, 用户资料App
 
     超时 = min(10.0, http.timeout) if 用户资料 else http.timeout
     async with 会话.request(
-        method="GET", url=route.url, headers=请求头,
+        method="GET", url=请求地址, headers=请求头,
         timeout=ClientTimeout(total=超时), allow_redirects=False,
-        middlewares=(配额中间件,),
+        middlewares=(配额中间件,), **参数,
     ) as 响应:
         状态码 = 响应.status
+        上限 = 1024 * 1024 if 群公告 and 状态码 == 200 else 64 * 1024
         内容 = bytearray()
         async for 片段 in 响应.content.iter_chunked(8192):
             内容.extend(片段)
-            if len(内容) > 64 * 1024:
+            if len(内容) > 上限:
                 raise _群资料请求错误(状态码, reason="response_too_large")
         try:
             资料 = json.loads(bytes(内容))
@@ -7427,6 +7616,9 @@ async def _读取群资料官方响应(http: Any, route: Any, *, 用户资料App
             raise _群资料请求错误(状态码, 业务码, 扩展码, reason="business_error")
         if 用户资料:
             if not any(字段 in 资料 for 字段 in ("username", "avatar", "allow_proactive_msg")):
+                raise _群资料请求错误(状态码, 业务码, 扩展码, reason="invalid_response")
+        elif 群公告:
+            if 状态码 != 200 or not isinstance(资料.get("announces"), list):
                 raise _群资料请求错误(状态码, 业务码, 扩展码, reason="invalid_response")
         elif 端点.endswith("/bot_state"):
             if not isinstance(资料.get("member_openid"), str) or not 资料["member_openid"].strip():
@@ -7487,15 +7679,23 @@ async def _请求群资料GET(
         if 状态["task"] is not None:
             if 请求时序 is not None:
                 请求时序["started_at"] = 状态.get("started_at", 0.0)
+                # 热升级中的旧任务没有代次，不得作为新事件后的查询发布。
+                请求时序["group_generation"] = 状态.get("group_generation", -1)
             return copy.deepcopy(await asyncio.shield(状态["task"]))
         if 状态["failed_until"] > 现在:
             if 状态.get("rate_limited") is True:
                 raise _群资料配额耗尽("群资料限流冷却中") from None
             raise _群资料查询冷却中("群资料查询失败冷却中") from None
     状态 = {"task": None, "failed_until": 0.0, "rate_limited": False, "started_at": time.time()}
+    if getattr(route, "path", "") == "/v2/groups/{group_openid}/bot_state":
+        群号 = (getattr(route, "parameters", None) or {}).get("group_openid")
+        作用域 = _群作用域缓存键(群号, _读取字段(http._token, "app_id"))
+        状态["group_generation"] = 群机器人状态代次.get(作用域, 0)
     查询表[请求键] = 状态
     if 请求时序 is not None:
         请求时序["started_at"] = 状态["started_at"]
+        if "group_generation" in 状态:
+            请求时序["group_generation"] = 状态["group_generation"]
 
     async def 执行() -> Any:
         try:
@@ -8148,6 +8348,7 @@ async def 刷新群信息(
         if (
             not isinstance(结果, dict)
             or not 有群资料字段
+            or ("group_openid" in 结果 and 结果["group_openid"] != 会话标识)
             or 错误码 not in (None, 0, "0", "")
         ):
             失败缓存 = dict(_读取群作用域信息(会话标识, appid))
@@ -8190,7 +8391,12 @@ async def 刷新群信息(
             if "group_class_text" in 结果
             else 已有.get("group_class_text")
         )
-        机器人是否管理员 = str(成员状态.get("member_role") or "") in ("owner", "admin")
+        # 群表使用固定列，群主标识随同一 AppID/群的状态 JSON 保存，不触碰查询时钟。
+        群主资料 = {键: _群资料标识(结果.get(键)) for 键 in ("owner_openid", "owner_union_openid")}
+        if any(成员状态.get(键) != 值 for 键, 值 in 群主资料.items()):
+            成员状态 = {**成员状态, **群主资料, "group_openid": 会话标识, "appid": appid}
+            群机器人状态缓存[缓存键] = 成员状态
+            _持久化群机器人状态(缓存键, 成员状态)
         摘要 = {
             "group_openid": str(结果.get("group_openid") or 会话标识),
             "appid": appid,
@@ -8199,7 +8405,9 @@ async def 刷新群信息(
             "group_class_text": str(群分类 or ""),
             "group_tags": 标签,
             "member_num": 成员数,
-            "is_admin": 机器人是否管理员,
+            **_群机器人展示字段(成员状态),
+            "is_admin": 成员状态.get("member_role") in ("owner", "admin"),
+            "member_role": 成员状态.get("member_role") or "",
             "membership_status": str(成员状态.get("status") or "unknown"),
             "membership_checked_at": int(成员状态.get("checked_at") or time.time()),
             "membership_source": str(成员状态.get("source") or ""),
@@ -8297,11 +8505,7 @@ def 获取缓存的群信息(会话标识: str, appid: str = "") -> dict[str, An
     返回["membership_source"] = str(成员状态.get("source") or "")
     返回["membership_revision"] = int(成员状态.get("revision") or 0)
     返回["membership_dismiss"] = 成员状态.get("dismiss")
-    if isinstance(成员状态.get("allow_proactive_msg"), bool):
-        返回.setdefault("allow_proactive_msg", 成员状态["allow_proactive_msg"])
-    else:
-        返回.setdefault("allow_proactive_msg", None)
-    返回.setdefault("recv_msg_setting", str(成员状态.get("recv_msg_setting") or ""))
+    返回.update(_群机器人展示字段(成员状态))
     返回["in_group"] = 返回.get("membership_status") != "removed"
     return 返回
 
@@ -9360,11 +9564,6 @@ def 获取消息历史(
 
 
 def _构造群角色结果(会话标识: str, 状态: dict[str, Any], appid: str = "") -> dict[str, Any]:
-    机器人角色 = str(状态.get("member_role") or "")
-    机器人是否管理员 = (
-        状态.get("status") == "active"
-        and 机器人角色 in ("owner", "admin")
-    )
     成员表: dict[str, dict[str, Any]] = {}
     for 成员标识, 资料 in (成员资料缓存.get(会话标识) or {}).items():
         if appid and str(资料.get("appid") or "").strip() != appid:
@@ -9377,16 +9576,13 @@ def _构造群角色结果(会话标识: str, 状态: dict[str, Any], appid: str
         }
     return {
         "roles": 成员表,
-        "bot_is_admin": 机器人是否管理员,
-        "bot_role": 机器人角色,
+        **_群机器人展示字段(状态),
         "bot_in_group": 状态.get("status") == "active" if 状态.get("status") in {"active", "removed"} else None,
         "membership_status": str(状态.get("status") or "unknown"),
         "membership_checked_at": int(状态.get("checked_at") or 0),
         "membership_revision": int(状态.get("revision") or 0),
         "membership_source": str(状态.get("source") or ""),
         "membership_dismiss": 状态.get("dismiss"),
-        "allow_proactive_msg": 状态.get("allow_proactive_msg"),
-        "recv_msg_setting": str(状态.get("recv_msg_setting") or ""),
     }
 
 
@@ -11601,7 +11797,7 @@ def _从数据库恢复(快照: dict[str, Any], 基线: dict[str, Any]) -> None:
         if 群机器人状态缓存.get(原键) != (基线.get("group_states") or {}).get(原键):
             continue
         现有 = _读取群机器人状态(会话标识, appid)
-        if int(现有.get("checked_at") or 0) > int(记录.get("checked_at") or 0):
+        if (现有["checked_at"], 现有["revision"]) > (记录["checked_at"], 记录["revision"]):
             continue
         记录["group_openid"] = 会话标识
         群机器人状态缓存[缓存键] = 记录
@@ -11612,11 +11808,7 @@ def _从数据库恢复(快照: dict[str, Any], 基线: dict[str, Any]) -> None:
                    "membership_source": 记录["source"], "membership_revision": 记录["revision"],
                    "membership_dismiss": 记录["dismiss"],
                    "member_role": 记录["member_role"]})
-        for 字段 in ("appid", "allow_proactive_msg", "recv_msg_setting"):
-            if 记录.get(字段) is not None:
-                信息[字段] = 记录[字段]
-        if 记录["status"] == "removed":
-            信息["is_admin"] = False
+        信息.update(_群机器人展示字段(记录))
         _写入群作用域信息(会话标识, 信息, appid)
     # 热重载会保留旧模块的内存缓存，无论是否配置数据库都先清掉旧重复。
     for _, 会话 in _遍历作用域会话缓存():
@@ -11658,10 +11850,7 @@ def _从数据库恢复(快照: dict[str, Any], 基线: dict[str, Any]) -> None:
             资料["membership_revision"] = int(成员状态.get("revision") or 0)
             资料["membership_dismiss"] = 成员状态.get("dismiss")
             资料["member_role"] = str(成员状态.get("member_role") or "")
-            for 字段 in ("allow_proactive_msg", "recv_msg_setting"):
-                资料[字段] = 成员状态.get(字段)
-            if 资料["membership_status"] == "removed":
-                资料["is_admin"] = False
+            资料.update(_群机器人展示字段(成员状态))
             现有 = _读取群作用域信息(会话标识, appid)
             if (appid, 会话标识) in 已更新群:
                 continue

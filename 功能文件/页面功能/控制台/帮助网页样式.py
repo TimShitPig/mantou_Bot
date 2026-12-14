@@ -12,6 +12,16 @@
     .msg-group-profile-tags { display:flex; flex-wrap:wrap; align-items:flex-start; gap:6px; }
     .msg-group-profile-tag { display:inline-block; min-width:0; max-width:100%; padding:2px 9px; border-radius:999px; background:var(--primary-soft); color:var(--primary); font-size:11px; white-space:pre-wrap; overflow-wrap:anywhere; }
     .msg-group-profile-empty { color:var(--muted); }
+    .msg-group-bot-state dl { grid-template-columns:max-content minmax(0,1fr); align-items:baseline; gap:8px 16px; }
+    .msg-group-bot-state dt:not(:first-child) { margin-top:0; }
+    .msg-group-announce { margin:0 0 12px; padding:13px; border:1px solid var(--line); border-radius:10px; overflow-wrap:anywhere; }
+    .msg-group-announce strong { font-size:12px; }
+    .msg-group-announce .msg-group-profile-tag { margin-left:8px; }
+    .msg-group-announce p { margin:9px 0; font-size:13px; line-height:1.7; white-space:pre-wrap; }
+    .msg-group-announce img { display:block; max-width:100%; height:auto; margin:8px auto; border-radius:6px; }
+    .msg-group-announce small { display:block; margin-top:7px; color:var(--muted); font-size:11px; }
+    #msg-group-announces-more { width:100%; }
+    #msg-group-announces-more[hidden] { display:none; }
     html { scroll-behavior:smooth; }
     body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.55 Inter,"PingFang SC","Microsoft YaHei",ui-sans-serif,system-ui,sans-serif; overflow-x:hidden; }
     button,input { font:inherit; }
@@ -1335,8 +1345,8 @@
               .msg-group-drawer-head strong { display:block; font-size:15px; }
               .msg-group-drawer-head small { display:block; margin-top:4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:11px; }
               .msg-group-close { width:28px; height:28px; border:0; border-radius:6px; background:var(--raised); color:var(--muted); font-size:20px; cursor:pointer; }
-              .msg-group-tabs { display:flex; gap:4px; padding:9px 14px 0; border-bottom:1px solid var(--line); }
-              .msg-group-tabs button { flex:1; padding:10px 4px; border:0; border-bottom:2px solid transparent; background:none; color:var(--muted); font-size:12px; cursor:pointer; }
+              .msg-group-tabs { display:flex; flex:none; gap:2px; padding:9px 8px 0; border-bottom:1px solid var(--line); }
+              .msg-group-tabs button { flex:1 0 auto; padding:10px 3px; border:0; border-bottom:2px solid transparent; background:none; color:var(--muted); font-size:12px; cursor:pointer; }
               .msg-group-tabs button.active { border-bottom-color:var(--primary); color:var(--primary); font-weight:650; }
               .msg-group-body { flex:1 1 0; min-height:0; overflow:auto; overscroll-behavior:contain; padding:16px; }
               .msg-group-pane[hidden],.msg-group-member-detail[hidden] { display:none; }

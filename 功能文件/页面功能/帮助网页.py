@@ -175,6 +175,7 @@ def _注册路由(app: web.Application) -> None:
         ("post", "/api/message/remarks", 后端._处理群备注),
         ("post", "/api/message/group-info/refresh", 后端._处理群信息刷新),
         ("post", "/api/message/group-settings", 后端._处理群设置),
+        ("post", "/api/message/group-announces", 后端._处理群公告列表),
         ("post", "/api/message/group-members", 后端._处理群成员列表),
         ("post", "/api/message/group-member/info", 后端._处理群成员信息),
         ("post", "/api/message/group-members/remove", 后端._处理群成员批量移除),
