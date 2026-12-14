@@ -3866,11 +3866,16 @@ async def _开始找书(
                 原因 == "search_incomplete" and not 指定平台
                 and bool(诊断.get("completed_primary_platforms"))
             )
-            记录日志 = logger.info if 部分平台无匹配 else logger.warning
-            记录日志(
-                "找书未返回结果：关键词=%s, 类型=%s, 平台=%s, category=%s, 错误类型=%s, diagnostics=%s",
-                关键词, 搜索类型, 指定平台 or "全部可用平台", 原因, type(exc).__name__,
-                json.dumps(诊断, ensure_ascii=False, sort_keys=True),
+            失败平台 = 诊断.get("failed_platforms", ())
+            失败名单 = "、".join(_找书平台显示名(平台) for 平台 in 找书指定平台 if 平台 in 失败平台)
+            if 失败名单:
+                记录日志 = logger.info if 部分平台无匹配 else logger.warning
+                记录日志("找书未返回结果：失败平台=%s", 失败名单)
+            elif 原因 != "search_incomplete":
+                logger.warning("找书查询异常：category=%s, 错误类型=%s", 原因, type(exc).__name__)
+            logger.debug(
+                "找书查询诊断：category=%s, 错误类型=%s, diagnostics=%s",
+                原因, type(exc).__name__, json.dumps(诊断, ensure_ascii=False, sort_keys=True),
             )
             if 正在处理的找书.get(会话键) is not 查询标记:
                 return None
