@@ -1,11 +1,11 @@
-## v6.1.679
+## v6.1.680
 - 起点控制台账号卡片补齐**头像、昵称、等级、会员状态、余额**，显示方式与 QQ阅读一致。
 - 数据来源 `/argus/api/v3/user/getaccountpage`（实测账号 509125262）：`UserBasicInfo.NickName` 昵称、`UserBasicInfo.Head` 头像（自动升到 200x200）、`UserBasicInfo.LevelName`/`Level`/`UserGrowth.Growth` 等级成长、`Member.IsMember`/`ExpireTime`/`Title` 会员、`AccountBalance.QdFreeBalance`/`YdFreeBalance`/`Coupon`/`MonthTicket` 余额与券。
 - 头像经 `message/media` 代理加载（与 QQ阅读同一套 `qqReaderAvatarHtml` 逻辑），加载失败自动回退到昵称首字。
 - 新增 `_解析起点账号资料()`、`_资料缓存`（10 分钟 TTL）、`异步刷新起点账号资料()`；新增 `POST /api/qidian-auth/refresh` 接口与卡片上的「刷新资料」按钮。
 - 说明：起点接口**没有「限免剩余时间」字段**——`Member.ExpireTime` 是会员到期时间（非会员为 0），`AccountBalance.QdFreeBalance`/`YdFreeBalance` 是免费余额。起点新人限免是「账号级额度」而非「书级倒计时」，与 QQ阅读的 VIP 到期时间语义不同，因此按实际字段展示会员到期与免费余额。
 
-## v6.1.679
+## v6.1.680
 - **修复番茄小说搜索间歇性返回空响应**（HTTP 200，0 字节）。根因是单次请求超时只有 4 秒：综合页一次返回约 460 KB，加上游客注册 1–3 秒，慢连接会在读完响应体前被截断，`iter_chunked` 拿不到任何数据，于是判定为 `empty_body`。
 - 修复：
   1. `_番茄阅读搜索JSON()` 单次超时从 `min(4.0, 剩余)` 放宽到 `min(15.0, 剩余)`。
