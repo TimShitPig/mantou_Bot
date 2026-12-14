@@ -27,8 +27,11 @@ import secrets
 import struct
 import time
 import zipfile
-from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import asdict, dataclass, field
+from email.utils import parsedate_to_datetime
+from weakref import WeakValueDictionary
+from typing import Any, AsyncIterator, Callable, Mapping, Sequence
 from urllib.parse import quote, urlencode, urlsplit
 
 try:
@@ -49,6 +52,7 @@ from 功能文件.管理功能.小说功能.功能.文本处理 import 格式化
 from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
     安全整数,
     已配置运行状态数据库,
+    获取数据库配置,
     写入运行状态值,
     读取运行状态值,
     删除运行状态值,
@@ -584,28 +588,10 @@ class 异步起点客户端:
     搜索单页上限 = 50
     # 找书一次最多返回多少条（跨页累计），防止翻页过多。
     搜索关键词上限 = 100
-    # 单批请求章数上限。实测（真实账号，《带着农场混异界》17068 章）：
-    #   2000/4000/6000/8000/10000/12000 章均被接受，15000 章失败、17062 章限流，
-    #   服务端真实上限在 12000~15000 之间。取 10000：1 万章以下整本 1 次请求。
-    # 注意：触发 -190021 的主因是「请求节流」（见 整本请求间隔秒），不是批量大小。
+    # 单书串行分批。不同下载入口还需按起点账号排队。
     批量章节上限 = 10000
-    # 批间间隔（批次之间额外等待）。
     批量间隔 = 0.0
-    # 同时最多几个批次在飞。**必须为 1**：实测并发 3 时服务端稳定把其中一整批
-    # （450 章）判为限流拒绝，交付掉到 968/1419；并发 1 稳定交付 1417~1419/1419。
-    # 起点按「单位时间内的请求数」限流，并发只会更快撞线，串行反而是唯一稳妥解。
     批次并发 = 1
-    # 连续被风控这么多次就停止，避免把限制时间越拖越长。
-    # 这个计数只在「本批直接放弃」时累加；二分拆分本身不再依赖它。
-    连续风控上限 = 6
-    # 二分拆分的最大深度：1728 章拆到单章需 11 层，取 24 覆盖 1600 万章级。
-    最大拆分深度 = 24
-    # 限流（-190021）时把批次拆到这个大小以下就不再拆：再小已能定位单章。
-    请求拆分下限 = 2
-    # 整本下载的总请求预算。二分隔离「死章」的代价是 O(k·log n) 次请求：
-    # 1728 章里有 1 个死章时约需 2·11 = 22 次。给到 200 留足余量，
-    # 同时仍是有限值，避免异常情况下无限重试。
-    请求预算 = 200
 
     def __init__(self, *, 设备: 起点设备, concurrency: int = 2,
                  timeout: float = 60.0, session: Any = None) -> None:
@@ -620,6 +606,7 @@ class 异步起点客户端:
         # 强制「上一次请求结束后至少等 delay 秒」，delay 默认且下限都是 1.0 秒。
         # 这是 App 避免触发风控的核心手段之一，必须对齐。
         self._last_request = 0.0
+        self._校验下载身份: Callable[[], None] | None = None
         self.请求间隔 = max(1.0, float(整本请求间隔秒))
         # 最近一次整本下载的统计，供上层提示实际交付了多少章。
         self.下载统计: dict[str, int] = {}
@@ -669,6 +656,8 @@ class 异步起点客户端:
         剩余 = self.请求间隔 - (time.monotonic() - self._last_request)
         if 剩余 > 0:
             await asyncio.sleep(剩余)
+        if self._校验下载身份 is not None:
+            self._校验下载身份()
         session = self._session
         if session is None:
             # 连接池按批次并发数配置，多批共用同一条连接：网关与 COS 各自保活，
@@ -702,7 +691,8 @@ class 异步起点客户端:
                 status = response.status
                 if status == 429:
                     self.stats["http_429"] += 1
-                    raise 起点错误("http_429", retryable=True, retry_after=2.0)
+                    raise 起点错误("http_429", status=429,
+                                retry_after=_起点等待秒数(response.headers.get("Retry-After")))
                 if status >= 500:
                     self.stats["http_5xx"] += 1
                     raise 起点错误("http_5xx", retryable=True)
@@ -785,8 +775,8 @@ class 异步起点客户端:
         if result != 0:
             服务端说明 = str(payload.get("Message") or payload.get("message") or "")[:200]
             # 与 _post 保持一致：限流与无权益分开处理。
-            if result == -190021:
-                raise 起点错误("rate_limited", result=result, message=服务端说明)
+            if result in (-190021, "-190021"):
+                raise 起点错误("rate_limited", result=-190021)
             if result == -190020:
                 raise 起点错误("no_entitlement", result=result, message=服务端说明)
             if result == -1012:
@@ -813,14 +803,12 @@ class 异步起点客户端:
             raise 起点错误("invalid_json")
         result = payload.get("Result", payload.get("result"))
         if result != 0:
-            # 服务端会给中文原因（如 -190021 的「当前网络环境风险较高，为保护您的
-            # 账号安全，请稍后再试」），一并带出去供日志记录。
             服务端说明 = str(payload.get("Message") or payload.get("message") or "")[:200]
             # 两者性质不同，必须分开：
             #   -190021 限流：整批被挡，本次直接放弃，不重试；
             #   -190020 无权益：该批里有没买/没权限的章，与批量大小无关。
-            if result == -190021:
-                raise 起点错误("rate_limited", result=result, message=服务端说明)
+            if result in (-190021, "-190021"):
+                raise 起点错误("rate_limited", result=-190021)
             if result == -190020:
                 raise 起点错误("no_entitlement", result=result, message=服务端说明)
             if result == -1012:
@@ -969,25 +957,7 @@ class 异步起点客户端:
         return [str(x) for x in data if str(x).isdigit()]
 
     async def 授权章节(self, book_id: Any, catalog: list[dict[str, Any]]) -> list[str]:
-        """返回「本账号能读」的章节：免费章 + 限免/已购的付费章。
-
-        只跳过**真正锁住的**章（付费且不在已购清单里）——请求这些章会触发
-        ``-190021`` 风控，且是逐章连坐：只要批次里混入一个锁住的章，整批被拒。
-
-        实测（《玄鉴仙族》1035420986，2026-12-14）：
-        * 免费 111 + 付费已购 1617 + 付费未购 12；
-        * 只请求那 12 个付费未购章 → ``-190012 无可下载章节``；
-        * 1728 章一次请求 → ``-190021``；二分定位到**唯一**问题章
-          「汇报」（946898814，V=1 付费、W=56 字，虽在已购清单里）。
-          该章单独请求同样被拒，而同书的「明日休息」「更新说明」「结卷感言」
-          三个公告章单独请求都正常——是这一章自身在服务端不可取，与字数无关。
-          去掉它后 1727 章一次请求正常放行 1725 章。
-
-        因此这里**不按字数过滤**，所有已购/免费章都保留；无法获取的章由
-        ``整本下载()`` 的二分重试隔离出来（见那里的 死章 处理）。
-
-        已购清单拿不到时（接口异常）退回「只请求免费章」，宁可少下也不触发风控。
-        """
+        """只请求免费及已购章。限流或验证拒绝时停止，普通清单异常仅保留免费章。"""
         bid = str(book_id)
         免费 = [str(meta.get("chapter_id")) for meta in catalog
                 if meta.get("free") is True
@@ -995,6 +965,8 @@ class 异步起点客户端:
         try:
             已购 = set(await self.已购章节(bid))
         except 起点错误 as exc:
+            if exc.reason in (*_起点限流原因, "http_challenge", "circuit_open", "book_unavailable", "account_changed"):
+                raise
             logger.warning("起点小说已购清单读取失败：书籍编号=%s, 错误=%s, 仅请求免费章",
                            bid, exc.reason)
             已购 = set()
@@ -1025,19 +997,7 @@ class 异步起点客户端:
 
     async def 整本下载(self, book_id: Any, chapter_ids: Sequence[str], *,
                        progress: Any = None) -> dict[str, Any]:
-        """并发分批取正文，返回 ``{chapter_id: 正文}``。
-
-        流程：
-
-        * 先由 ``授权章节()`` 剔除未授权章（风控的真正诱因），再按
-          ``批量章节上限`` 切片（按 App 的分片规模，不一次索要整本）；
-        * 最多 ``批次并发`` 个批次同时在飞（POST 拿清单 → 解 DownloadUrl →
-          下载 ZIP → 逐章解密），把网络往返重叠起来；
-        * 服务端在 ``DownloadChapters`` 里逐章回 ``Status``，不等于 1 的是本次
-          未放行的章，从当前批剔除并记入 ``unauthorized``，不影响同批其它章；
-        * 单批遇到限流/无权益/业务码只影响该批，直接跳过，不重发；
-        * 解密是纯 CPU，放线程池执行，避免阻塞事件循环。
-        """
+        """按目录分批读取已授权章节。限流直接停止，只保留已有正文。"""
         bid = str(book_id).strip()
         ids = [str(x) for x in chapter_ids if str(x).isdigit()]
         requested = list(ids)
@@ -1052,163 +1012,93 @@ class 异步起点客户端:
         # 解不开的章：不在批次内重发，攒起来最后统一补取，避免碎片请求。
         待补: set[str] = set()
         risk_blocked = False
-        max_consecutive_risk = max(1, int(self.连续风控上限))
         # 0 或负数视为不限制（按实际章节数一次请求），正数才切片。
         批大小 = int(self.批量章节上限)
         if 批大小 <= 0:
             批大小 = max(1, len(ids))
-        并发数 = max(1, int(self.批次并发))
-        请求拆分下限 = max(1, int(self.请求拆分下限))
-        请求预算 = max(4, int(self.请求预算))
-        最大拆分深度 = max(1, int(self.最大拆分深度))
         已发批次 = 0
+        已补取地址 = False
 
-        锁 = asyncio.Lock()
-        sem = asyncio.Semaphore(并发数)
-        risk_state = {"consecutive": 0, "blocked": False}
-        # DownloadUrl 未知变体只重发一次的标记。
-        url重发 = {"done": False}
-
-        async def 处理一批(批: list[str], 深度: int = 0) -> None:
-            """取一批：POST 清单 → 解 URL → 下载 ZIP → 逐章解密。"""
-            nonlocal 已发批次, risk_blocked
-            if risk_state["blocked"]:
-                return
+        async def 处理一批(批: list[str]) -> None:
+            nonlocal 已发批次, risk_blocked, 已补取地址
             待取 = [cid for cid in 批 if cid not in collected]
-            if not 待取:
+            if not 待取 or risk_blocked:
                 return
-            async with sem:
-                if risk_state["blocked"]:
-                    return
+            # 外层已串行调度。补取在本协程内完成，不持有并发名额等待子批。
+            for 尝试 in range(2):
+                已发批次 += 1
                 try:
                     payload = await self._post(BATCH_CONTENT_PATH, [
                         ("b", bid), ("c", ",".join(待取)), ("useImei", 0),
                     ])
+                    await 读取放行章节(payload, 待取)
+                    return
                 except 起点错误 as exc:
-                    if exc.reason not in ("rate_limited", "no_entitlement", "api_error"):
+                    if exc.reason in _起点限流原因:
+                        risk_blocked = True
+                        _登记起点冷却(_起点账号键(self.设备), exc)
+                    elif exc.reason == "url_decrypt_failed" and not 尝试 and not 已补取地址:
+                        已补取地址 = True
+                        待取 = [cid for cid in 待取 if cid not in unauthorized]
+                        if not 待取:
+                            return
+                        await asyncio.sleep(0.8)
+                        continue
+                    elif exc.reason == "no_entitlement":
+                        unauthorized.update(待取)
+                    elif exc.reason not in ("api_error", "url_decrypt_failed"):
                         raise
-                    业务码 = getattr(exc, "detail", {}).get("result")
-                    # 起点在 -190021 时会给明确中文原因（如「当前网络环境风险较高，
-                    # 为保护您的账号安全，请稍后再试」），必须记进日志，否则用户只
-                    # 看到「下载失败 请重试」，排查时完全不知道是账号被限流。
-                    服务端说明 = str(getattr(exc, "detail", {}).get("message") or "")
-                    async with 锁:
-                        已发批次 += 1
-                        连续 = risk_state["consecutive"]
-
+                    业务码 = exc.detail.get("result", exc.detail.get("status"))
                     logger.warning(
-                        "起点章节请求被拒：书籍编号=%s, 章节数=%d, 原因=%s, 业务码=%s%s",
-                        bid, len(待取), exc.reason, 业务码 if type(业务码) is int else "未知",
-                        f", 服务端说明={服务端说明}" if 服务端说明 else "")
-
-                    # -190021 的通用兜底：二分隔离。
-                    # 起因是批次里混进了服务端拒绝的章，且是**整批连坐**——不二分
-                    # 就只能整批放弃。二分把问题章逼到单章后单独放弃，其余照常取，
-                    # 请求量是 O(k·log n)（k 为问题章数）。不依赖任何书的特征，
-                    # 因此对所有书通用：无论问题章是公告、刚发布、还是别的原因。
-                    if (exc.reason == "rate_limited"
-                            and len(待取) > 请求拆分下限
-                            and 深度 < 最大拆分深度
-                            and 已发批次 < 请求预算):
-                        中位 = max(1, len(待取) // 2)
-                        logger.info(
-                            "起点章节限流二分：书籍编号=%s, %d 章拆成 %d + %d（深度 %d）",
-                            bid, len(待取), 中位, len(待取) - 中位, 深度 + 1)
-                        await asyncio.sleep(max(1.0, float(整本请求间隔秒)))
-                        await asyncio.gather(处理一批(待取[:中位], 深度 + 1),
-                                             处理一批(待取[中位:], 深度 + 1))
-                        return
-
-                    # 其余情况（无权益、业务码、已到预算/连续上限）：放弃本批。
-                    async with 锁:
-                        unauthorized.update(待取)
-                        if exc.reason == "rate_limited":
-                            if risk_state["consecutive"] >= max_consecutive_risk:
-                                risk_state["blocked"] = True
-                        else:
-                            risk_state["consecutive"] = 0
-                    logger.warning("起点小说章节请求失败：书籍编号=%s, 章节数=%d, 错误=%s, 业务码=%s",
-                                   bid, len(待取), exc.reason, 业务码 if type(业务码) is int else "未知")
+                        "起点章节请求停止：书籍编号=%s, 章节数=%d, 原因=%s, 业务码=%s, 实际请求批次=%d",
+                        bid, len(待取), exc.reason, 业务码 if type(业务码) is int else "未知", 已发批次,
+                    )
                     return
-                async with 锁:
-                    已发批次 += 1
-                    risk_state["consecutive"] = 0
 
-                data = payload.get("Data") or payload.get("data") or {}
-                status_list = (data.get("DownloadChapters")
-                               or data.get("downloadChapters") or [])
-                放行 = set()
-                for item in status_list:
-                    if not isinstance(item, dict):
-                        continue
-                    try:
-                        cid = str(int(item.get("ChapterId", 0)))
-                        status = int(item.get("Status", 0))
-                    except (TypeError, ValueError):
-                        continue
-                    if status == 1 and cid in 待取:
-                        放行.add(cid)
-                if not 放行:
-                    async with 锁:
-                        unauthorized.update(待取)
-                    return
-                未放行 = [cid for cid in 待取 if cid not in 放行]
-                if 未放行:
-                    async with 锁:
-                        unauthorized.update(未放行)
-
-                url = data.get("DownloadUrl") or data.get("downloadUrl")
-                if not isinstance(url, str) or not url:
-                    raise 起点错误("missing_download_url")
+        async def 读取放行章节(payload: dict[str, Any], 待取: list[str]) -> None:
+            data = payload.get("Data") or payload.get("data") or {}
+            status_list = (data.get("DownloadChapters")
+                           or data.get("downloadChapters") or [])
+            待取集合 = set(待取)
+            放行 = set()
+            for item in status_list:
+                if not isinstance(item, dict):
+                    continue
                 try:
-                    blob = base64.b64decode(url, validate=True)
-                except (ValueError, binascii.Error):
-                    raise 起点错误("invalid_download_url") from None
-                # DownloadUrl 也是 FOCK 加密；变体由服务端每次请求随机下发。
-                # 实测（2026-12-14 04:58，真实账号）：一次整本请求被下发未知变体
-                # 29344484，全部 1069 章解不开 URL；这类失败与章节无关，重发同一批
-                # 就会换发新变体。最多重发一次：若服务端连续两次都下发不可解变体
-                # （极小概率），放弃本批，避免死循环。
+                    cid = str(int(item.get("ChapterId", 0)))
+                    status = int(item.get("Status", 0))
+                except (TypeError, ValueError):
+                    continue
+                if status == 1 and cid in 待取集合:
+                    放行.add(cid)
+            unauthorized.update(cid for cid in 待取 if cid not in 放行)
+            if not 放行:
+                return
+
+            url = data.get("DownloadUrl") or data.get("downloadUrl")
+            if not isinstance(url, str) or not url:
+                raise 起点错误("missing_download_url")
+            try:
+                blob = base64.b64decode(url, validate=True)
+            except (ValueError, binascii.Error):
+                raise 起点错误("invalid_download_url") from None
+            archive = await self._下载解包(blob, bid, keypool)
+
+            # 解密是纯 CPU：放线程池，避免阻塞事件循环。
+            条目 = [(cid, raw) for name, raw in archive.items()
+                    for cid in [_从文件名取章号(name)]
+                    if cid is not None and cid in 放行 and cid not in collected]
+            if 条目:
+                结果, 失败章 = await asyncio.to_thread(
+                    self._批量解密, 条目, keypool)
+                collected.update(结果)
+                待补.update(失败章)
+            if progress is not None:
                 try:
-                    archive = await self._下载解包(blob, bid, keypool)
-                except 起点错误 as exc:
-                    if url重发["done"]:
-                        async with 锁:
-                            unauthorized.update(放行)
-                        logger.warning(
-                            "起点小说章节补取失败：书籍编号=%s, 章节数=%d, 错误=%s",
-                            bid, len(放行), exc.reason)
-                        return
-                    url重发["done"] = True
-                    logger.debug("起点小说章节补取：书籍编号=%s, 章节数=%d, 原因=%s",
-                                 bid, len(放行), exc.reason)
-                    await asyncio.sleep(0.8)
-                    await 处理一批(list(放行))
-                    return
+                    progress(len(collected), len(requested))
+                except Exception as exc:
+                    logger.debug("起点进度回调失败：错误类型=%s", type(exc).__name__)
 
-                # 解密是纯 CPU：放线程池，避免阻塞事件循环。
-                条目 = [(cid, raw) for name, raw in archive.items()
-                        for cid in [_从文件名取章号(name)]
-                        if cid is not None and cid in 放行 and cid not in collected]
-                失败章: list[str] = []
-                if 条目:
-                    结果, 失败章 = await asyncio.to_thread(
-                        self._批量解密, 条目, keypool)
-                    async with 锁:
-                        for cid, text in 结果:
-                            collected[cid] = text
-                # 解不开的章不在这里重发：攒到全部批次结束后统一补，避免碎片请求。
-                if 失败章:
-                    async with 锁:
-                        待补.update(失败章)
-                if progress is not None:
-                    try:
-                        progress(len(collected), len(requested))
-                    except Exception:
-                        pass
-
-        # 按 App 的行为切片：每批固定 批大小 章，不一次索要整本。
-        # 一次请求：整本按 批量章节上限 切片（默认 10000，整本一次拿完）。
         批次列表 = [ids[i:i + 批大小] for i in range(0, len(ids), 批大小)]
         总数 = len(requested)
         分段数 = 番茄小说.番茄进度日志分段数
@@ -1217,15 +1107,15 @@ class 异步起点客户端:
         logger.info(
             "起点小说章节进度：书籍编号=%s, 已处理=0/%d, 处理百分比=0%%, 成功=0, 失败=0, "
             "批次数=%d, 批量章节数=%d, 并发数=%d, 解密并发上限=%d",
-            bid, 总数, len(批次列表), 批大小, 并发数, _起点解密并发数(总数),
+            bid, 总数, len(批次列表), 批大小, self.批次并发, _起点解密并发数(总数),
         )
-        # 串行发批，批间留间隔：实测连发 4 批时第 2 批会被 -190021 拒掉，
-        # 而同一批单独重发可 378/378 全放行，说明是短窗口限流而非章节问题。
         已发章数 = 0
         for 序号, 批 in enumerate(批次列表):
             if 序号:
                 await asyncio.sleep(max(0.0, float(self.批量间隔)))
             await 处理一批(批)
+            if risk_blocked:
+                break
             已发章数 += len(批)
             # 补取中的章节尚未定案，最终进度统一在补取结束后记录。
             已处理 = min(已发章数, 总数) - len(待补)
@@ -1233,34 +1123,23 @@ class 异步起点客户端:
                 _记录起点章节进度(bid, 已处理, 总数, len(collected))
                 下次进度 = (已处理 // 日志间隔 + 1) * 日志间隔
 
-        # 解密失败是唯一会重发的情形：服务端在大包请求里会给少数章下发另一种
-        # 密文形态（实测同一章单独请求时改用已知变体、可 100% 解开），重发即换发。
-        # 失败章**打包成一个多章请求**重发（不是逐章），最多 3 轮、轮间退避：
-        # 实测 20 章失败时，1 次请求就全部解开，没必要发 20 次。
-        # 限流/无权益/业务码一律不重试（见 处理一批 的 except 分支）。
-        if 待补 and not risk_state["blocked"]:
-            for 轮次 in range(1, 4):
-                if not 待补 or risk_state["blocked"]:
+        # 仅补取已有授权且正文处理失败的章节，沿用原有的三轮退避。
+        for 轮次 in range(1, 4):
+            if not 待补 or risk_blocked:
+                break
+            重发列表 = [cid for cid in ids if cid in 待补]
+            待补.clear()
+            logger.debug("起点小说章节补取：书籍编号=%s, 轮次=%d, 章节数=%d, 原因=解密失败",
+                         bid, 轮次, len(重发列表))
+            await asyncio.sleep(2.0 * 轮次)
+            for i in range(0, len(重发列表), 批大小):
+                await 处理一批(重发列表[i:i + 批大小])
+                if risk_blocked:
                     break
-                重发列表 = sorted(待补, key=lambda c: ids.index(c) if c in ids else 0)
-                待补.clear()
-                logger.debug("起点小说章节补取：书籍编号=%s, 轮次=%d, 章节数=%d, 原因=解密失败",
-                             bid, 轮次, len(重发列表))
-                # 补取前强制退避：实测主请求刚结束就补取会被 -190021 拒
-                # （520 章成功后紧接着要 10 章也被拒）。轮次越靠后等得越久。
-                await asyncio.sleep(2.0 * 轮次)
-                # 按批大小切片，失败章多时也只发必要的几个请求。
-                for i in range(0, len(重发列表), 批大小):
-                    await 处理一批(重发列表[i:i + 批大小])
-                if 待补:
-                    await asyncio.sleep(1.0 * 轮次)
-            if 待补:
-                logger.warning("起点小说章节补取失败：书籍编号=%s, 章节数=%d, 错误=解密失败", bid, len(待补))
-                unauthorized.update(待补)
-        elif 待补:
-            logger.warning("起点小说章节补取停止：书籍编号=%s, 章节数=%d, 原因=风控", bid, len(待补))
-            unauthorized.update(待补)
-        risk_blocked = bool(risk_state["blocked"])
+            if 待补 and not risk_blocked and 轮次 < 3:
+                await asyncio.sleep(1.0 * 轮次)
+        if 待补 and not risk_blocked:
+            logger.warning("起点小说章节补取失败：书籍编号=%s, 章节数=%d, 错误=解密失败", bid, len(待补))
 
         missing = [cid for cid in requested if cid not in collected]
         self.下载统计 = {
@@ -1270,7 +1149,8 @@ class 异步起点客户端:
             "batches": 已发批次,
             "risk_blocked": int(risk_blocked),
         }
-        _记录起点章节进度(bid, 总数, 总数, len(collected))
+        if not risk_blocked:
+            _记录起点章节进度(bid, 总数, 总数, len(collected))
         return {"chapters": collected, "missing": missing, "unauthorized": sorted(unauthorized),
                 "total": len(requested), "success_count": len(collected),
                 "risk_blocked": risk_blocked}
@@ -1368,8 +1248,7 @@ class 异步起点客户端:
                            toc_id: Any = None) -> list[dict[str, Any]]:
         """统一的整本下载入口，返回值形状与其它书源一致。
 
-        先按授权边界筛出「本账号真能读」的章节（免费 + 已购），只请求这些章；
-        未授权的付费章不发起请求——这正是之前触发 ``-190021`` 的根源。
+        先按授权边界筛出免费和已购章节。明确限流时不再发送后续请求。
         未放行的章节不占位，保证生成的 TXT 连续且不出现空章。
         调用方可用 ``self.下载统计`` 得知实际交付了多少章。
         """
@@ -1399,9 +1278,7 @@ class 异步起点客户端:
                         bid, len(未就绪集))
         请求集 = [cid for cid in 授权 if cid not in 未就绪集]
 
-        # 一次请求全部章节：未就绪章已预先排除，绝大多数书一次就能拿完。
-        # 若仍被 -190021 拒绝，``整本下载()`` 内部会二分隔离出问题章、
-        # 其余照常取回，不需要在调用方再做分段。
+        self.下载统计 = {}
         合并: dict[str, str] = {}
         风控 = False
         if 请求集:
@@ -1412,7 +1289,8 @@ class 异步起点客户端:
         self.下载统计 = {
             "requested": len(授权),
             "delivered": len(合并),
-            "unauthorized": 未授权数 + (len(授权) - len(合并)),
+            "unauthorized": 未授权数 + self.下载统计.get("unauthorized", 0),
+            "batches": self.下载统计.get("batches", 0),
             "skipped_unentitled": 未授权数,
             "risk_blocked": int(风控),
         }
@@ -1833,7 +1711,7 @@ async def _跟随跳转取书号(链接: str, 最大跳转: int = 5) -> str | No
 
 
 _设备提供者: Any = None
-# 设备缓存：键是「机器人 AppID|账号代次」，保存账号或切换机器人后自动失效。
+# 设备缓存按数据库、机器人和账号代次隔离。
 _配置缓存: dict[str, Any] = {}
 
 # 起点账号和 QQ阅读一致：只存放在运行状态数据库，由馒头控制台维护，
@@ -1841,7 +1719,7 @@ _配置缓存: dict[str, Any] = {}
 起点登录态命名空间 = "qidian_auth"
 起点登录态状态键 = "account"
 # 保存/删除后递增，让设备缓存失效，同时避免每条消息都读一次数据库。
-_账号代次: dict[str, int] = {"值": 0}
+_起点账号代次: dict[tuple[str, str], int] = globals().get("_起点账号代次", {})
 
 
 def _起点账号信息(cookie: Any) -> dict[str, Any] | None:
@@ -1913,8 +1791,7 @@ def 迁移旧配置账号(配置: Any) -> bool:
     except Exception as exc:
         logger.warning("起点旧配置迁移失败：错误类型=%s", type(exc).__name__)
         return False
-    _账号代次["值"] += 1
-    _配置缓存.clear()
+    _更新起点账号代次(配置)
     logger.info("起点账号已从插件配置迁移到运行状态数据库")
     return True
 
@@ -1924,7 +1801,7 @@ def _读取起点账号记录(配置: Any) -> dict[str, Any] | None:
     if 配置 is None:
         return None
     if not 已配置运行状态数据库(配置):
-        return _起点账号信息(_旧配置Cookie(配置))
+        return None
     try:
         原始 = 读取运行状态值(配置, 起点登录态命名空间, 起点登录态状态键, "")
     except Exception as exc:
@@ -1941,7 +1818,7 @@ def _读取起点账号记录(配置: Any) -> dict[str, Any] | None:
                 信息["updated_at"] = max(0, 安全整数(记录.get("updated_at"), 0)) or 信息["updated_at"]
                 return 信息
         return None
-    return _起点账号信息(_旧配置Cookie(配置))
+    return None
 
 
 def _起点设备标识展示(qimei: str) -> str:
@@ -1981,8 +1858,7 @@ def 保存起点账号(配置: Any, cookie: Any) -> dict[str, Any]:
         配置, 起点登录态命名空间, 起点登录态状态键,
         json.dumps(信息, ensure_ascii=True, separators=(",", ":")),
     )
-    _账号代次["值"] += 1
-    _配置缓存.clear()
+    _更新起点账号代次(配置)
     return 读取起点账号摘要(配置)
 
 
@@ -1993,8 +1869,7 @@ def 删除起点账号(配置: Any) -> dict[str, Any]:
     except Exception as exc:
         logger.warning("起点账号删除失败：错误类型=%s", type(exc).__name__)
         raise ValueError("起点账号删除失败") from None
-    _账号代次["值"] += 1
-    _配置缓存.clear()
+    _更新起点账号代次(配置)
     return {"configured": False, "account": None}
 
 
@@ -2067,12 +1942,23 @@ def 从配置构造设备(配置: Any) -> 起点设备 | None:
     )
 
 
+def _起点作用域(配置: Any) -> tuple[str, str]:
+    appid = 获取当前机器人AppID(配置)
+    if not 已配置运行状态数据库(配置):
+        return f"local:{id(配置)}", appid
+    数据库 = json.dumps(获取数据库配置(配置), sort_keys=True, default=str)
+    return hashlib.sha256(数据库.encode()).hexdigest(), appid
+
+
 def _配置指纹(配置: Any) -> str:
-    """用账号代次和机器人身份做缓存键；保存或切换后自动重建设备。"""
-    try:
-        return f"{获取当前机器人AppID(配置)}|{_账号代次['值']}"
-    except Exception:
-        return ""
+    数据库, appid = _起点作用域(配置)
+    return f"{数据库}|{appid}|{_起点账号代次.get((数据库, appid), 0)}"
+
+
+def _更新起点账号代次(配置: Any) -> None:
+    作用域 = _起点作用域(配置)
+    _配置缓存.pop(_配置指纹(配置), None)
+    _起点账号代次[作用域] = _起点账号代次.get(作用域, 0) + 1
 
 
 def _从全局配置取设备(配置: Any = None) -> 起点设备 | None:
@@ -2085,10 +1971,10 @@ def _从全局配置取设备(配置: Any = None) -> 起点设备 | None:
         if isinstance(设备, 起点设备):
             return 设备
     指纹 = _配置指纹(配置)
-    if 指纹 and 指纹 in _配置缓存:
+    if 指纹 in _配置缓存:
         return _配置缓存[指纹]
     设备 = 从配置构造设备(配置)
-    if 指纹:
+    if 设备 is not None and 已配置运行状态数据库(配置):
         # 多机器人各自一份设备；保留少量条目，避免切换机器人时反复读库。
         if len(_配置缓存) >= 8:
             _配置缓存.pop(next(iter(_配置缓存)))
@@ -2153,50 +2039,171 @@ async def _交付起点小说(event: Any, 配置: Any, 书籍编号: str, 信息
             )
 
 
-def 生成起点下载回复流(event: Any, 来源: str, 配置: Any = None) -> AsyncIterator[Any]:
-    设备 = _从全局配置取设备(配置)
-    if 设备 is None:
-        logger.warning("起点小说下载失败：书籍编号=%s, 错误=未配置起点账号", 来源)
-        # 返回一条提示而不是抛异常：抛异常会中断整条消息处理链路。
-        async def 提示() -> AsyncIterator[Any]:
-            yield _未配置提示
-        return 提示()
+_起点限流原因 = ("rate_limited", "http_429")
+# 同一 UID 只共享排队和冷却。正文的复用还要逐项匹配数据库、机器人和登录身份。
+_起点冷却截止: dict[str, float] = globals().get("_起点冷却截止", {})
+_起点下载锁 = globals().get("_起点下载锁", WeakValueDictionary())
+_起点上次请求: dict[str, float] = globals().get("_起点上次请求", {})
 
-    async def 流程() -> AsyncIterator[Any]:
-        try:
+
+def _起点账号键(设备: 起点设备) -> str:
+    return hashlib.sha256(设备.uid.encode()).hexdigest()
+
+
+def _起点等待秒数(value: Any) -> float:
+    if not isinstance(value, str) or len(value) > 128:
+        return 0.0
+    value = value.strip()
+    if re.fullmatch(r"[0-9]+", value):
+        return float(value)
+    try:
+        截止 = parsedate_to_datetime(value)
+        if 截止.tzinfo is not None:
+            return max(0.0, 截止.timestamp() - time.time())
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0.0
+    return 0.0
+
+
+def _登记起点冷却(账号: str, exc: 起点错误) -> None:
+    当前 = time.monotonic()
+    for 键, 截止 in list(_起点冷却截止.items()):
+        if 截止 <= 当前:
+            _起点冷却截止.pop(键, None)
+    秒数 = max(60.0, exc.retry_after)
+    _起点冷却截止[账号] = max(当前 + 秒数, _起点冷却截止.get(账号, 0.0))
+
+
+def _检查起点冷却(账号: str) -> None:
+    剩余 = _起点冷却截止.get(账号, 0.0) - time.monotonic()
+    if 剩余 > 0:
+        raise 起点错误("rate_limited", retry_after=剩余)
+    _起点冷却截止.pop(账号, None)
+
+
+@dataclass
+class _起点共读:
+    就绪: asyncio.Event = field(default_factory=asyncio.Event)
+    提示: str = ""
+    等待数: int = 0
+    任务: asyncio.Task = field(init=False)
+
+
+_起点在读: dict[tuple[Any, ...], _起点共读] = globals().get("_起点在读", {})
+
+
+def _核对起点账号(配置: Any, 指纹: str, 设备: 起点设备) -> None:
+    if _配置指纹(配置) != 指纹 or _从全局配置取设备(配置) != 设备:
+        raise 起点错误("account_changed")
+
+
+async def _读取起点小说(共读: _起点共读, 来源: str, 配置: Any, 指纹: str,
+                    设备: 起点设备, 账号: str) -> tuple[dict, list, list, dict]:
+    锁键 = (asyncio.get_running_loop(), 账号)
+    锁 = _起点下载锁.setdefault(锁键, asyncio.Lock())
+    try:
+        async with 锁:
+            # 前一本书可能刚被拒绝。排队后的本地拒绝不能再次延长冷却。
+            _检查起点冷却(账号)
+            _核对起点账号(配置, 指纹, 设备)
             async with 异步起点客户端(设备=设备, concurrency=2) as client:
-                详情 = await client.get_book(来源)
-                信息 = 规范化起点书籍信息(来源, 详情)
-                目录 = await client.get_catalog(来源)
-                logger.info(
-                    "起点小说开始下载：书籍编号=%s, 书名=%s, 作者=%s, 章节数=%d",
-                    来源, _起点日志字段(信息.get("title")), _起点日志字段(信息.get("author")), len(目录),
-                )
-                yield 格式化起点下载提示(信息, len(目录))
-                章节 = await client.download_all(来源, 目录)
-                if client.下载统计.get("risk_blocked"):
-                    logger.warning("起点小说章节请求停止：书籍编号=%s, 原因=风控", 来源)
-                发送结果, 文件名 = await _交付起点小说(event, 配置, 来源, 信息, 目录, 章节, client.下载统计)
-                降级文本 = str(发送结果.get("fallback_text") or "")
-                if 发送结果.get("sent") or 降级文本:
-                    try:
-                        if not 发送结果.get("sent"):
-                            yield 降级文本
-                    finally:
-                        番茄小说.启动番茄百度后台上传并清理源文件(
-                            配置, 发送结果.get("source_cache_path"), 文件名,
-                        )
-                    return
-                logger.warning("起点小说文件发送失败：书籍编号=%s", 来源)
-                yield _文件发送失败文案
-        except 起点错误 as exc:
-            logger.warning("起点小说下载失败：书籍编号=%s, 错误=%s", 来源, exc.reason)
-            yield _下载失败提示(exc)
-        except Exception as exc:
-            logger.warning("起点小说下载失败：书籍编号=%s, 错误类型=%s", 来源, type(exc).__name__)
-            yield _下载失败文案
+                client._校验下载身份 = lambda: _核对起点账号(配置, 指纹, 设备)
+                client._last_request = _起点上次请求.get(账号, 0.0)
+                try:
+                    详情 = await client.get_book(来源)
+                    信息 = 规范化起点书籍信息(来源, 详情)
+                    目录 = await client.get_catalog(来源)
+                    logger.info(
+                        "起点小说开始下载：书籍编号=%s, 书名=%s, 作者=%s, 章节数=%d",
+                        来源, _起点日志字段(信息.get("title")), _起点日志字段(信息.get("author")), len(目录),
+                    )
+                    共读.提示 = 格式化起点下载提示(信息, len(目录))
+                    共读.就绪.set()
+                    章节 = await client.download_all(来源, 目录)
+                except 起点错误 as exc:
+                    if exc.reason in _起点限流原因 and not client.下载统计.get("risk_blocked"):
+                        _登记起点冷却(账号, exc)
+                    raise
+                finally:
+                    # 下一本书新建客户端时也要保留相邻请求的最小间隔。
+                    当前 = time.monotonic()
+                    for 键, 时刻 in list(_起点上次请求.items()):
+                        if 当前 - 时刻 >= client.请求间隔:
+                            _起点上次请求.pop(键, None)
+                    if 当前 - client._last_request < client.请求间隔:
+                        _起点上次请求[账号] = client._last_request
+                return 信息, 目录, 章节, client.下载统计
+    finally:
+        # 详情阶段失败也须唤醒所有等待者，由原任务传递异常。
+        共读.就绪.set()
 
-    return 流程()
+
+@asynccontextmanager
+async def _加入起点共读(来源: str, 配置: Any, 指纹: str, 设备: 起点设备):
+    账号 = _起点账号键(设备)
+    _检查起点冷却(账号)
+    身份 = hashlib.sha256(json.dumps(asdict(设备), sort_keys=True).encode()).digest()
+    键 = (asyncio.get_running_loop(), 指纹, 身份, 来源)
+    共读 = _起点在读.get(键)
+    if 共读 is None or 共读.任务.done():
+        共读 = _起点共读()
+        共读.任务 = asyncio.create_task(
+            _读取起点小说(共读, 来源, 配置, 指纹, 设备, 账号), name="起点小说读取",
+        )
+        _起点在读[键] = 共读
+    else:
+        logger.info("起点小说合并在途读取：书籍编号=%s", 来源)
+    共读.等待数 += 1
+    try:
+        yield 共读
+    finally:
+        共读.等待数 -= 1
+        if not 共读.等待数:
+            if _起点在读.get(键) is 共读:
+                _起点在读.pop(键)
+            if not 共读.任务.done():
+                共读.任务.cancel()
+            await asyncio.gather(共读.任务, return_exceptions=True)
+
+
+async def 生成起点下载回复流(event: Any, 来源: str, 配置: Any = None) -> AsyncIterator[Any]:
+    try:
+        设备 = _从全局配置取设备(配置)
+        if 设备 is None:
+            logger.warning("起点小说下载失败：书籍编号=%s, 错误=未配置起点账号", 来源)
+            yield _未配置提示
+            return
+        指纹 = _配置指纹(配置)
+        async with _加入起点共读(来源, 配置, 指纹, 设备) as 共读:
+            await 共读.就绪.wait()
+            if 共读.提示:
+                _核对起点账号(配置, 指纹, 设备)
+                yield 共读.提示
+            信息, 目录, 章节, 统计 = await asyncio.shield(共读.任务)
+
+        # 每个会话沿用自己的交付上下文。此时已释放读取锁，慢上传不会阻塞下一本。
+        _核对起点账号(配置, 指纹, 设备)
+        发送结果, 文件名 = await _交付起点小说(event, 配置, 来源, 信息, 目录, 章节, 统计)
+        降级文本 = str(发送结果.get("fallback_text") or "")
+        if 发送结果.get("sent") or 降级文本:
+            try:
+                if not 发送结果.get("sent"):
+                    yield 降级文本
+            finally:
+                番茄小说.启动番茄百度后台上传并清理源文件(
+                    配置, 发送结果.get("source_cache_path"), 文件名,
+                )
+            return
+        logger.warning("起点小说文件发送失败：书籍编号=%s", 来源)
+        yield _文件发送失败文案
+    except 起点错误 as exc:
+        业务码 = exc.detail.get("result", exc.detail.get("status"))
+        logger.warning("起点小说下载失败：书籍编号=%s, 错误=%s, 业务码=%s",
+                       来源, exc.reason, 业务码 if type(业务码) is int else "未知")
+        yield _下载失败提示(exc)
+    except Exception as exc:
+        logger.warning("起点小说下载失败：书籍编号=%s, 错误类型=%s", 来源, type(exc).__name__)
+        yield _下载失败文案
 
 
 def _下载失败提示(exc: "起点错误") -> str:
@@ -2206,10 +2213,7 @@ def _下载失败提示(exc: "起点错误") -> str:
     「文件发送失败，请稍后再试」，限流/风控/密钥等细节只写后端日志，
     避免把技术原因暴露给用户（见 AGENTS.md 的下载失败文案规范）。
     """
-    原因 = str(getattr(exc, "reason", "") or "未知原因")
-    logger.warning("起点下载失败：reason=%s, detail=%s", 原因,
-                   getattr(exc, "detail", {}) or {})
-    # 未配置账号是用户可自行处理的状态，保留原提示；其余一律固定文案。
+    原因 = exc.reason
     if 原因 == "missing_device":
         return _未配置提示
     if 原因 == "book_unavailable":
