@@ -448,6 +448,29 @@ class 起点设备:
         return self.qimei
 
 
+def _是未就绪章(meta: Mapping[str, Any], 最大发布时刻: int) -> bool:
+    """判断是否为「刚发布、服务端内容尚未就绪」的章，直接跳过不请求。
+
+    实测三本书的短章逐个请求（2026-12-14）：
+      《玄鉴仙族》1035420986 短章 65 个 → 1 个失败（「汇报」946898814，56 字）
+      《诡秘：死亡颂唱者》1049785276 短章 2 个 → 0 个失败
+      《全职法师》3489766 短章 10 个 → 0 个失败
+    唯一失败的章同时满足：**全书最大发布时间戳（最新章）+ 短章 + 已购**。
+    它单独请求、与其它章混批、重复请求都返回 ``-190021``，且是整批连坐——
+    留着它会让整本正文全部失败。
+
+    判据：发布时间等于全书最新、且字数低于 ``_公告章字数上限``。
+    这类章是作者刚发的公告/说明，服务端还没生成内容；跳过它不影响正文。
+    """
+    if not 最大发布时刻:
+        return False
+    try:
+        发布 = int(meta.get("published_at") or 0)
+    except (TypeError, ValueError):
+        return False
+    return 发布 == 最大发布时刻 and _是短章(meta)
+
+
 def _是短章(meta: Mapping[str, Any]) -> bool:
     """判断是否为作者公告/说明/请假条这类「非正文」短章（按字数）。
 
@@ -1352,8 +1375,21 @@ class 异步起点客户端:
             str((meta or {}).get("chapter_id") or "")
             for meta in catalog if _是短章(meta)
         }
-        正文批 = [cid for cid in 授权 if cid not in 短章集]
-        短章批 = [cid for cid in 授权 if cid in 短章集]
+        # 「刚发布、服务端内容未就绪」的章直接跳过：实测它们必然返回 -190021，
+        # 且会让整批失败。见 _是未就绪章() 的三本书实测记录。
+        最新时刻 = max((int((meta or {}).get("published_at") or 0)
+                        for meta in catalog), default=0)
+        未就绪集 = {
+            str((meta or {}).get("chapter_id") or "")
+            for meta in catalog if _是未就绪章(meta, 最新时刻)
+        }
+        if 未就绪集:
+            logger.info("起点小说跳过未就绪章：书籍编号=%s, 数量=%d",
+                        bid, len(未就绪集))
+        正文批 = [cid for cid in 授权
+                  if cid not in 短章集 and cid not in 未就绪集]
+        短章批 = [cid for cid in 授权
+                  if cid in 短章集 and cid not in 未就绪集]
 
         合并: dict[str, str] = {}
         风控 = False
@@ -1362,6 +1398,8 @@ class 异步起点客户端:
             合并.update(正文结果["chapters"])
             风控 = 风控 or bool(正文结果["risk_blocked"])
         if 短章批:
+            # 未就绪章已预先排除，短章批正常不会被拒；保留二分兜底以应对
+            # 其它书的未知情况。
             短章结果 = await self.整本下载(book_id, 短章批)
             合并.update(短章结果["chapters"])
             风控 = 风控 or bool(短章结果["risk_blocked"])
