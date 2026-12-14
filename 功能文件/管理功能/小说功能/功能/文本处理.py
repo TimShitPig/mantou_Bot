@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import urllib.parse
 from collections.abc import Iterator
 from decimal import Decimal, InvalidOperation
 
@@ -19,6 +20,20 @@ def 提取小说分享链接(文本: str) -> Iterator[str]:
         文本 = re.sub(r"\\+/", "/", 文本)
     for 匹配 in _分享链接.finditer(文本):
         yield 匹配.group().rstrip(")]},.;!\\").replace("&amp;", "&")
+
+
+def _指令链编码(文本: str) -> str:
+    """QQ 官方 Markdown 指令链属性必须 URL 编码，单项最多 100 个字符。"""
+    值 = str(文本 or "")[:100]
+    return urllib.parse.quote(值, safe="")
+
+
+def 生成小说文字指令(发送文本: str, 外显文本: str) -> str:
+    """点击后只填入命令，由用户确认并发送。"""
+    return (
+        f'<qqbot-cmd-input text="{_指令链编码(发送文本)}" '
+        f'show="{_指令链编码(外显文本)}" reference="false" />'
+    )
 
 
 def 去除章节正文重复标题(标题: object, 正文: object) -> str:

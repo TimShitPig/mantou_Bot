@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，控制台集成在 AstrBot 工作台插件页中，并提供 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.704-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.705-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.704 |
+| 版本 | v6.1.705 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -53,6 +53,8 @@ Token、素材准备/完成、`gateway/bot` 及频道私信基础QPS没有查到
 生成链接收到 HTTP 400 或 429 时，优先遵守有效的 `Retry-After`，缺失时本地保护 60 秒。冷却期间已有链接继续使用，缺少链接时照常发送欢迎和帮助菜单，省略“添加机器人”按钮和相关提示。本地跳过不再重复警告。实际拒绝仍记录 AppID、入口和数字错误码。冷却结束后由下一次需要链接的事件触发生成，不自动重发。
 
 依据：[QQ 官方 API 文档](https://bot.q.qq.com/wiki/develop/api-v2/)，包括对应接口页的“接口频率限制”与消息主动频控规则；未把 `/gateway` 的数值套到 SDK 实际使用的 `/gateway/bot`。
+
+番茄短链明确返回未找到时，如果原消息是单条「推荐一部好书《书名》+ 短链」，机器人会用完整书名查找同名书。核对书名和作者后，点击候选并发送填入的详情链接即可下载。没有可确认的候选时可点击按书名查找。仅发送失效短链时，请重新分享或发送详情链接。
 
 番茄 `video-list-share-novel` 且仅含 `video_series_id` 的短剧分享会提示发送小说详情或章节链接，不再把视频、设备或日志长数字当作小说书号。
 

@@ -78,7 +78,7 @@ except Exception as 异常:
 from 功能文件.管理功能.基础功能.数据存储 import 文件缓存 as 文件缓存工具
 
 _平台缓存调用 = 创建平台缓存调用('番茄', 文件缓存工具.删除小说缓存文件)
-from 功能文件.管理功能.小说功能.功能.文本处理 import 去除章节正文重复标题, 格式化小说字数
+from 功能文件.管理功能.小说功能.功能.文本处理 import 去除章节正文重复标题, 格式化小说字数, 生成小说文字指令
 
 # 正文接口按章节 ID 解析内容，固定一个已可用的请求书籍上下文以兼容已下线的书籍记录。
 NOVELFM_REQUEST_BOOK_ID = (
@@ -5105,7 +5105,13 @@ def 计算番茄正文批量参数(章节总数: int) -> tuple[int, int]:
 def 获取番茄小说回复流(event: Any, 命令文本: str, 配置: Any = None):
     来源 = 提取直接番茄链接参数(命令文本) or 提取事件番茄链接(event)
     if 来源 is not None:
-        return 生成番茄下载回复流(event, 来源, 配置)
+        # 只绑定本条标准单书分享，不从卡片、其他链接或事件原文借书名。
+        推荐 = re.fullmatch(
+            r"推荐一部好书\s*《([^《》<>\x00-\x1f]{1,80})》\s*(https?://\S+)",
+            str(命令文本 or "").strip(), re.I,
+        )
+        书名 = 推荐[1].strip() if 推荐 and 推荐[2] == 来源 and "://" not in 推荐[1] else ""
+        return 生成番茄下载回复流(event, 来源, 配置, 分享书名=书名)
     输入文本 = (
         命令文本,
         读取番茄字段(event, "message_str"),
@@ -5132,11 +5138,57 @@ async def 是否番茄一章短篇来源(命令文本: Any) -> bool:
     return bool(提取番茄短篇编号(展开来源))
 
 
+async def _查询番茄分享同名书(书名: str) -> str:
+    """仅给出用户可确认的同名候选。搜索结果不能证明原短链指向哪本书。"""
+    async with aiohttp.ClientSession() as session:
+        结果 = await 搜索番茄畅听小说(session, 书名)
+    候选 = {
+        (书籍["book_id"], _番茄作者署名(书籍))
+        for 行 in 结果["data"]["search_data"]
+        for 书籍 in 提取番茄搜索书籍行(行)
+        if html.unescape(书籍.get("book_name") or 书籍.get("title") or "").strip() == 书名
+    }
+    if len(候选) != 1:
+        return ""
+    编号, 作者 = 候选.pop()
+    显示文字 = f"《{书名}》 · {作者}"
+    # QQ 指令的 show 最多 100 字，不能截掉供用户核对的作者。
+    if (not 作者 or 作者.casefold() in {"未知", "unknown"} or len(显示文字) > 100
+            or not _番茄有效书籍编号(编号)):
+        return ""
+    async with 创建番茄正文HTTP客户端(1) as 客户端:
+        详情 = await 异步获取番茄书籍详情(客户端, 编号)
+    if (
+        str(详情.get("book_id")) != 编号 or not _番茄关联资料为文字书(详情)
+        or html.unescape(详情.get("book_name") or 详情.get("title") or "").strip() != 书名
+        or _番茄作者署名(详情) != 作者
+    ):
+        return ""
+    链接 = f"https://fanqienovel.com/page/{编号}"
+    return 生成小说文字指令(链接, 显示文字)
+
+
+async def _番茄短链不可用提示(书名: str, 剩余时间: float) -> str:
+    提示 = "这条番茄分享链接暂不可用。"
+    if not 书名:
+        return 提示 + "请重新分享，或发送小说详情链接。"
+    if 剩余时间 > 0:
+        try:
+            同名书 = await asyncio.wait_for(_查询番茄分享同名书(书名), min(6.0, 剩余时间))
+            if 同名书:
+                return 提示 + f"找到同名书，核对作者后可点击书名，发送链接下载。\n{同名书}"
+        except Exception as 异常:
+            logger.debug("番茄短链同名书查询失败：错误类型=%s", type(异常).__name__)
+    return 提示 + 生成小说文字指令(f"番茄找书名 {书名}", "点击按书名查找") + "，或重新分享。"
+
+
 async def 生成番茄下载回复流(
     event: Any,
     来源: str,
     配置: Any = None,
     找书候选: dict[str, Any] | None = None,
+    *,
+    分享书名: str = "",
 ):
     try:
         解析来源 = str(来源 or "").strip()
@@ -5150,7 +5202,11 @@ async def 生成番茄下载回复流(
         书籍编号 = 提取番茄书籍编号(解析来源)
         短篇编号 = 提取番茄短篇编号(解析来源)
         if not 书籍编号 and not 短篇编号 and 番茄长读短链正则.search(解析来源):
+            截止 = time.monotonic() + 20
             解析来源 = await 展开番茄短链(解析来源)
+            if 解析来源 is None:
+                yield await _番茄短链不可用提示(分享书名, 截止 - time.monotonic())
+                return
             if 是否番茄短剧分享链接(解析来源):
                 yield "这是番茄短剧视频链接，请发送小说详情或章节链接"
                 return
@@ -6014,11 +6070,23 @@ def 生成不冲突番茄缓存路径(文件名: str) -> Path:
     raise RuntimeError("小说缓存目录中同名文件过多")
 
 
-async def 展开番茄短链(来源: str) -> str:
+def _番茄短链返回未找到(页面: bytes | bytearray) -> bool:
+    # 只检查完整的小型错误对象，网页、无效 JSON 和推荐区里的 404 均不算。
+    if len(页面) > 1024:
+        return False
+    try:
+        return json.loads(页面) == {"message": "404 not found"}
+    except (ValueError, RecursionError):
+        return False
+
+
+async def 展开番茄短链(来源: str) -> str | None:
+    """仅在原短链明确返回未找到时返回 None，其他失败仍返回原地址。"""
     文本 = str(来源 or "").strip()
     if aiohttp is None:
         return 文本
     当前链接 = 文本
+    官方短链 = 番茄长读短链正则.fullmatch(re.split(r"[?#]", 文本, maxsplit=1)[0]) is not None
     截止时间 = time.monotonic() + 20
     阶段 = "request"
     状态 = None
@@ -6071,6 +6139,9 @@ async def 展开番茄短链(来源: str) -> str:
                             return 下一链接
                         当前链接 = 下一链接
                         continue
+                    if 官方短链 and len(已访问) == 1 and 状态 in {404, 410}:
+                        原因 = "short_link_not_found"
+                        break
                     if 状态 >= 400:
                         原因 = "http_error"
                         break
@@ -6087,6 +6158,10 @@ async def 展开番茄短链(来源: str) -> str:
                             原因 = "page_too_large"
                             break
                     else:
+                        if (官方短链 and len(已访问) == 1 and 状态 == 200
+                                and _番茄短链返回未找到(页面字节)):
+                            原因 = "short_link_not_found"
+                            break
                         页面文本 = 页面字节.decode(响应.charset or "utf-8", errors="ignore")
                         页面链接 = 提取番茄链接(页面文本)
                         if 页面链接:
@@ -6109,6 +6184,9 @@ async def 展开番茄短链(来源: str) -> str:
             原因 = "payload_error"
         else:
             原因 = "request_error"
+    if 原因 == "short_link_not_found":
+        logger.info("番茄短链暂不可用：原因=%s, HTTP状态=%s", 原因, 状态)
+        return None
     logger.warning(
         f"番茄短链解析失败：阶段={阶段}, 原因={原因}, HTTP状态={状态 or 'none'}, "
         f"错误类型={错误类型}, 跳转次数={max(0, len(已访问) - 1)}"
