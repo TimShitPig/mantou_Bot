@@ -102,12 +102,6 @@ from .帮助网页脚本 import 控制台脚本
                   <button class="msg-btn msg-recall-filter" id="msg-recall-filter" type="button" aria-pressed="false" aria-controls="msg-body" hidden>显示撤回</button>
                   <button class="msg-btn msg-head-menu-toggle" id="msg-head-menu-toggle" type="button" aria-label="会话操作" title="会话操作" aria-expanded="false" aria-controls="msg-head-menu-panel"><span aria-hidden="true">⋮</span></button>
                   <div class="msg-head-menu-panel" id="msg-head-menu-panel" role="group" aria-label="会话操作" hidden>
-                  <span class="msg-admin-tag" id="msg-admin-tag" hidden>机器人是管理员</span>
-                  <label class="msg-pan-account-control" id="msg-pan-account-wrap" hidden><span>网盘账号</span><select id="msg-pan-account-select" aria-label="选择当前群的网盘账号" disabled><option value="">读取中</option></select></label>
-                  <button class="msg-btn" id="msg-ad-switch" type="button" hidden title="切换当前群的广告拦截">广告拦截</button>
-                  <button class="msg-btn" id="msg-refresh-info" type="button" hidden>刷新群信息</button>
-                  <button class="msg-btn" id="msg-remark" type="button" hidden>群备注</button>
-                  <button class="msg-btn" id="msg-group-settings-open" type="button" hidden aria-label="打开当前群聊设置" aria-expanded="false" aria-controls="msg-group-settings">⚙ 设置</button>
                   <button class="msg-btn" id="msg-reload" type="button">刷新</button>
                   <button class="msg-btn msg-clear-open" id="msg-clear-open" type="button">清理记录</button>
                   </div>
@@ -176,7 +170,7 @@ from .帮助网页脚本 import 控制台脚本
                 </div>
               </div>
               <aside id="msg-group-rail" aria-label="当前群的公告与成员" hidden>
-                <button id="msg-rail-announces" type="button">
+                <button id="msg-rail-announces" type="button" aria-haspopup="dialog" aria-controls="msg-group-announces">
                   <span class="mgr-head">群公告<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 3 7 7-7 7" stroke="currentColor" stroke-width="1.5" fill="none"/></svg></span>
                   <span id="msg-rail-preview"></span>
                 </button>
@@ -196,11 +190,12 @@ from .帮助网页脚本 import 控制台脚本
                 </div>
               </aside>
               <div class="msg-group-settings" id="msg-group-settings" hidden>
-                <button class="msg-group-mask" id="msg-group-settings-mask" type="button" aria-label="关闭群聊设置"></button>
+                <button class="msg-group-mask" id="msg-group-settings-mask" type="button" tabindex="-1" aria-label="关闭群聊设置"></button>
                 <aside class="msg-group-drawer" role="dialog" aria-modal="true" aria-labelledby="msg-group-settings-title" tabindex="-1">
                   <div class="msg-group-drawer-head">
                     <button type="button" class="msg-group-close" id="msg-group-back" aria-label="返回群聊设置" hidden>‹</button>
                     <div><strong id="msg-group-settings-title">群聊设置</strong><small id="msg-group-settings-name"></small></div>
+                    <span class="msg-admin-tag" id="msg-admin-tag" hidden>机器人是管理员</span>
                     <button class="msg-group-close" id="msg-group-settings-close" type="button" aria-label="关闭群聊设置">×</button>
                   </div>
                   <div class="msg-group-body">
@@ -214,12 +209,14 @@ from .帮助网页脚本 import 控制台脚本
                       <h4>资料管理</h4>
                       <div class="mg-card">
                         <button type="button" class="mg-row" data-group-page="profile">群资料设置</button>
-                        <button type="button" class="mg-row" data-group-page="basic">群聊备注<span id="msg-group-remark-preview"></span></button>
+                        <button type="button" class="mg-row" id="msg-remark" aria-haspopup="dialog" aria-controls="msg-remark-modal" disabled>群聊备注<span id="msg-group-remark-preview"></span></button>
+                        <button type="button" class="mg-row" id="msg-refresh-info">刷新群信息</button>
                       </div>
                       <h4>群公告</h4>
-                      <div class="mg-card"><button type="button" class="mg-row" data-group-page="announces" aria-label="查看群公告"><span id="msg-group-announcement-preview">查看群公告</span></button></div>
+                      <div class="mg-card"><button type="button" class="mg-row" id="msg-group-announces-open" aria-haspopup="dialog" aria-controls="msg-group-announces" aria-label="查看群公告"><span id="msg-group-announcement-preview">查看群公告</span></button></div>
                       <h4>群聊管理</h4>
                       <div class="mg-card">
+                        <label class="msg-pan-account-control" id="msg-pan-account-wrap" hidden><span>网盘账号</span><select id="msg-pan-account-select" aria-label="选择当前群的网盘账号" disabled><option value="">读取中</option></select></label>
                         <label class="mg-row" for="msg-group-ad-enabled">广告拦截<input id="msg-group-ad-enabled" type="checkbox" role="switch" disabled></label>
                         <button type="button" class="mg-row" data-group-page="mutes">禁言状态</button>
                         <button type="button" class="mg-row" data-group-page="blacklist">群黑名单</button>
@@ -228,7 +225,11 @@ from .帮助网页脚本 import 控制台脚本
                       <div class="msg-group-status" id="msg-group-home-status" role="status"></div>
                       <h4>开放设置</h4>
                       <div class="mg-card"><button type="button" class="mg-row" data-group-page="approval">加群自动审批</button></div>
-                      <div class="mg-card mg-clear-card"><button type="button" class="mg-row" id="msg-group-clear" aria-haspopup="dialog">删除聊天记录</button></div>
+                      <h4>聊天记录</h4>
+                      <div class="mg-card">
+                        <button type="button" class="mg-row" id="msg-group-reload">刷新会话</button>
+                        <button type="button" class="mg-row" id="msg-group-clear" aria-haspopup="dialog">删除聊天记录</button>
+                      </div>
                     </section>
                     <section class="msg-group-pane" id="msg-group-profile" aria-label="群资料设置" hidden>
                       <div class="msg-group-profile" aria-label="群资料">
@@ -250,18 +251,6 @@ from .帮助网页脚本 import 控制台脚本
                           <dt>@全体成员</dt><dd id="msg-group-bot-at_all_members">未知</dd>
                         </dl>
                       </div>
-                    </section>
-                    <section class="msg-group-pane" id="msg-group-basic" aria-label="群聊备注" hidden>
-                      <div class="msg-group-status" id="msg-group-basic-status" role="status"></div>
-                      <label class="msg-group-field">本群备注<input id="msg-group-remark-name" maxlength="128" type="text" placeholder="仅改变本控制台显示的群名" disabled></label>
-                      <label class="msg-group-field">群号<input id="msg-group-remark-qq" maxlength="12" inputmode="numeric" type="text" placeholder="用于显示群头像，可留空" disabled></label>
-                      <button class="msg-btn primary" id="msg-group-basic-save" type="button" disabled>保存本群设置</button>
-                    </section>
-                    <section class="msg-group-pane" id="msg-group-announces" aria-label="群公告" hidden>
-                      <div class="msg-group-tools"><span>群公告与入群须知 · 北京时间</span><button class="msg-btn" id="msg-group-announces-refresh" type="button">刷新</button></div>
-                      <div class="msg-group-status" id="msg-group-announces-status" role="status"></div>
-                      <div id="msg-group-announces-list"></div>
-                      <button class="msg-btn" id="msg-group-announces-more" type="button" hidden>加载更多</button>
                     </section>
                     <section class="msg-group-pane" id="msg-group-mutes" aria-label="禁言状态" hidden>
                       <div class="msg-group-tools"><span>当前群聊的禁言状态</span><button class="msg-btn" id="msg-group-mutes-refresh" type="button">刷新</button></div>
@@ -323,16 +312,30 @@ from .帮助网页脚本 import 控制台脚本
               </div>
             </div>
           </div>
+          <div id="msg-group-announces" hidden>
+            <section class="msg-announce-dialog" role="dialog" aria-modal="true" aria-labelledby="msg-announces-title msg-announces-name">
+              <div class="msg-announce-head">
+                <div><small id="msg-announces-title">群公告 · 北京时间</small><strong id="msg-announces-name"></strong></div>
+                <button class="msg-btn" id="msg-group-announces-refresh" type="button">刷新</button>
+                <button class="msg-group-close" id="msg-group-announces-close" type="button" aria-label="关闭群公告">×</button>
+              </div>
+              <div class="msg-group-body">
+                <div class="msg-group-status" id="msg-group-announces-status" role="status"></div>
+                <div id="msg-group-announces-list"></div>
+                <button class="msg-btn" id="msg-group-announces-more" type="button" hidden>加载更多</button>
+              </div>
+            </section>
+          </div>
           <div class="msg-clear-modal" id="msg-clear-modal" hidden><div class="msg-clear-box" role="dialog" aria-modal="true" aria-labelledby="msg-clear-title" aria-describedby="msg-clear-description" tabindex="-1"><div class="msg-clear-head"><h3 id="msg-clear-title">清理聊天记录</h3><button class="msg-clear-close" id="msg-clear-close" type="button" aria-label="关闭清理记录">×</button></div><p id="msg-clear-description" class="msg-clear-description">只清理本插件保存的本机聊天记录，不撤回 QQ 消息，不删除网盘文件。当前会话清空后从列表移除，预览后收到的新消息保留。</p><label class="msg-clear-field" for="msg-clear-scope">清理范围<select id="msg-clear-scope"><option value="chat">当前会话</option><option value="bot">当前机器人的全部会话</option></select></label><p class="msg-clear-target" id="msg-clear-target"></p><div class="msg-clear-preview" id="msg-clear-preview" role="status" aria-live="polite">正在统计记录…</div><div class="msg-clear-actions"><button class="msg-btn" id="msg-clear-preview-button" type="button">重新统计</button><span></span><button class="msg-btn" id="msg-clear-cancel" type="button">取消</button><button class="msg-btn msg-clear-confirm" id="msg-clear-confirm" type="button" disabled>确认删除</button></div></div></div>
           <div class="msg-raw-modal" id="msg-raw-modal" hidden><div class="msg-raw-box" role="dialog" aria-modal="true" aria-labelledby="msg-raw-title" tabindex="-1"><div class="msg-raw-head"><strong id="msg-raw-title">消息原始数据</strong><div class="msg-raw-actions"><button class="msg-raw-copy" id="msg-raw-copy" type="button">复制</button><button id="msg-raw-close" type="button" aria-label="关闭原始数据">×</button></div></div><div class="msg-raw-content" id="msg-raw-content"></div></div></div>
-          <div class="msg-remark-modal" id="msg-remark-modal" hidden><div class="msg-remark-box" role="dialog" aria-modal="true" aria-labelledby="msg-remark-title" tabindex="-1"><h3 id="msg-remark-title">群备注</h3><label style="display:block;font-size:11px;color:#999;margin-bottom:4px">备注名（显示在会话列表）</label><input id="msg-remark-name" type="text" placeholder="输入群备注名" style="width:100%;height:34px;padding:0 9px;border:1px solid #e0e1e5;border-radius:8px;font-size:12px;margin-bottom:10px"><label style="display:block;font-size:11px;color:#999;margin-bottom:4px">群号（用于显示群头像，可留空）</label><input id="msg-remark-qq" type="text" placeholder="输入群号" style="width:100%;height:34px;padding:0 9px;border:1px solid #e0e1e5;border-radius:8px;font-size:12px"><div class="msg-mute-actions"><button class="msg-btn" id="msg-remark-delete" type="button" style="color:#e64340;border-color:#f5c2c1;margin-right:auto">删除备注</button><button class="msg-btn" id="msg-remark-cancel" type="button">取消</button><button class="msg-btn primary" id="msg-remark-save" type="button">保存</button></div></div></div>
+          <div class="msg-remark-modal" id="msg-remark-modal" hidden><div class="msg-remark-box" role="dialog" aria-modal="true" aria-labelledby="msg-remark-title" tabindex="-1"><h3 id="msg-remark-title">群备注</h3><label for="msg-remark-name" style="display:block;font-size:11px;color:#999;margin-bottom:4px">备注名（显示在会话列表）</label><input id="msg-remark-name" maxlength="200" type="text" placeholder="输入群备注名" style="width:100%;height:34px;padding:0 9px;border:1px solid #e0e1e5;border-radius:8px;font-size:12px;margin-bottom:10px"><label for="msg-remark-qq" style="display:block;font-size:11px;color:#999;margin-bottom:4px">群号（用于显示群头像，可留空）</label><input id="msg-remark-qq" maxlength="12" inputmode="numeric" type="text" placeholder="输入群号" style="width:100%;height:34px;padding:0 9px;border:1px solid #e0e1e5;border-radius:8px;font-size:12px"><div class="msg-mute-actions"><button class="msg-btn" id="msg-remark-delete" type="button" style="color:#e64340;border-color:#f5c2c1;margin-right:auto">删除备注</button><button class="msg-btn" id="msg-remark-cancel" type="button">取消</button><button class="msg-btn primary" id="msg-remark-save" type="button">保存</button></div></div></div>
           <div class="msg-mute-modal" id="msg-mute-modal" hidden><div class="msg-mute-box" role="dialog" aria-modal="true" aria-labelledby="msg-mute-title" tabindex="-1"><h3 id="msg-mute-title">禁言成员</h3><div class="msg-mute-presets" id="msg-mute-presets"><button type="button" data-mute-min="10">10分钟</button><button type="button" data-mute-min="30" class="active">30分钟</button><button type="button" data-mute-min="60">1小时</button><button type="button" data-mute-min="1440">1天</button></div><input id="msg-mute-custom" type="number" min="1" max="30" step="1" placeholder="自定义天数（最多30天）" aria-label="自定义禁言天数，最多30天" style="width:100%;height:32px;padding:0 9px;border:1px solid var(--line);border-radius:8px;font-size:12px"><div class="msg-mute-actions"><button class="msg-btn" id="msg-mute-cancel" type="button">取消</button><button class="msg-btn primary" id="msg-mute-confirm" type="button">确认禁言</button></div></div></div>
         </section>
       </div>
     </main>
     <div class="msg-ctx" id="msg-ctx" hidden></div>
     <div class="msg-mention-picker" id="msg-mention-picker" role="listbox" aria-label="选择提及对象" hidden></div>
-    <div class="msg-lightbox" id="msg-lightbox" hidden>
+    <div class="msg-lightbox" id="msg-lightbox" role="dialog" aria-label="图片预览" aria-modal="true" hidden>
       <div class="msg-lightbox-inner">
         <img id="msg-lightbox-img" alt="图片预览" referrerpolicy="no-referrer">
         <div class="msg-lightbox-hint">点击图片或按 Esc 关闭 · 右键可复制/保存图片</div>

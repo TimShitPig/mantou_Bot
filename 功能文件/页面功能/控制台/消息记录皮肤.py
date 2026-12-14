@@ -238,10 +238,10 @@ from .总览外观 import 总览外观
       :root body.messages-workspace .msg-mobile-back,
       :root body.messages-workspace .msg-head-menu-toggle { width:44px; height:44px; min-width:44px; color:var(--ink); }
       :root body.messages-workspace .msg-mobile-back { font-size:34px; }
-      :root body.messages-workspace .msg-head-menu-toggle span {
+      :root body.messages-workspace .msg-head-menu-toggle:not([aria-haspopup="dialog"]) span {
         position:relative; width:20px; height:16px; border-block:2px solid currentColor; font-size:0;
       }
-      :root body.messages-workspace .msg-head-menu-toggle span::before {
+      :root body.messages-workspace .msg-head-menu-toggle:not([aria-haspopup="dialog"]) span::before {
         position:absolute; top:5px; left:0; width:100%; height:2px; background:currentColor; content:"";
       }
       :root body.messages-workspace .msg-body { padding:16px 12px 8px; }
