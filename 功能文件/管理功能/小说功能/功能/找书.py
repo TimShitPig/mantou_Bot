@@ -8,6 +8,7 @@ import asyncio
 import html
 import importlib
 import json
+import math
 import re
 import time
 import unicodedata
@@ -447,6 +448,16 @@ def _显式书名作者查询(关键词: str) -> tuple[str, str] | None:
     return (书名, 作者) if 书名 and 作者 else None
 
 
+def _空格书名作者候选(关键词: str, 搜索类型: str) -> tuple[str, str] | None:
+    """仅提出补搜假设，不能据空格直接改变原查询的匹配方式。"""
+    词组 = 关键词.split()
+    if 搜索类型 != "auto" or len(词组) != 2 or min(map(len, 词组)) < 2:
+        return None
+    if 规范标题(词组[1]) in 无效作者名称 or _显式书名作者查询(关键词):
+        return None
+    return 词组[0], 词组[1]
+
+
 def _识别书名作者查询(
     关键词: str, 搜索类型: str = "auto", 候选: Iterable[dict[str, Any]] = (),
 ) -> tuple[str, str] | None:
@@ -461,10 +472,12 @@ def _识别书名作者查询(
     # 未写作者标记时，完整书名也可能包含作者姓名，保留其书名身份。
     if any(规范书名匹配键(项.get("title")) == 规范书名匹配键(关键词) for 项 in 候选):
         return None
+    词组 = 关键词.split()
+    完整词 = {规范标题(词) for 词 in 词组} if len(词组) == 2 else None
     拆分: dict[tuple[str, str], tuple[int, float, int]] = {}
     for 项 in 候选:
         作者 = 规范标题(项.get("author"))
-        if 作者 in 无效作者名称 or len(作者) < 2:
+        if 作者 in 无效作者名称 or len(作者) < 2 or (完整词 is not None and 作者 not in 完整词):
             continue
         for 书名 in (
             查询[:-len(作者)] if 查询.endswith(作者) else "",
@@ -507,6 +520,11 @@ def 生成找书容错查询(
     书名词 = 词组[0]
     结果: list[str] = []
     已见 = {查询.casefold()}
+    已有强匹配 = any(int(项.get("_match_tier") or 0) >= 3 for 项 in 已匹配)
+    if not 组合 and not 已有强匹配 and _空格书名作者候选(查询, 搜索类型):
+        # 有些平台只接受书名，拼回第二个词会再次漏掉目标书。
+        结果.append(书名词)
+        已见.add(书名词.casefold())
 
     def 加入(书名: str) -> None:
         if len(书名) < 2:
@@ -526,7 +544,7 @@ def 生成找书容错查询(
         书名词,
     )
     加入(中文书名)
-    if any(int(项.get("_match_tier") or 0) >= 3 for 项 in 已匹配):
+    if 已有强匹配:
         return 结果[:找书容错补搜上限]
     if 组合:
         # 上游只需召回候选，最终仍严格校验原查询中的书名和作者。
@@ -863,32 +881,29 @@ def 构造晋江链接(书籍编号: str) -> str:
 
 
 def _安全浮点(值: Any, 默认: float = 0.0) -> float:
-    try:
-        if 值 is None or 值 == "":
-            return 默认
-        return float(值)
-    except Exception:
+    if isinstance(值, bool) or not isinstance(值, (int, float, str)):
         return 默认
+    try:
+        数值 = float(值)
+    except (ValueError, OverflowError):
+        return 默认
+    return 数值 if math.isfinite(数值) else 默认
+
+
+def _安全热度(值: Any) -> float:
+    """平台可能返回小数、带单位的阅读量或占位文本。无效热度不影响书目。"""
+    倍率 = 1
+    if isinstance(值, str):
+        值 = 值.strip().replace(",", "").replace("，", "")
+        if 值.endswith(("万", "亿")):
+            倍率 = 10000 if 值[-1] == "万" else 100000000
+            值 = 值[:-1]
+    热度 = _安全浮点(值) * 倍率
+    return 热度 if math.isfinite(热度) else 0.0
 
 
 def _安全整数热度(值: Any) -> int:
-    try:
-        if 值 is None or 值 == "":
-            return 0
-        if isinstance(值, bool):
-            return 0
-        if isinstance(值, (int, float)):
-            return int(值)
-        文本 = str(值).strip().replace(",", "")
-        if not 文本:
-            return 0
-        if 文本.endswith("亿"):
-            return int(float(文本[:-1]) * 100000000)
-        if 文本.endswith("万"):
-            return int(float(文本[:-1]) * 10000)
-        return int(float(文本))
-    except Exception:
-        return 0
+    return int(_安全热度(值))
 
 
 def _格式化数量(数量: int) -> str:
@@ -1256,7 +1271,7 @@ def _按相关度排序(候选: list[dict[str, Any]]) -> list[dict[str, Any]]:
     平台原始: dict[str, list[float]] = {}
     for 项 in 候选:
         平台原始.setdefault(str(项.get("platform") or ""), []).append(
-            float(项.get("heat") or 0)
+            _安全热度(项.get("heat"))
         )
     平台区间 = {
         平台: (min(值列表), max(值列表)) if 值列表 else (0.0, 0.0)
@@ -1265,7 +1280,7 @@ def _按相关度排序(候选: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     def 平台内相对热度(项: dict[str, Any]) -> float:
         下限, 上限 = 平台区间.get(str(项.get("platform") or ""), (0.0, 0.0))
-        当前值 = float(项.get("heat") or 0)
+        当前值 = _安全热度(项.get("heat"))
         return (当前值 - 下限) / (上限 - 下限) if 上限 > 下限 else 0.5
 
     def 排序键(项: dict[str, Any]) -> tuple:
@@ -1975,6 +1990,19 @@ class _找书平台查询错误(RuntimeError):
         super().__init__(self.reason)
 
 
+def _找书异常诊断(exc: Exception) -> dict[str, Any]:
+    if isinstance(exc, _找书平台查询错误):
+        return exc.diagnostics
+    # 仅暴露本模块最内层位置，不记录异常文本、请求参数或第三方堆栈。
+    诊断 = {}
+    帧 = exc.__traceback__
+    while 帧 is not None:
+        if 帧.tb_frame.f_globals is globals():
+            诊断 = {"function": 帧.tb_frame.f_code.co_name, "line": 帧.tb_lineno}
+        帧 = 帧.tb_next
+    return 诊断
+
+
 async def 搜索QQ阅读(关键词: str, *, 需要数量: int = 20) -> list[dict[str, Any]]:
     if QQ阅读小说 is None:
         raise _找书平台查询错误("platform_unavailable")
@@ -2045,7 +2073,7 @@ async def 搜索QQ浏览器(关键词: str, *, 需要数量: int = 20) -> list[d
             continue
         author = 清理文本(书籍.get("author") or "未知") or "未知"
         字数 = _安全整数热度(书籍.get("word_count"))
-        热度值 = _安全浮点(书籍.get("heat"), 0.0)
+        热度值 = _安全热度(书籍.get("heat"))
         if 热度值 <= 0:
             热度值 = 计算热度排序值(字数=字数)
         结果.append(
@@ -2708,7 +2736,7 @@ def _书籍优劣键(项: dict[str, Any]) -> tuple:
     return (
         _平台优先级值(项.get("platform")),
         _安全浮点(项.get("score")),
-        float(项.get("heat") or 0),
+        _安全热度(项.get("heat")),
         有效作者,
     )
 
@@ -2899,16 +2927,16 @@ async def _聚合搜索未缓存(
                 _找书平台调用状态.reset(标记)
 
         def 平台搜索工厂(
-            词: str, 数量: int, 截止: float | None = None,
+            词: str, 数量: int, 截止: float | None = None, *, 补搜: bool = False,
         ) -> tuple[tuple[str, Callable[[], Awaitable[list[Any]]]], ...]:
             return (
                 ("番茄", lambda: 搜索番茄(
                     session, 词, 需要数量=数量, 原始关键词=匹配关键词, 搜索类型=搜索类型, 截止时间=截止,
-                    最大页数=5 if 指定平台 else 1, 保留全部=bool(指定平台),
+                    最大页数=5 if 指定平台 and not 补搜 else 1, 保留全部=bool(指定平台),
                 )),
                 ("番茄畅听", lambda: 搜索番茄畅听(
                     session, 词, 需要数量=数量, 原始关键词=匹配关键词, 搜索类型=搜索类型, 截止时间=截止,
-                    最大页数=5 if 指定平台 else 1, 保留全部=bool(指定平台),
+                    最大页数=5 if 指定平台 and not 补搜 else 1, 保留全部=bool(指定平台),
                 )),
                 ("七猫", lambda: 搜索七猫(session, 词, 需要数量=数量)),
                 ("QQ阅读", lambda: 搜索QQ阅读(词, 需要数量=数量)),
@@ -3045,12 +3073,15 @@ async def _聚合搜索未缓存(
             合并, 匹配关键词, 搜索类型, 保留全部=bool(指定平台))
         # 已有可靠命中时只保留数字等价补搜，不再泛化为任意前后片段。
         已有强匹配 = any(int(项.get("_match_tier") or 0) >= 3 for 项 in 初步结果)
-        # 指定平台时不再补搜：该平台已经把能召回的候选都返回了，
-        # 换词重搜既拿不到更多书，还要额外等满补搜预算。
-        补搜词 = [] if 指定平台 else [
-            词 for 词 in 生成找书容错查询(匹配关键词, 搜索类型, 候选=合并)
-            if 词.casefold() != 平台关键词.casefold()
-        ]
+        待核组合 = None if 组合查询 or 已有强匹配 else _空格书名作者候选(关键词, 搜索类型)
+        if 指定平台:
+            # 指定平台只允许一次定向书名补搜，保留首轮平台返回的全部候选。
+            补搜词 = [待核组合[0]] if 待核组合 else []
+        else:
+            补搜词 = [
+                词 for 词 in 生成找书容错查询(匹配关键词, 搜索类型, 候选=合并)
+                if 词.casefold() != 平台关键词.casefold()
+            ]
         补搜截止时间 = asyncio.get_running_loop().time() + 找书容错补搜预算秒数
         补搜超时 = False
         联想词: list[str] = []
@@ -3084,7 +3115,7 @@ async def _聚合搜索未缓存(
             补搜并发 = asyncio.Semaphore(找书容错补搜并发数)
             平台阶段: dict[str, str] = {}
             按词结果: list[dict[str, list[dict[str, Any]]]] = [{} for _ in 补搜词]
-            补搜工厂 = [dict(平台搜索工厂(词, 10, 补搜截止时间)) for 词 in 补搜词]
+            补搜工厂 = [dict(平台搜索工厂(词, 10, 补搜截止时间, 补搜=True)) for 词 in 补搜词]
             平台顺序 = tuple(补搜工厂[0])
             作者命中词序 = 0 if 搜索类型 == "author" and 已有强匹配 else len(补搜词)
 
@@ -3111,6 +3142,12 @@ async def _聚合搜索未缓存(
                             平台, 工厂表[平台], f"{平台}补搜", 补搜=True,
                             补搜超时=min(找书联想超时秒数, 剩余时间),
                         )
+                    if 待核组合 and 补搜词[词序] == 待核组合[0]:
+                        # 裸书名召回的同名书先核验作者，再占用目录预检预算。
+                        结果 = [
+                            项 for 项 in 结果 if isinstance(项, dict)
+                            and _评估找书项(项, 关键词, 组合=待核组合)["combined"]["tier"] >= 2
+                        ]
                     if 结果 and 平台 in {"番茄", "番茄畅听", "QQ阅读"}:
                         # 预检重新排队，让已排队的其他平台先获得搜索名额。
                         平台阶段[平台] = "precheck_queue"
@@ -3189,7 +3226,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v47-changting-get", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v48-title-author-heat", 书耽账号,
         指定平台,
     )
 
@@ -3773,7 +3810,7 @@ async def _开始找书(
             )
         except Exception as exc:
             原因 = exc.reason if isinstance(exc, _找书平台查询错误) else "unexpected_error"
-            诊断 = exc.diagnostics if isinstance(exc, _找书平台查询错误) else {}
+            诊断 = _找书异常诊断(exc)
             部分平台无匹配 = (
                 原因 == "search_incomplete" and not 指定平台
                 and bool(诊断.get("completed_primary_platforms"))
