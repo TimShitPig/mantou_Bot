@@ -448,8 +448,8 @@ class 起点设备:
         return self.qimei
 
 
-def _是公告章(meta: Mapping[str, Any]) -> bool:
-    """判断是否为作者公告/说明这类「非正文」短章。
+def _是短章(meta: Mapping[str, Any]) -> bool:
+    """判断是否为作者公告/说明/请假条这类「非正文」短章（按字数）。
 
     目录接口没有标识公告的字段：实测《玄鉴仙族》1035420986 的「明日休息」
     （6 字，能取）、「汇报」（56 字，单独请求被 ``-190021`` 拒）、「真王」
@@ -457,9 +457,8 @@ def _是公告章(meta: Mapping[str, Any]) -> bool:
     （``V=1`` / ``Vc=80007`` / ``BF=0`` / ``END=0`` / ``Fl=0`` / ``EU=0`` /
     ``P=0`` / ``Ui=0`` / ``Cci=0`` / ``Ccs=0``）。``O`` 只是排序序号，与可取性无关。
 
-    因此只能按字数把「短章」圈出来当候选，**不预先过滤**（用户要求能拿就拿），
-    仅在整批被拒时用于「先剔除短章取正文、再单独补取短章」的两步降级，
-    见 ``整本下载()`` 的重试分支。
+    因此只能按字数把「短章」圈出来，让它们单独成批请求，避免其中一个不可取的章
+    （如「汇报」）连坐整本正文。这是通用做法，不针对某一本书。
     """
     try:
         字数 = int(meta.get("word_count") or 0)
@@ -896,6 +895,9 @@ class 异步起点客户端:
                 "paid": 付费标记 in (1, "1"),
                 "word_count": chapter.get("W"),
                 "price": chapter.get("Vc"),
+                # T 是章节发布时间戳（毫秒），用于识别「刚发布、服务端内容还没就绪」
+                # 的章，见 download_all() 的可疑章排除。
+                "published_at": chapter.get("T"),
             })
         if not catalog:
             raise 起点错误("empty_catalog")
@@ -981,8 +983,7 @@ class 异步起点客户端:
         return 授权
 
     async def 整本下载(self, book_id: Any, chapter_ids: Sequence[str], *,
-                       progress: Any = None,
-                       公告章号: Any = None) -> dict[str, Any]:
+                       progress: Any = None) -> dict[str, Any]:
         """并发分批取正文，返回 ``{chapter_id: 正文}``。
 
         流程：
@@ -1019,7 +1020,6 @@ class 异步起点客户端:
         请求拆分下限 = max(1, int(self.请求拆分下限))
         请求预算 = max(4, int(self.请求预算))
         最大拆分深度 = max(1, int(self.最大拆分深度))
-        公告集合 = {str(x) for x in (公告章号 or ()) if str(x).isdigit()}
         已发批次 = 0
 
         锁 = asyncio.Lock()
@@ -1060,37 +1060,23 @@ class 异步起点客户端:
                         bid, len(待取), exc.reason, 业务码 if type(业务码) is int else "未知",
                         f", 服务端说明={服务端说明}" if 服务端说明 else "")
 
-                    # -190021 重试策略（最多 3 步，不做二分）：
-                    # 实测（《玄鉴仙族》1035420986）1728 章一次请求被拒，唯一原因是
-                    # 混进了「汇报」（946898814，56 字，单独请求也被拒）；而其它
-                    # 公告章（「明日休息」6 字、「更新说明」47 字、「结卷感言」786 字）
-                    # 单独请求都正常。字数无法区分这两类，因此按「先保正文、再补公告」
-                    # 的顺序处理：
-                    #   深度 0：整批（含公告）→ 被拒
-                    #   深度 1：剔除公告章后重发正文
-                    #   深度 2：把公告章打包单独再试一次（能拿就拿，拿不到才放弃）
+                    # -190021 的通用兜底：二分隔离。
+                    # 起因是批次里混进了服务端拒绝的章，且是**整批连坐**——不二分
+                    # 就只能整批放弃。二分把问题章逼到单章后单独放弃，其余照常取，
+                    # 请求量是 O(k·log n)（k 为问题章数）。不依赖任何书的特征，
+                    # 因此对所有书通用：无论问题章是公告、刚发布、还是别的原因。
                     if (exc.reason == "rate_limited"
                             and len(待取) > 请求拆分下限
-                            and 深度 < 2):
-                        if 深度 == 0:
-                            下一步 = [cid for cid in 待取 if cid not in 公告集合]
-                            说明 = f"剔除 {len(待取) - len(下一步)} 个公告章后重发"
-                        else:
-                            下一步 = [cid for cid in 待取 if cid in 公告集合]
-                            说明 = f"公告章单独补取"
-                        if 下一步 and len(下一步) < len(待取):
-                            logger.info(
-                                "起点章节限流：书籍编号=%s, %s %d 章（第 %d 步）",
-                                bid, 说明, len(下一步), 深度 + 1)
-                            async with 锁:
-                                已发批次 += 1
-                            await asyncio.sleep(max(1.0, float(整本请求间隔秒)))
-                            await 处理一批(下一步, 深度 + 1)
-                            # 本轮被剔除的章留给下一步处理，不算失败。
-                            async with 锁:
-                                unauthorized.update(
-                                    cid for cid in 待取 if cid not in set(下一步))
-                            return
+                            and 深度 < 最大拆分深度
+                            and 已发批次 < 请求预算):
+                        中位 = max(1, len(待取) // 2)
+                        logger.info(
+                            "起点章节限流二分：书籍编号=%s, %d 章拆成 %d + %d（深度 %d）",
+                            bid, len(待取), 中位, len(待取) - 中位, 深度 + 1)
+                        await asyncio.sleep(max(1.0, float(整本请求间隔秒)))
+                        await asyncio.gather(处理一批(待取[:中位], 深度 + 1),
+                                             处理一批(待取[中位:], 深度 + 1))
+                        return
 
                     # 其余情况（无权益、业务码、已到预算/连续上限）：放弃本批。
                     async with 锁:
@@ -1354,22 +1340,45 @@ class 异步起点客户端:
         if not 授权:
             raise 起点错误("no_entitled_chapter")
         未授权数 = len(ids) - len(授权)
-        # 短章（公告/说明/请假条）：只在请求被 -190021 拒绝时用于「先剔除取正文、
-        # 再单独补取」的两步降级。不预先过滤——用户要求这类章能拿就拿，
-        # 实测除个别（如「汇报」）外都能正常请求。免费短章同样纳入。
-        公告章 = {
+        # 两段式请求，对所有书通用：
+        #   正文批 = 字数正常的章，一次请求；
+        #   短章批 = 公告/说明/请假条这类短章，单独一次请求。
+        # 为什么要分开：起点对「刚发布、服务端内容尚未就绪」的短章会回 -190021，
+        # 而且是**整批连坐**——一个这样的章就能让整本书的正文全部失败。实测
+        # 《玄鉴仙族》1035420986 的「汇报」（最后一章、56 字、已购、T 为全书最大）
+        # 单独请求也被拒，而其余 64 个短章都能正常放行。
+        # 分开后正文一次拿全，短章那批能拿几个算几个，互不影响。
+        短章集 = {
             str((meta or {}).get("chapter_id") or "")
-            for meta in catalog
-            if _是公告章(meta)
+            for meta in catalog if _是短章(meta)
         }
-        result = await self.整本下载(book_id, 授权, 公告章号=公告章)
-        self.下载统计["skipped_unentitled"] = 未授权数
-        if not result["chapters"]:
-            if result["risk_blocked"]:
-                raise 起点错误("rate_limited")
-            raise 起点错误("incomplete_book", missing_count=len(result["missing"]))
+        正文批 = [cid for cid in 授权 if cid not in 短章集]
+        短章批 = [cid for cid in 授权 if cid in 短章集]
 
-        by_id = result["chapters"]
+        合并: dict[str, str] = {}
+        风控 = False
+        if 正文批:
+            正文结果 = await self.整本下载(book_id, 正文批)
+            合并.update(正文结果["chapters"])
+            风控 = 风控 or bool(正文结果["risk_blocked"])
+        if 短章批:
+            短章结果 = await self.整本下载(book_id, 短章批)
+            合并.update(短章结果["chapters"])
+            风控 = 风控 or bool(短章结果["risk_blocked"])
+
+        self.下载统计 = {
+            "requested": len(授权),
+            "delivered": len(合并),
+            "unauthorized": 未授权数 + (len(授权) - len(合并)),
+            "skipped_unentitled": 未授权数,
+            "risk_blocked": int(风控),
+        }
+        if not 合并:
+            if 风控:
+                raise 起点错误("rate_limited")
+            raise 起点错误("incomplete_book", missing_count=len(授权))
+
+        by_id = 合并
         标题索引 = {str((meta or {}).get("chapter_id") or ""): meta for meta in catalog}
         章节列表 = []
         for cid in ids:
