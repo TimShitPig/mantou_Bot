@@ -1376,20 +1376,8 @@ class 异步起点客户端:
         if not 授权:
             raise 起点错误("no_entitled_chapter")
         未授权数 = len(ids) - len(授权)
-        # 两段式请求，对所有书通用：
-        #   正文批 = 字数正常的章，一次请求；
-        #   短章批 = 公告/说明/请假条这类短章，单独一次请求。
-        # 为什么要分开：起点对「刚发布、服务端内容尚未就绪」的短章会回 -190021，
-        # 而且是**整批连坐**——一个这样的章就能让整本书的正文全部失败。实测
-        # 《玄鉴仙族》1035420986 的「汇报」（最后一章、56 字、已购、T 为全书最大）
-        # 单独请求也被拒，而其余 64 个短章都能正常放行。
-        # 分开后正文一次拿全，短章那批能拿几个算几个，互不影响。
-        短章集 = {
-            str((meta or {}).get("chapter_id") or "")
-            for meta in catalog if _是短章(meta)
-        }
-        # 「刚发布、服务端内容未就绪」的章直接跳过：实测它们必然返回 -190021，
-        # 且会让整批失败。见 _是未就绪章() 的三本书实测记录。
+        # 先跳过「刚发布、服务端内容未就绪」的章（实测必然返回 -190021，
+        # 且整批连坐）。见 _是未就绪章() 的三本书实测记录。
         最新时刻 = max((int((meta or {}).get("published_at") or 0)
                         for meta in catalog), default=0)
         未就绪集 = {
@@ -1400,23 +1388,17 @@ class 异步起点客户端:
         if 未就绪集:
             logger.info("起点小说跳过未就绪章：书籍编号=%s, 数量=%d",
                         bid, len(未就绪集))
-        正文批 = [cid for cid in 授权
-                  if cid not in 短章集 and cid not in 未就绪集]
-        短章批 = [cid for cid in 授权
-                  if cid in 短章集 and cid not in 未就绪集]
+        请求集 = [cid for cid in 授权 if cid not in 未就绪集]
 
+        # 一次请求全部章节：未就绪章已预先排除，绝大多数书一次就能拿完。
+        # 若仍被 -190021 拒绝，``整本下载()`` 内部会二分隔离出问题章、
+        # 其余照常取回，不需要在调用方再做分段。
         合并: dict[str, str] = {}
         风控 = False
-        if 正文批:
-            正文结果 = await self.整本下载(book_id, 正文批)
-            合并.update(正文结果["chapters"])
-            风控 = 风控 or bool(正文结果["risk_blocked"])
-        if 短章批:
-            # 未就绪章已预先排除，短章批正常不会被拒；保留二分兜底以应对
-            # 其它书的未知情况。
-            短章结果 = await self.整本下载(book_id, 短章批)
-            合并.update(短章结果["chapters"])
-            风控 = 风控 or bool(短章结果["risk_blocked"])
+        if 请求集:
+            结果 = await self.整本下载(book_id, 请求集)
+            合并.update(结果["chapters"])
+            风控 = bool(结果["risk_blocked"])
 
         self.下载统计 = {
             "requested": len(授权),
