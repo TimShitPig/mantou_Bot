@@ -17,11 +17,22 @@
                   <div id="qidian-account" class="qq-reader-accounts qidian-account"><div class="empty">正在读取起点账号…</div></div>
                   <p id="qidian-account-status" class="config-message" role="status" aria-live="polite"></p>
                   <div id="qidian-cookie-form" class="qidian-cookie-form" hidden>
+                    <div class="qq-auth-tabs" role="group" aria-label="起点登录方式"><button id="qidian-method-scan" class="qq-auth-tab active" type="button" aria-pressed="true">扫码登录</button><button id="qidian-method-cookie" class="qq-auth-tab" type="button" aria-pressed="false">粘贴 Cookie</button></div>
+                    <div id="qidian-scan-panel" class="qq-reader-scan-panel">
+                      <button class="outline-button" id="qidian-scan-start" type="button">获取二维码</button>
+                      <img class="qq-reader-qr-image" id="qidian-qr-image" alt="起点登录二维码" hidden>
+                      <p id="qidian-qr-message" class="qq-reader-field-hint" aria-live="polite">打开起点 App，用「扫一扫」扫描二维码并在手机上确认登录。</p>
+                      <button class="text-button" id="qidian-scan-cancel" type="button" hidden>取消扫码</button>
+                    </div>
+                    <div id="qidian-cookie-panel" hidden>
                     <label class="qq-reader-field-label" for="qidian-cookie">起点完整 Cookie</label>
                     <textarea id="qidian-cookie" class="qq-reader-cookie" rows="4" autocomplete="off" spellcheck="false" placeholder="从起点 App 复制整段 Cookie，例如 qid=…; QDInfo=…; cmfuToken=…"></textarea>
                     <p class="qq-reader-field-hint">会从中自动解析设备标识、账号 UID、登录令牌与 ywguid/ywkey。Cookie 只写入数据库，不回显、不写日志。</p>
                     <div class="qq-auth-actions">
                       <button id="qidian-save" class="primary-button" type="button">保存账号</button>
+                    </div>
+                    </div>
+                    <div class="qq-auth-actions">
                       <button id="qidian-cancel" class="outline-button" type="button">取消</button>
                     </div>
                   </div>
@@ -51,11 +62,13 @@
     .qidian-account .qq-reader-account-top #qidian-refresh { margin-left:auto; }
     #qidian-detail-status:empty { display:none; }
     .qidian-modal { z-index:60; }
+    #qidian-scan-panel[hidden],#qidian-cookie-panel[hidden] { display:none!important; }
     @media (max-width:540px) { .qidian-cookie-form .qq-auth-actions button { width:100%; } }
 """
 
 起点账号脚本 = r"""
-      const qidianState = {generation:0, request:0, auth:null, pending:false, editing:false, message:'', detailFocus:null};
+      const qidianState = {generation:0, request:0, auth:null, pending:false, editing:false, message:'', detailFocus:null,
+        method:'scan', scanId:'', image:'', scanStatus:'', scanMessage:'', scanTimer:null, scanGeneration:0, scanStarting:false, scanCancel:null};
       const qidianActive = () => Boolean(consoleAppid && activeView === 'bot' && !$('bot-panel-qidian')?.hidden);
       const qidianCurrent = (appid, scope, generation) => qidianActive() && appid === consoleAppid && scope === consoleGeneration && generation === qidianState.generation;
       const qidianEditable = () => Boolean(qidianState.auth && qidianState.auth.editable);
@@ -63,16 +76,136 @@
       const clearQidianCookie = () => { if ($('qidian-cookie')) $('qidian-cookie').value = ''; };
       const setQidianEditing = (editing) => {
         qidianState.editing = Boolean(editing);
-        if (!qidianState.editing) clearQidianCookie();
+        if (!qidianState.editing) { clearQidianCookie(); void stopQidianScan(); }
         if ($('qidian-cookie-form')) $('qidian-cookie-form').hidden = !qidianState.editing;
         renderQidianAccount();
-        if (qidianState.editing) $('qidian-cookie')?.focus({preventScroll:true});
+        if (qidianState.editing) { setQidianMethod(qidianState.method); (qidianState.method === 'cookie' ? $('qidian-cookie') : $('qidian-scan-start'))?.focus({preventScroll:true}); }
       };
       const qidianAvatarHtml = (account) => {
         const 名称 = String(account?.nickname || account?.uid || '起');
         const 原图 = safeMediaUrl(String(account?.avatar_url || ''));
         const 代理 = 原图 ? botApiUrl(`message/media?src=${encodeURIComponent(原图)}&mode=image`) : '';
         return `<span class="qq-reader-avatar" aria-hidden="true"><span>${esc(名称.trim().slice(0,1) || '起')}</span>${代理 ? `<img src="${esc(代理)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>`;
+      };
+      const updateQidianScan = () => {
+        const image = $('qidian-qr-image');
+        if (image) { if (qidianState.image) { image.src = qidianState.image; image.hidden = false; } else { image.removeAttribute('src'); image.hidden = true; } }
+        if ($('qidian-qr-message')) $('qidian-qr-message').textContent = qidianState.scanMessage || '打开起点 App，用「扫一扫」扫描二维码并在手机上确认登录。';
+        if ($('qidian-scan-cancel')) $('qidian-scan-cancel').hidden = !qidianState.scanId && !qidianState.scanStarting;
+        if ($('qidian-scan-start')) {
+          $('qidian-scan-start').disabled = !qidianEditable() || qidianState.scanStarting || Boolean(qidianState.scanCancel);
+          $('qidian-scan-start').textContent = qidianState.scanStarting ? '正在获取二维码' : qidianState.scanId ? '更换二维码' : '获取二维码';
+        }
+      };
+      const setQidianMethod = (method) => {
+        qidianState.method = method === 'cookie' ? 'cookie' : 'scan';
+        for (const name of ['scan', 'cookie']) {
+          const tab = $(`qidian-method-${name}`);
+          if (tab) { const on = qidianState.method === name; tab.classList.toggle('active', on); tab.setAttribute('aria-pressed', String(on)); }
+          const panel = $(`qidian-${name}-panel`);
+          if (panel) panel.hidden = qidianState.method !== name;
+        }
+        if (qidianState.method !== 'scan') void stopQidianScan();
+        updateQidianScan();
+      };
+      const stopQidianScan = async (clearMessage = true) => {
+        const appid = consoleAppid;
+        const scanId = qidianState.scanId;
+        const starting = qidianState.scanStarting;
+        const previousCancel = qidianState.scanCancel;
+        qidianState.scanGeneration += 1;
+        qidianState.scanStarting = false;
+        qidianState.scanId = '';
+        qidianState.image = '';
+        qidianState.scanStatus = '';
+        clearTimeout(qidianState.scanTimer); qidianState.scanTimer = null;
+        if (clearMessage) qidianState.scanMessage = '';
+        updateQidianScan();
+        if (!scanId && !starting) { if (previousCancel) await previousCancel; return; }
+        const cancellation = (async () => {
+          if (previousCancel) await previousCancel;
+          try { await api('qidian-auth/scan', {method:'DELETE', body:JSON.stringify({scan_id:scanId}), botAppid:appid, scopeCleanup:true}); } catch (_) {}
+        })();
+        qidianState.scanCancel = cancellation;
+        updateQidianScan();
+        try { await cancellation; } finally { if (qidianState.scanCancel === cancellation) { qidianState.scanCancel = null; updateQidianScan(); } }
+      };
+      const startQidianScan = async () => {
+        if (!qidianEditable()) return;
+        const appid = consoleAppid, scope = consoleGeneration, generation = qidianState.generation;
+        const active = () => appid === consoleAppid && scope === consoleGeneration && generation === qidianState.generation
+          && qidianState.editing && qidianState.method === 'scan' && activeView === 'bot';
+        await stopQidianScan();
+        if (!active()) return;
+        const scanGeneration = ++qidianState.scanGeneration;
+        qidianState.scanStarting = true;
+        qidianState.scanMessage = '正在生成二维码…';
+        updateQidianScan();
+        try {
+          const result = await api('qidian-auth/scan', {method:'POST', botAppid:appid});
+          if (scanGeneration !== qidianState.scanGeneration || !active()) {
+            if (result.scan_id) { try { await api('qidian-auth/scan', {method:'DELETE', body:JSON.stringify({scan_id:String(result.scan_id)}), botAppid:appid, scopeCleanup:true}); } catch (_) {} }
+            return;
+          }
+          if (!result.scan_id || !/^data:image\/png;base64,[A-Za-z0-9+/=\r\n]+$/.test(String(result.qr_image || ''))) throw new Error('二维码获取失败，请重试');
+          qidianState.scanStarting = false;
+          qidianState.scanId = String(result.scan_id);
+          qidianState.image = result.qr_image;
+          qidianState.scanStatus = result.status || 'waiting';
+          qidianState.scanMessage = result.message || '';
+          updateQidianScan();
+          const scanId = qidianState.scanId;
+          const expires = Date.now() + Math.max(10, Math.min(600, Number(result.expires_in) || 300)) * 1000;
+          const current = () => scanId === qidianState.scanId && scanGeneration === qidianState.scanGeneration && active();
+          let failures = 0, polling = false;
+          const schedule = (delay) => {
+            if (!current() || polling || qidianState.scanTimer !== null || document.visibilityState === 'hidden') return;
+            qidianState.scanTimer = setTimeout(() => { qidianState.scanTimer = null; void poll(); }, delay);
+          };
+          const poll = async () => {
+            if (!current() || polling || document.visibilityState === 'hidden') return;
+            polling = true;
+            let nextDelay = 2000;
+            try {
+              const state = await api(`qidian-auth/scan?scan_id=${encodeURIComponent(scanId)}`);
+              if (!current()) return;
+              failures = 0;
+              qidianState.scanStatus = state.status;
+              qidianState.scanMessage = state.message || '正在等待扫码。';
+              updateQidianScan();
+              if (['scanned', 'saving'].includes(state.status)) return;
+              if (state.status === 'waiting' && Date.now() < expires) return;
+              if (state.status === 'waiting') qidianState.scanMessage = '二维码已过期，请重新获取。';
+              const cleanup = stopQidianScan(false);
+              if (state.status === 'success') {
+                const resultGeneration = qidianState.scanGeneration;
+                await cleanup;
+                if (scope !== consoleGeneration || appid !== consoleAppid || activeView !== 'bot') return;
+                setQidianEditing(false);
+                await loadQidianAccount();
+                if (scope === consoleGeneration && activeView === 'bot') toast('起点账号已扫码登录');
+              } else { await cleanup; }
+            } catch (error) {
+              if (!current()) return;
+              if (error.status === 401) { await stopQidianScan(); showAuthError(error); return; }
+              failures += 1;
+              qidianState.scanMessage = failures >= 3 ? '状态查询暂时失败，请重新获取二维码。' : '正在重试查询扫码状态…';
+              updateQidianScan();
+              if (failures >= 3) { await stopQidianScan(false); return; }
+              nextDelay = 3000;
+            } finally {
+              polling = false;
+              schedule(nextDelay);
+            }
+          };
+          schedule(1200);
+        } catch (error) {
+          if (!active()) return;
+          qidianState.scanStarting = false;
+          if (error.status === 401) { showAuthError(error); return; }
+          qidianState.scanMessage = error.message || '二维码获取失败，请重试。';
+          updateQidianScan();
+        }
       };
       const renderQidianAccount = () => {
         const host = $('qidian-account');
@@ -210,6 +343,7 @@
       const leaveQidian = () => {
         qidianState.generation += 1; qidianState.request += 1; qidianState.auth = null; qidianState.pending = false; qidianState.editing = false;
         closeQidianDetail(false); qidianState.detailFocus = null;
+        void stopQidianScan();
         clearQidianCookie(); qidianMessage('');
         if ($('qidian-account')) $('qidian-account').innerHTML = '<div class="empty">正在读取起点账号…</div>';
         if ($('qidian-cookie-form')) $('qidian-cookie-form').hidden = true;
@@ -217,11 +351,15 @@
       const syncQidianTab = () => { if (qidianActive()) void loadQidianAccount(); else leaveQidian(); };
       $('qidian-save')?.addEventListener('click', () => void saveQidianAccount());
       $('qidian-cancel')?.addEventListener('click', () => { setQidianEditing(false); qidianMessage(''); });
+      $('qidian-method-scan')?.addEventListener('click', () => { setQidianMethod('scan'); qidianMessage(''); });
+      $('qidian-method-cookie')?.addEventListener('click', () => { setQidianMethod('cookie'); qidianMessage(''); });
+      $('qidian-scan-start')?.addEventListener('click', () => void startQidianScan());
+      $('qidian-scan-cancel')?.addEventListener('click', () => { void stopQidianScan(); qidianMessage('扫码已取消。'); });
       $('qidian-detail-close')?.addEventListener('click', () => closeQidianDetail());
       $('qidian-account-dialog')?.addEventListener('cancel', (event) => { event.preventDefault(); closeQidianDetail(); });
       $('qidian-cookie')?.addEventListener('keydown', (event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void saveQidianAccount(); } });
       botTabs?.addEventListener('click', () => queueMicrotask(syncQidianTab));
       botTabs?.addEventListener('keydown', (event) => { if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) queueMicrotask(syncQidianTab); });
       document.addEventListener('visibilitychange', () => { if (document.hidden) clearQidianCookie(); });
-      window.addEventListener('pagehide', () => clearQidianCookie());
+      window.addEventListener('pagehide', () => { clearQidianCookie(); void stopQidianScan(false); });
 """

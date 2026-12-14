@@ -135,6 +135,37 @@ _签名IV = bytes.fromhex("47b4c2b3a4e8bb65")
 _证书MD5 = "f189adc92b816b3e9da29ea304d4a7e4"
 _pad = pad
 
+# --------------------------------------------------------------------------
+# 扫码登录（阅文 SDK）
+# --------------------------------------------------------------------------
+# 起点 App 的扫码登录走阅文统一登录 SDK，与 App 内正文接口是两个不同的
+# 签名体系：
+#   * App 接口：QDInfo / QDSign（见上面的 _qd_info / _签名）
+#   * 登录 SDK：单个 signature 表单字段，3DES-CBC 加密 ``imei|qimei|ts|qimei36``
+# 两者密钥与 IV 都不同，不能混用。
+_登录HOST = "https://ptlogin.yuewen.com"
+_登录二维码路径 = "/sdkv2/scanQRCode"
+_登录轮询路径 = "/sdkv2/scanQRCodeLogin"
+_登录KEY = b"sewxf03hhz3ew9qcCXMHiDMk"
+_登录IV = b"sh331nt1"
+# SDK 固定公共参数：与 App 7.9.484 抓包一致，缺任一项会被判非法客户端。
+_登录公共参数 = {
+    "appid": "12",
+    "areaid": "30",
+    "source": "10000421",
+    "version": "2016",
+    "osversion": "Android15_7.9.484_2016",
+    "devicename": "PGBM10",
+    "devicetype": "PGBM10",
+    "sdkversion": "401",
+    "auto": "1",
+    "autotime": "30",
+    "ticket": "0",
+    "returnurl": "http://www.qidian.com",
+    "referer": "http://android.qidian.com",
+    "format": "json",
+}
+
 
 class 起点错误(FkzsError):
     """起点协议错误，沿用统一的可重试语义。
@@ -455,6 +486,187 @@ class 起点设备:
     @property
     def imei(self) -> str:
         return self.qimei
+
+
+def _登录签名(imei: str, qimei: str, qimei36: str, ts: int | None = None) -> str:
+    """阅文登录 SDK 的 ``signature`` 字段。
+
+    明文为 ``imei|qimei|时间戳|qimei36``，3DES-CBC（PKCS5 填充）后 Base64，
+    再按 SDK 的 ``k.search`` 规则每 60 个字符插入一个空格（只在不完整的
+    末组之前插），由 HTTP 表单层统一编码一次。
+
+    实测（2026-12-14）：空标识返回 ``code=3``；随机 32 位 hex 与真实 36 位
+    qimei 都能返回 ``code=0`` 并下发二维码，说明扫码阶段不要求真实设备指纹。
+    """
+    for 名, 值 in (("imei", imei), ("qimei", qimei), ("qimei36", qimei36)):
+        if not isinstance(值, str) or "|" in 值 or len(值) > 256:
+            raise 起点错误("invalid_login_identity", field=名)
+    时刻 = int(time.time()) if ts is None else int(ts)
+    明文 = "|".join((imei, qimei, str(时刻), qimei36)).encode("utf-8")
+    加密 = DES3.new(_登录KEY, DES3.MODE_CBC, _登录IV).encrypt(_pad(明文, 8))
+    编码 = base64.b64encode(加密).decode("ascii")
+    完整组末尾 = len(加密) // 3 * 4
+    return "".join(
+        ch + (" " if (i + 1) % 60 == 0 and i + 1 <= 完整组末尾 else "")
+        for i, ch in enumerate(编码)
+    )
+
+
+class 起点扫码登录客户端:
+    """起点（阅文 SDK）扫码登录客户端，纯 Python，不依赖模拟器。
+
+    流程：``获取登录二维码()`` → 用户用起点 App 扫码并在手机上确认 →
+    ``等待登录并获取凭据()`` 拿到 ``ywguid`` / ``ywkey``。
+
+    这两个值是**阅文登录标识**，不是起点 UID；保存账号时还需再用
+    ``uid=0 + ywguid/ywkey`` 请求一次 ``getaccountpage`` 换出真实
+    ``UserBasicInfo.UserId``（实测可行，见 ``_解析扫码账号()``）。
+    """
+
+    def __init__(self, *, imei: str, qimei: str, qimei36: str | None = None) -> None:
+        self._imei = str(imei or "")
+        self._qimei = str(qimei or "")
+        self._qimei36 = str(qimei36 or qimei or "")
+        self._session: Any = None
+        self._session_key = ""
+        self._closed = False
+        self._expires_at = 0.0
+        self.status = "created"
+        self.诊断阶段 = "created"
+        self.HTTP状态: int | None = None
+        self.轮询状态: str | None = None
+        self.业务码: str | None = None
+
+    def _参数(self) -> dict[str, str]:
+        参数 = dict(_登录公共参数)
+        参数["signature"] = _登录签名(self._imei, self._qimei, self._qimei36)
+        if self._session_key:
+            参数["sessionKey"] = self._session_key
+        return 参数
+
+    async def _请求(self, 路径: str) -> dict[str, Any]:
+        import aiohttp
+
+        if self._closed or self._session is None:
+            raise 起点错误("qr_closed")
+        self.HTTP状态 = None
+        self.业务码 = None
+        async with self._session.post(
+            _登录HOST + 路径, data=self._参数(), allow_redirects=False,
+        ) as 响应:
+            self.HTTP状态 = 响应.status
+            if 响应.status != 200:
+                raise 起点错误("qr_http_error", status=响应.status)
+            原始 = await 响应.read()
+        if self._closed:
+            raise 起点错误("qr_closed")
+        if len(原始) > 1024 * 1024:
+            raise 起点错误("qr_response_large")
+        try:
+            载荷 = json.loads(原始.decode("utf-8"))
+        except (ValueError, UnicodeError):
+            raise 起点错误("qr_json_invalid") from None
+        if not isinstance(载荷, dict):
+            raise 起点错误("qr_json_invalid")
+        码 = 载荷.get("code")
+        self.业务码 = str(码) if type(码) in (int, str) else None
+        if self.业务码 != "0":
+            raise 起点错误("qr_rejected", code=self.业务码,
+                          message=str(载荷.get("retmsg") or "")[:80])
+        数据 = 载荷.get("data")
+        if not isinstance(数据, dict):
+            raise 起点错误("qr_data_invalid")
+        return 数据
+
+    async def 获取登录二维码(self) -> bytes:
+        import aiohttp
+
+        if self._closed or self._session is not None:
+            raise 起点错误("qr_session_started")
+        self._session = aiohttp.ClientSession(
+            headers={"Referer": "http://android.qidian.com",
+                     "User-Agent": "okhttp/3.12.6"},
+            timeout=aiohttp.ClientTimeout(total=20, sock_connect=8, sock_read=15),
+            connector=aiohttp.TCPConnector(limit=2, ttl_dns_cache=300),
+            cookie_jar=aiohttp.DummyCookieJar(),
+        )
+        try:
+            self.诊断阶段 = "qr_image"
+            数据 = await self._请求(_登录二维码路径)
+            会话键 = 数据.get("sessionKey")
+            图片 = 数据.get("image")
+            if (not isinstance(会话键, str) or not 1 <= len(会话键) <= 8192
+                    or any(ord(c) < 33 or ord(c) == 127 for c in 会话键)):
+                raise 起点错误("qr_session_missing")
+            if not isinstance(图片, str):
+                raise 起点错误("qr_image_invalid")
+            if 图片.startswith("data:") and "," in 图片:
+                图片 = 图片.split(",", 1)[1]
+            try:
+                原始 = base64.b64decode(图片, validate=True)
+            except (ValueError, binascii.Error):
+                raise 起点错误("qr_image_invalid") from None
+            if not 原始.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise 起点错误("qr_image_invalid")
+            self._session_key = 会话键
+            self._expires_at = time.monotonic() + 300
+            self.status = "waiting"
+            return 原始
+        except BaseException:
+            await self.关闭()
+            raise
+
+    async def 等待登录并获取凭据(self, timeout: float = 300,
+                                 interval: float = 2.0) -> dict[str, str]:
+        """轮询扫码状态，确认后返回 ``{"yw_guid": ..., "yw_key": ...}``。"""
+        if self._closed or self._session is None or not self._session_key:
+            raise 起点错误("qr_not_started")
+        截止 = min(self._expires_at, time.monotonic() + max(5.0, min(float(timeout), 300.0)))
+        try:
+            while not self._closed and time.monotonic() < 截止:
+                self.诊断阶段 = "poll"
+                数据 = await self._请求(_登录轮询路径)
+                状态 = 数据.get("scanStatus")
+                self.轮询状态 = str(状态) if type(状态) in (int, str) else None
+                if self.轮询状态 == "5":
+                    guid = 数据.get("ywGuid")
+                    key = 数据.get("ywKey")
+                    if type(guid) is int:
+                        guid = str(guid)
+                    if (not isinstance(guid, str)
+                            or not re.fullmatch(r"[1-9][0-9]{5,31}", guid)
+                            or not isinstance(key, str)
+                            or not re.fullmatch(r"[^\s;,\"']{4,256}", key)):
+                        raise 起点错误("qr_credentials_missing")
+                    self.status = "confirmed"
+                    self.诊断阶段 = "confirmed"
+                    return {"yw_guid": guid, "yw_key": key}
+                if self.轮询状态 == "4":
+                    self.status = "expired"
+                    raise 起点错误("qr_expired")
+                self.status = "scanned" if self.轮询状态 in {"1", "2"} else "waiting"
+                剩余 = 截止 - time.monotonic()
+                if 剩余 <= 0:
+                    break
+                await asyncio.sleep(min(max(1.0, float(interval)), 剩余))
+            self.status = "expired"
+            raise 起点错误("qr_expired")
+        finally:
+            await self.关闭()
+
+    async def 关闭(self) -> None:
+        self._closed = True
+        self._session_key = ""
+        self._expires_at = 0.0
+        会话, self._session = self._session, None
+        if 会话 is not None:
+            try:
+                会话.cookie_jar.clear()
+            finally:
+                try:
+                    await 会话.close()
+                except Exception:
+                    pass
 
 
 def _是未就绪章(meta: Mapping[str, Any], 最大发布时刻: int,
@@ -1979,6 +2191,116 @@ def 读取起点Cookie(配置: Any) -> str:
     """取已保存的 Cookie 原文，只供本模块构造设备使用。"""
     记录 = _读取起点账号记录(配置)
     return str((记录 or {}).get("cookie") or "")
+
+
+async def 异步解析扫码账号(yw_guid: str, yw_key: str,
+                            qimei: str | None = None) -> dict[str, Any]:
+    """把扫码得到的 ``ywguid`` / ``ywkey`` 换成可保存的账号记录。
+
+    **关键点**：扫码返回的 ``ywGuid`` 与起点 ``UserId`` 是两套编号，不能互相当。
+    实测（2026-12-14，账号 509125262）的可行路径是：
+
+    1. 用 ``uid=0`` + ``ywguid/ywkey`` Cookie 请求 ``getaccountpage``，
+       服务端会返回真实 ``UserBasicInfo.UserId``；
+    2. 再用这个真实 UID 作为 QDInfo 第 11 段请求一次，确认账号自洽；
+    3. 保存时只留 ``ywguid/ywkey``（无 cmfuToken 也能正常下载）。
+
+    返回的账号记录形如 ``{"uid","qimei","yw_guid","yw_key","token"}``，
+    可直接交给 ``保存起点账号记录()`` 落库。
+    """
+    guid = str(yw_guid or "").strip()
+    key = str(yw_key or "").strip()
+    if not re.fullmatch(r"[1-9][0-9]{5,31}", guid):
+        raise 起点接口错误("invalid_yw_guid")
+    if not key or any(c in key for c in ";| \r\n"):
+        raise 起点接口错误("invalid_yw_key")
+    # 扫码阶段不要求真实设备指纹，这里用传入值或生成一份稳定的本地标识。
+    标识 = str(qimei or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{16,64}", 标识):
+        标识 = hashlib.sha256(f"qidian-qr|{guid}".encode()).hexdigest()[:32]
+
+    探测 = 起点设备(qimei=标识, uid="0", token="", yw_guid=guid, yw_key=key)
+    客户端 = 异步起点客户端(设备=探测, timeout=20)
+    try:
+        载荷 = await 客户端._get("/argus/api/v3/user/getaccountpage", [])
+    except 起点错误 as exc:
+        raise 起点接口错误(exc.reason, exc.detail.get("status"),
+                            exc.detail.get("result")) from None
+    finally:
+        await 客户端.close()
+    数据 = 载荷.get("Data") or 载荷.get("data") or {}
+    基本 = 数据.get("UserBasicInfo") or {}
+    if not isinstance(基本, dict):
+        raise 起点接口错误("qr_uid_missing")
+    真实 = str(基本.get("UserId") or "").strip()
+    if not re.fullmatch(r"[1-9][0-9]*", 真实):
+        raise 起点接口错误("qr_uid_missing")
+    return {
+        "uid": 真实,
+        "qimei": 标识,
+        "token": "",
+        "yw_guid": guid,
+        "yw_key": key,
+        "nickname": str(基本.get("NickName") or "").strip()[:64],
+        "updated_at": int(time.time()),
+    }
+
+
+def 保存起点账号记录(配置: Any, 记录: Mapping[str, Any]) -> dict[str, Any]:
+    """把已解析好的账号记录写入运行状态数据库，返回最新摘要。
+
+    与 ``保存起点账号()`` 的区别：那个接收 Cookie 原文并自行解析，
+    这个接收扫码流程已经整理好的字段（含 ``ywguid/ywkey``，无 Cookie 原文）。
+    """
+    if not 已配置运行状态数据库(配置):
+        raise ValueError("数据库未配置")
+    uid = str(记录.get("uid") or "").strip()
+    qimei = str(记录.get("qimei") or "").strip()
+    if not re.fullmatch(r"[1-9][0-9]*", uid):
+        raise ValueError("起点账号 UID 无效")
+    if not re.fullmatch(r"[0-9a-fA-F]{16,64}", qimei):
+        raise ValueError("起点设备标识无效")
+    信息 = {
+        # 扫码登录没有 Cookie 原文，这里按 QDInfo 结构回填一份等价 Cookie，
+        # 供 解析起点Cookie / 从配置构造设备 复用同一条读取路径。
+        "cookie": _由字段构造Cookie(qimei, uid, str(记录.get("token") or ""),
+                                    str(记录.get("yw_guid") or ""),
+                                    str(记录.get("yw_key") or "")),
+        "qimei": qimei,
+        "uid": uid,
+        "token": str(记录.get("token") or ""),
+        "yw_guid": str(记录.get("yw_guid") or ""),
+        "yw_key": str(记录.get("yw_key") or ""),
+        "updated_at": int(记录.get("updated_at") or time.time()),
+    }
+    写入运行状态值(
+        配置, 起点登录态命名空间, 起点登录态状态键,
+        json.dumps(信息, ensure_ascii=True, separators=(",", ":")),
+    )
+    _更新起点账号代次(配置)
+    return 读取起点账号摘要(配置)
+
+
+def _由字段构造Cookie(qimei: str, uid: str, token: str,
+                      yw_guid: str, yw_key: str) -> str:
+    """按 QDInfo 的 20 段结构生成一份等价 Cookie 文本。
+
+    扫码登录不产生 Cookie 原文，但内部所有读取路径都从 Cookie 解析设备，
+    因此这里用同一套常量把字段重新拼回去，保证两种来源的账号记录同构。
+    """
+    设备 = 起点设备(qimei=qimei, uid=uid)
+    时间戳 = str(int(time.time() * 1000))
+    片段 = [
+        f"QDInfo={_qd_info(设备, 时间戳)}",
+        f"appId={设备.app_id}", "areaId=30", "lang=cn", "mode=normal",
+        f"qid={qimei}", f"qidth={qimei}",
+    ]
+    if token:
+        片段.append(f"cmfuToken={token}")
+    if yw_guid and yw_key:
+        片段.append(f"ywguid={yw_guid}")
+        片段.append(f"ywkey={yw_key}")
+    return "; ".join(片段) + ";"
 
 
 def 注册设备提供者(provider: Any) -> None:

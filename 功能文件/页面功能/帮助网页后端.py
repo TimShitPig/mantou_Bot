@@ -3412,6 +3412,199 @@ async def _处理起点账号删除(request: web.Request) -> web.Response:
         return _控制台错误(409, "起点账号清除失败")
 
 
+# 起点扫码登录会话：scan_id → 状态。与 QQ阅读 同一套「所有者 + 代次」隔离，
+# 只保留一个进行中的扫码，切换机器人或重复点击时旧会话会被取消。
+起点扫码会话: dict[str, dict[str, Any]] = globals().get("起点扫码会话") or {}
+起点扫码启动代次: dict[str, str] = globals().get("起点扫码启动代次") or {}
+
+
+def _起点扫码仍有效(状态: dict[str, Any]) -> bool:
+    return (
+        not 状态.get("cancelled")
+        and 控制台会话.get(状态["session"], 0) > time.time()
+        and hmac.compare_digest(状态["auth"], 控制台会话认证指纹)
+        and hmac.compare_digest(状态["auth"], 获取控制台认证指纹(_当前作用域配置()))
+        and 起点扫码启动代次.get(状态["owner"]) == 状态["generation"]
+    )
+
+
+def _起点扫码文案(状态: str) -> str:
+    return {
+        "waiting": "请打开起点 App，用右上角「扫一扫」扫描二维码并确认登录。",
+        "scanned": "二维码已扫描，请在手机上点击确认登录。",
+        "saving": "登录成功，正在读取账号信息。",
+        "success": "起点账号已通过扫码登录。",
+        "expired": "二维码已过期，请重新获取。",
+        "cancelled": "扫码已取消。",
+        "error": "扫码登录失败，请重新获取二维码。",
+    }.get(状态, "请重新获取二维码。")
+
+
+def _起点扫码响应(scan_id: str, 状态: dict[str, Any]) -> dict[str, Any]:
+    当前 = str(状态.get("status") or "waiting")
+    return {
+        "ok": True, "scan_id": scan_id, "status": 当前,
+        "expires_in": max(0, int(float(状态.get("expires_at") or 0) - time.time())),
+        "message": _起点扫码文案(当前),
+    }
+
+
+async def _移除起点扫码会话(scan_id: str, 所有者: str | None = None) -> bool:
+    状态 = 起点扫码会话.get(scan_id)
+    if not 状态 or (所有者 is not None and 状态.get("owner") != 所有者):
+        return False
+    状态["cancelled"] = True
+    if 起点扫码启动代次.get(状态["owner"]) == 状态["generation"]:
+        起点扫码启动代次.pop(状态["owner"], None)
+    任务 = 状态.get("task")
+    if isinstance(任务, asyncio.Task) and not 任务.done():
+        任务.cancel()
+        await asyncio.gather(任务, return_exceptions=True)
+    try:
+        await 状态["client"].关闭()
+    except Exception:
+        pass
+    起点扫码会话.pop(scan_id, None)
+    return True
+
+
+async def _取消起点扫码所有者(会话值: str) -> None:
+    if not 会话值:
+        return
+    所有者集合 = _待取消扫码所有者(会话值)
+    for 所有者 in 所有者集合:
+        起点扫码启动代次.pop(所有者, None)
+    for scan_id, 状态 in list(起点扫码会话.items()):
+        if 状态.get("owner") in 所有者集合:
+            await _移除起点扫码会话(scan_id, 状态.get("owner"))
+
+
+async def _运行起点扫码(scan_id: str) -> None:
+    """后台等待扫码确认，成功后解析真实 UID 并保存账号。"""
+    状态 = 起点扫码会话[scan_id]
+    阶段 = "wait_login"
+    try:
+        from 功能文件.管理功能.小说功能.小说 import 起点小说
+
+        凭据 = await 状态["client"].等待登录并获取凭据(timeout=300, interval=2)
+        if not _起点扫码仍有效(状态):
+            状态["status"] = "cancelled"
+            return
+        状态["status"] = "saving"
+        状态["updated_at"] = time.time()
+        阶段 = "save_account"
+        记录 = await asyncio.wait_for(
+            起点小说.异步解析扫码账号(凭据["yw_guid"], 凭据["yw_key"],
+                                     状态.get("qimei")), timeout=25)
+        if not _起点扫码仍有效(状态):
+            状态["status"] = "cancelled"
+            return
+        摘要 = await _控制台线程执行(起点小说.保存起点账号记录, 状态["config"], 记录)
+        状态["account_uid"] = str(记录.get("uid") or "")
+        状态["status"] = "success"
+        状态["摘要"] = 摘要
+    except asyncio.CancelledError:
+        状态["status"] = "cancelled"
+        raise
+    except TimeoutError:
+        状态["status"] = "expired"
+    except Exception as exc:
+        状态["status"] = "error"
+        logger.warning("帮助控制台 起点扫码失败：阶段=%s，错误类型=%s，原因=%s",
+                       阶段, type(exc).__name__, str(exc)[:80])
+    finally:
+        状态["updated_at"] = time.time()
+        try:
+            await 状态["client"].关闭()
+        except Exception:
+            pass
+
+
+async def _处理起点扫码开始(request: web.Request) -> web.Response:
+    if not _请求已授权(request):
+        return _控制台错误(401, "请先登录控制台")
+    if not _数据库会话可用():
+        return _控制台错误(409, "数据库未配置，扫码账号无法保存")
+    from 功能文件.管理功能.小说功能.小说 import 起点小说
+
+    会话值 = _取得请求会话(request)
+    所有者 = _扫码所有者(会话值)
+    代次 = secrets.token_urlsafe(16)
+    起点扫码启动代次[所有者] = 代次
+    await _取消起点扫码所有者(会话值)
+    # 扫码不要求真实设备指纹：优先复用已保存账号的 qimei，否则生成一份
+    # 稳定的本地标识（同一账号多次扫码得到同一个值，便于服务端关联）。
+    标识 = ""
+    try:
+        摘要 = await _控制台线程执行(起点小说.读取起点账号摘要, _当前作用域配置())
+        qimei = str(((摘要.get("account") or {}) or {}).get("qimei") or "")
+        if qimei:
+            标识 = qimei
+    except Exception:
+        pass
+    if not 标识:
+        标识 = secrets.token_hex(16)
+    客户端 = 起点小说.起点扫码登录客户端(imei=标识, qimei=标识, qimei36=标识)
+    状态: dict[str, Any] = {
+        "owner": 所有者, "session": 会话值, "generation": 代次,
+        "auth": 控制台会话认证指纹, "config": 获取控制台会话配置快照(),
+        "client": 客户端, "status": "waiting", "qimei": 标识,
+        "updated_at": time.time(), "expires_at": time.time() + 300,
+    }
+    已登记 = False
+    try:
+        图片 = await 客户端.获取登录二维码()
+        scan_id = secrets.token_urlsafe(24)
+        起点扫码会话[scan_id] = 状态
+        状态["task"] = asyncio.create_task(_运行起点扫码(scan_id))
+        已登记 = True
+        return _QQ阅读JSON({
+            **_起点扫码响应(scan_id, 状态),
+            "qr_image": "data:image/png;base64," + base64.b64encode(图片).decode("ascii"),
+        })
+    except Exception as exc:
+        logger.warning("帮助控制台 起点二维码获取失败：错误类型=%s，原因=%s",
+                       type(exc).__name__, str(exc)[:80])
+        return _控制台错误(502, "起点二维码获取失败，请稍后重试")
+    finally:
+        if not 已登记:
+            try:
+                await 客户端.关闭()
+            except Exception:
+                pass
+
+
+async def _处理起点扫码状态(request: web.Request) -> web.Response:
+    if not _请求已授权(request):
+        return _控制台错误(401, "请先登录控制台")
+    scan_id = str(request.query.get("scan_id") or "")
+    状态 = 起点扫码会话.get(scan_id)
+    所有者 = _扫码所有者(_取得请求会话(request))
+    if not 状态 or 状态.get("owner") != 所有者:
+        return _控制台错误(404, "扫码会话已结束，请重新获取二维码")
+    if not _起点扫码仍有效(状态):
+        await _移除起点扫码会话(scan_id, 所有者)
+        return _控制台错误(404, "扫码会话已结束，请重新获取二维码")
+    响应 = _起点扫码响应(scan_id, 状态)
+    if 状态.get("status") == "success" and isinstance(状态.get("摘要"), dict):
+        响应["account"] = 状态["摘要"].get("account")
+    return _QQ阅读JSON(响应)
+
+
+async def _处理起点扫码取消(request: web.Request) -> web.Response:
+    if not _请求已授权(request):
+        return _控制台错误(401, "请先登录控制台")
+    数据 = await _读取请求JSON(request)
+    scan_id = str((数据 or {}).get("scan_id") or "")
+    会话值 = _取得请求会话(request)
+    所有者 = _扫码所有者(会话值)
+    if not scan_id:
+        await _取消起点扫码所有者(会话值)
+    else:
+        await _移除起点扫码会话(scan_id, 所有者)
+    return _QQ阅读JSON({"ok": True, "message": "扫码会话已结束"})
+
+
 async def _处理QQ阅读登录态(request: web.Request) -> web.Response:
     if not _请求已授权(request):
         return _控制台错误(401, "请先登录控制台")

@@ -1,3 +1,23 @@
+## v6.1.695
+- **起点支持扫码登录**，全程纯 Python，不依赖模拟器 / adb / frida。
+- 协议：阅文登录 SDK（与 App 正文接口是两套签名体系）
+  - 出码 `POST https://ptlogin.yuewen.com/sdkv2/scanQRCode` → `image`(PNG base64) + `sessionKey`
+  - 轮询 `POST /sdkv2/scanQRCodeLogin`（多带 `sessionKey`）→ `scanStatus`：`0` 等待 / `1` 已扫 / `4` 过期 / `5` 成功
+  - 签名 `signature` = 3DES-CBC(`imei|qimei|时间戳|qimei36`) → Base64 → 每 60 字符插空格
+- 新增 `起点扫码登录客户端`（出码 / 轮询 / 关闭）、`_登录签名()`、`异步解析扫码账号()`、`保存起点账号记录()`、`_由字段构造Cookie()`。
+- **关键**：扫码返回的 `ywGuid` 与起点 `UserId` 是两套编号。实现按实测路径处理：先用 `uid=0` + `ywguid/ywkey` 请求 `getaccountpage` 换出真实 `UserBasicInfo.UserId`，再用该 UID 构造等价 Cookie 落库；无 `cmfuToken` 也能正常下载。
+- 后端新增 `POST/GET/DELETE /api/qidian-auth/scan`，带「所有者 + 代次」会话隔离与取消清理。
+- 控制台「添加/更换账号」改为两个页签：**扫码登录**（默认）与**粘贴 Cookie**；扫码面板显示二维码、状态文案、取消按钮，2 秒轮询，成功后自动保存并刷新卡片。
+- 实测（2026-12-14）：
+  | 项 | 结果 |
+  |---|---|
+  | 出码 | ✓ 826 字节合法 PNG，sessionKey 34 字符 |
+  | 轮询未扫码 | ✓ `scanStatus=0`，超时按预期结束 |
+  | 空设备标识 | ✗ `code=3`（服务端拒绝）|
+  | 随机 32 位 hex | ✓ `code=0`，说明扫码阶段不要求真实设备指纹 |
+  | yw 凭据换 UID | ✓ 换出 509125262，与已知账号一致 |
+  | 构造 Cookie 回读 | ✓ 闭环一致，接口验证通过 |
+
 ## v6.1.694
 - 起点直接下载只识别官方书籍链接和分享短链。逐条核对域名后再取书号，修复刺猬猫等外站的 `/book/数字` 被误认成起点作品的问题。
 - 移除裸书号和「起点＋书号」等下载指令及对应的数字撤回例外，保留起点找书与结果选号。
