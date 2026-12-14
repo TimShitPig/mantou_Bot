@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，控制台集成在 AstrBot 工作台插件页中，并提供 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.706-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.707-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.706 |
+| 版本 | v6.1.707 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -92,6 +92,8 @@ Token、素材准备/完成、`gateway/bot` 及频道私信基础QPS没有查到
 2. 确认依赖已安装，完整依赖以 [requirements.txt](requirements.txt) 为准。主要包含 `aiohttp>=3.12`、`httpx[http2]`、PyCryptodome、`gmpy2`、NumPy、`loky` 和 PyMySQL。
 3. 配置 QQ 官方机器人、插件管理员、数据库和馒头控制台密码；需要网盘分享时再添加网盘账号。
 4. 在插件管理中选择“管理 → 重载插件”，确认日志显示本次安装版本。
+
+重新安装时，插件先接收新消息并启动控制台，再分批恢复历史媒体归档。查看日志中的「馒头bot重载交接完成」和「馒头bot基础服务已启动」，可以分别核对旧版停止耗时和新版各阶段启动耗时。
 
 后续通过 GitHub 更新或重新安装。**重新安装前先等待当前上传结束**：缓存位于项目内部，替换插件目录可能删除未完成任务的文件。
 

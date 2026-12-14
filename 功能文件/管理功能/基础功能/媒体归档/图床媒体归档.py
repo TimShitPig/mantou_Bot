@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import socket
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
@@ -40,8 +41,16 @@ if not isinstance(_归档任务, set):
     _归档任务 = set()
 _接收开启 = False
 _停止中 = False
+# 首次热升级时，旧定时器直接持有原函数，旧任务的完成回调则按全局名称查找它。
 _唤醒 = globals().get("_唤醒")
-_当前配置 = globals().get("_当前配置")
+if _唤醒 is not None:
+    _唤醒.cancel()
+    _唤醒 = None
+if "_排空队列" in globals():
+    def _排空队列() -> None:
+        """旧回调只负责释放旧任务，积压项由新版启动流程接管。"""
+
+_重试定时器: dict[tuple[Any, ...], asyncio.TimerHandle] = globals().get("_重试定时器", {})
 _登记任务 = globals().get("_登记任务")
 if not isinstance(_登记任务, set):
     _登记任务 = set()
@@ -374,8 +383,7 @@ def 通知消息已持久化(记录列表: Any, 数据库快照: Any) -> int:
         if 参数.get("last_error") == "message_waiting":
             参数["retry_at"] = 0.0
             已唤醒 += 1
-    if 已唤醒:
-        _排空队列()
+            _调度单项(键, 参数)
     return 已唤醒
 
 
@@ -425,31 +433,62 @@ def _安全缓存路径(值: Any) -> Path | None:
     return None
 
 
-def 安排归档消息媒体(配置: Any, 记录: Any, 本地来源: Any = None, 已上传结果: Any = None) -> bool:
+def _可恢复过期来源(参数: dict[str, Any], 项目: dict[str, Any], 历史归档: Any) -> bool:
+    """停机交接期间可能收到换签，只接管同一已过期来源的新地址。"""
+    if (not 参数.get("terminal") or 参数.get("pending_state") or 参数.get("confirmed_result")
+            or 参数.get("task") or 参数.get("register_task")):
+        return False
+    旧地址, 新地址 = _源地址(参数["item"]), _源地址(项目)
+    if not 旧地址 or 旧地址 == 新地址:
+        return False
+    指纹 = hashlib.sha256(旧地址.encode()).hexdigest()
+    for 归档 in (参数.get("archive"), 历史归档):
+        if (not isinstance(归档, dict) or 归档.get("error_stage") != "source_expired"
+                or 归档.get("source_fingerprint") != 指纹 or _提交未知(归档)
+                or 归档.get("url") or _已完成进度结果(归档.get("progress"))):
+            return False
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+    身份 = 消息记录._QQ附件换签身份(旧地址)
+    return 身份 is not None and 身份 == 消息记录._QQ附件换签身份(新地址)
+
+
+def 安排归档消息媒体(
+    配置: Any, 记录: Any, 本地来源: Any = None, 已上传结果: Any = None, *, 恢复数据库键: str | None = None,
+) -> bool:
     """同步入口只接管元数据和已准备好的缓存副本，不复制或读取媒体正文。"""
-    if _停止中 or not isinstance(记录, dict) or not _附件列表(记录.get("media")):
+    if _停止中 or not isinstance(记录, dict):
+        return False
+    附件 = _附件列表(记录.get("media"))
+    if not 附件:
         return False
     try:
         asyncio.get_running_loop()
         快照, 数据库键 = _配置快照(配置, str(记录.get("appid") or ""))
     except Exception:
         return False
+    if 恢复数据库键 is not None and 恢复数据库键 != 数据库键:
+        return False
     接受 = False
     原归档列表 = 记录["media"].get("_imgbed_archives") or {}
-    for 索引, 项目 in _附件列表(记录["media"]):
+    # 存储校验只读身份和清理边界。各附件只复制自己的来源和进度。
+    保存字段 = ("_session", "chat_type", "appid", "message_id", "history_origin", "history_order",
+            "_history_db_id", "id", "ts", "timestamp", "source", "is_self")
+    for 索引, 项目 in 附件:
         键 = _任务键(记录, 数据库键, 索引)
         if 键 is None:
             continue
+        原归档 = 原归档列表.get(str(索引)) if isinstance(原归档列表, dict) else None
+        参数 = _待归档.get(键)
+        # 恢复只补缺项或确认过期的换签，不能回退实时来源、进度或重试时间。
+        if 恢复数据库键 is not None and 参数 is not None and not _可恢复过期来源(参数, 项目, 原归档):
+            continue
         本地 = _每项参数(本地来源, 索引)
         已上传 = _每项参数(已上传结果, 索引)
-        原归档 = 原归档列表.get(str(索引)) if isinstance(原归档列表, dict) else None
         if isinstance(原归档, dict) and 原归档.get("status") in {"stored", "saved"} and _图床地址(原归档.get("url")):
             _释放本地描述(本地)
             接受 = True
             continue
-        保存字段 = ("_session", "chat_type", "appid", "message_id", "history_origin", "history_order", "id", "ts", "timestamp", "source", "is_self", "media")
         精简记录 = {字段: copy.deepcopy(记录[字段]) for 字段 in 保存字段 if 字段 in 记录}
-        参数 = _待归档.get(键)
         if 参数 is None:
             参数 = {"record": 精简记录, "item": copy.deepcopy(项目), "index": 索引,
                     "appid": str(记录["appid"]), "database_snapshot": 快照, "database_key": 数据库键,
@@ -459,7 +498,8 @@ def 安排归档消息媒体(配置: Any, 记录: Any, 本地来源: Any = None,
             旧地址 = _源地址(参数["item"])
             参数["record"], 参数["item"] = 精简记录, copy.deepcopy(项目)
             参数["config_source"] = 配置
-            if 旧地址 != _源地址(项目) and not _提交未知(参数.get("archive")):
+            if (旧地址 != _源地址(项目) and not _提交未知(参数.get("archive"))
+                    and not _提交未知(参数.get("pending_state"))):
                 参数.pop("terminal", None)
                 参数.pop("source_failures", None)
                 参数["retry_at"] = 0.0
@@ -468,7 +508,7 @@ def 安排归档消息媒体(配置: Any, 记录: Any, 本地来源: Any = None,
                 参数["local"] = 本地
             elif 参数["local"].get("path") != 本地.get("path"):
                 _释放本地描述(本地)
-            if not _提交未知(参数.get("archive")):
+            if not _提交未知(参数.get("archive")) and not _提交未知(参数.get("pending_state")):
                 参数.pop("terminal", None)
                 参数["retry_at"] = 0.0
         if 已上传 is not None and _图床地址(已上传.get("url")):
@@ -478,7 +518,7 @@ def 安排归档消息媒体(配置: Any, 记录: Any, 本地来源: Any = None,
         if not 参数.get("task") and not 参数.get("register_task"):
             参数["registered"] = False
         接受 = True
-    _排空队列()
+        _调度单项(键, 参数)
     return 接受
 
 
@@ -618,7 +658,6 @@ async def _保存状态(参数: dict[str, Any], 新归档: dict[str, Any]) -> No
     if 状态 == "updated":
         _清除消息落库等待(参数)
         参数["archive"] = copy.deepcopy(新归档)
-        参数["record"].setdefault("media", {}).setdefault("_imgbed_archives", {})[str(参数["index"])] = copy.deepcopy(新归档)
         return
     if 状态 == "missing":
         已清理 = getattr(消息记录, "_聊天记录已清理", None)
@@ -1015,14 +1054,6 @@ async def _处理任务(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
         if 参数.get("done") or 参数.get("gone"):
             _释放本地描述(参数.get("local"))
             _待归档.pop(键, None)
-        参数.pop("task", None)
-
-
-def _任务完成(任务: asyncio.Task[Any]) -> None:
-    _归档任务.discard(任务)
-    if not 任务.cancelled():
-        任务.exception()
-    _排空队列()
 
 
 async def _登记单项(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
@@ -1111,92 +1142,129 @@ async def _登记单项(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
         if 参数.get("done") or 参数.get("gone"):
             _释放本地描述(参数.get("local"))
             _待归档.pop(键, None)
-        参数.pop("register_task", None)
 
 
-def _登记完成(任务: asyncio.Task[Any]) -> None:
+def _单项完成(键: tuple[Any, ...], 参数: dict[str, Any], 字段: str, 任务: asyncio.Task[Any]) -> None:
     _登记任务.discard(任务)
+    _归档任务.discard(任务)
     if not 任务.cancelled():
         任务.exception()
-    _排空队列()
+    # 协程首次执行前也可能被取消，此时不会进入协程的 finally。
+    if 参数.get(字段) is 任务:
+        参数.pop(字段)
+        _调度单项(键, 参数)
 
 
-def _排空队列() -> None:
-    global _唤醒
-    if _唤醒 is not None:
-        _唤醒.cancel()
-        _唤醒 = None
-    if not _接收开启 or _停止中:
+def _调度单项(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
+    """入队、登记完成和到期重试只推进对应附件，不反复遍历历史积压。"""
+    if not _接收开启 or _停止中 or _待归档.get(键) is not 参数:
         return
-    try:
-        循环 = asyncio.get_running_loop()
-    except RuntimeError:
+    定时器 = _重试定时器.pop(键, None)
+    if 定时器 is not None:
+        定时器.cancel()
+    for 字段 in ("task", "register_task"):
+        旧任务 = 参数.get(字段)
+        if isinstance(旧任务, asyncio.Task):
+            if not 旧任务.done():
+                return
+            # 兼容旧版在开始执行前就取消、未清理句柄的任务。
+            参数.pop(字段)
+    if 参数.get("terminal") and not 参数.get("pending_state"):
         return
-    最早 = None
-    for 键, 参数 in list(_待归档.items()):
-        if 参数.get("terminal") and not 参数.get("pending_state") or isinstance(参数.get("task"), asyncio.Task) or isinstance(参数.get("register_task"), asyncio.Task):
-            continue
-        截止 = float(参数.get("retry_at") or 0)
-        if 截止 > 循环.time():
-            最早 = 截止 if 最早 is None else min(最早, 截止)
-            continue
-        if not 参数.get("registered"):
-            任务 = asyncio.create_task(_登记单项(键, 参数), name="自建图床待保存登记")
-            参数["register_task"] = 任务
-            _登记任务.add(任务)
-            任务.add_done_callback(_登记完成)
-            continue
+    循环 = asyncio.get_running_loop()
+    截止 = float(参数.get("retry_at") or 0)
+    if 截止 > 循环.time():
+        _重试定时器[键] = 循环.call_at(截止, _调度单项, 键, 参数)
+        return
+    if 参数.get("registered"):
+        字段 = "task"
         任务 = asyncio.create_task(_处理任务(键, 参数), name="自建图床媒体保存")
-        参数["task"] = 任务
         _归档任务.add(任务)
-        任务.add_done_callback(_任务完成)
-    if 最早 is not None:
-        _唤醒 = 循环.call_at(最早, _排空队列)
+    else:
+        字段 = "register_task"
+        任务 = asyncio.create_task(_登记单项(键, 参数), name="自建图床待保存登记")
+        _登记任务.add(任务)
+    参数[字段] = 任务
+    任务.add_done_callback(partial(_单项完成, 键, 参数, 字段))
 
 
-def 启动媒体归档任务(配置: Any) -> None:
-    global _接收开启, _停止中, _当前配置, _恢复任务
-    _当前配置 = 配置
+def 启动媒体归档任务(配置: Any, *, 网页就绪: asyncio.Event | None = None) -> None:
+    global _接收开启, _停止中, _恢复任务
     _停止中 = False
     _接收开启 = True
-    for 参数 in _待归档.values():
+    if _恢复任务 is None or _恢复任务.done():
+        _恢复任务 = asyncio.create_task(_恢复待处理任务(配置, 网页就绪), name="自建图床任务恢复")
+
+
+async def _恢复待处理任务(配置: Any, 网页就绪: asyncio.Event | None = None) -> None:
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录, 消息记录存储
+    from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
+    # 新消息已能接收。等网页启动流程返回，再让存量任务和缓存扫描参与调度。
+    if 网页就绪 is not None:
+        await 网页就绪.wait()
+    if not 运行状态数据库.已配置运行状态数据库(配置):
+        return
+    try:
+        快照 = 消息记录存储.获取数据库配置快照(配置)
+    except 运行状态数据库.数据库连接错误:
+        logger.warning("自建图床任务恢复失败：阶段=state_restore，数据库阶段=config，分类=configuration")
+        return
+    数据库键 = _数据库快照键(快照)
+    for 序号, (键, 参数) in enumerate(list(_待归档.items()), 1):
+        if not _接收开启 or _停止中:
+            return
+        if 序号 % 32 == 0:
+            await asyncio.sleep(0)
+        if (_待归档.get(键) is not 参数 or 参数.get("database_key") != 数据库键
+                or 参数.get("appid") != 键[1] or 键 != _任务键(参数["record"], 数据库键, 参数["index"])):
+            continue
+        if 键 in _重试定时器 or any(
+            isinstance(任务, asyncio.Task) and not 任务.done()
+            for 任务 in (参数.get("task"), 参数.get("register_task"))
+        ):
+            continue
+        参数["config_source"] = 配置
         _解除旧大小拒绝(参数)
-        if 参数.get("last_error") in {"not_configured", "state_unavailable", "state_conflict", "message_waiting"} and not _提交未知(参数.get("archive")):
+        if (参数.get("last_error") in {"not_configured", "state_unavailable", "state_conflict", "message_waiting"}
+                and not _提交未知(参数.get("archive")) and not _提交未知(参数.get("pending_state"))):
             参数.pop("terminal", None)
             参数["retry_at"] = 0.0
-    _排空队列()
-    if _恢复任务 is None or _恢复任务.done():
-        _恢复任务 = asyncio.create_task(_恢复待处理任务(配置), name="自建图床任务恢复")
+        _调度单项(键, 参数)
 
-
-async def _恢复待处理任务(配置: Any) -> None:
-    from 功能文件.管理功能.基础功能.消息管理 import 消息记录, 消息记录存储
-    已扫描 = set()
+    已扫描 = {}
+    序号 = 0
     for 会话表 in (getattr(消息记录, "作用域消息缓存", {}), getattr(消息记录, "消息缓存", {})):
         for 会话 in list(会话表.values()) if isinstance(会话表, dict) else []:
             if not isinstance(会话, dict):
                 continue
             for 记录 in list(会话.get("messages") or []):
+                序号 += 1
+                if 序号 % 32 == 0:
+                    await asyncio.sleep(0)
                 if not _接收开启 or _停止中:
                     return
                 if not isinstance(记录, dict) or id(记录) in 已扫描:
                     continue
-                已扫描.add(id(记录))
-                归档 = (记录.get("media") or {}).get("_imgbed_archives") if isinstance(记录.get("media"), dict) else None
+                媒体 = 记录.get("media")
+                归档 = 媒体.get("_imgbed_archives") if isinstance(媒体, dict) else None
                 if isinstance(归档, dict) and 归档:
-                    安排归档消息媒体(配置, 记录)
-    快照 = 消息记录存储.获取数据库配置快照(配置)
+                    # 只保留含归档的记录，防止跨调度轮次时已淘汰记录的 id 被复用。
+                    已扫描[id(记录)] = 记录
+                    安排归档消息媒体(配置, 记录, 恢复数据库键=数据库键)
+    del 已扫描
     游标 = 0
     while _接收开启 and not _停止中:
         try:
             批次 = await 消息记录.列出待处理图床消息(after_id=游标, limit=200, 数据库快照=快照)
             if not isinstance(批次, dict):
                 raise 图床归档错误("state_unavailable")
-            for 记录 in 批次.get("records") or []:
+            for 序号, 记录 in enumerate(批次.get("records") or [], 1):
+                if 序号 % 32 == 0:
+                    await asyncio.sleep(0)
                 if not _接收开启 or _停止中:
                     return
                 if isinstance(记录, dict):
-                    安排归档消息媒体(配置, 记录)
+                    安排归档消息媒体(配置, 记录, 恢复数据库键=数据库键)
             if not 批次.get("has_more"):
                 return
             下一个 = 批次.get("next_id")
@@ -1218,12 +1286,12 @@ async def _恢复待处理任务(配置: Any) -> None:
 
 
 async def 停止媒体归档任务() -> None:
-    global _接收开启, _停止中, _唤醒
+    global _接收开启, _停止中
     _接收开启 = False
     _停止中 = True
-    if _唤醒 is not None:
-        _唤醒.cancel()
-        _唤醒 = None
+    for 定时器 in _重试定时器.values():
+        定时器.cancel()
+    _重试定时器.clear()
     任务列表 = list(_归档任务 | _登记任务)
     if isinstance(_恢复任务, asyncio.Task) and not _恢复任务.done():
         任务列表.append(_恢复任务)

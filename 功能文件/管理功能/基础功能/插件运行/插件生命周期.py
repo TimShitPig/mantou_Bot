@@ -244,12 +244,17 @@ async def 启动插件(
         句柄["qq_rate"] = QQ官方频率限制.安装QQ官方限流()
         句柄["log_filter"] = 消息日志防护.安装消息日志过滤器()
         QQ官方交互桥.安装QQ官方帮助交互(上下文)
+        挂钩开始 = time.monotonic()
         消息记录.安装消息记录(上下文, 配置)
         文件缓存.重置进程上传占用()
         小说下载任务.保护中断小说缓存()
-        图床媒体归档.启动媒体归档任务(配置)
+        网页就绪 = asyncio.Event()
+        图床媒体归档.启动媒体归档任务(配置, 网页就绪=网页就绪)
         Bridge控制台.注册(上下文, 插件实例)
+        网页开始 = time.monotonic()
         句柄["web"] = await 帮助网页.启动帮助网页服务(配置, 插件版本=版本)
+        # 监听失败时仍需恢复图床。启动抛异常时由停止流程取消等待者。
+        网页就绪.set()
         句柄["background"] = [
             asyncio.create_task(_后台恢复(句柄), name="插件后台恢复"),
             asyncio.create_task(_同步账号状态(配置, 上下文), name="插件账号状态同步"),
@@ -258,7 +263,11 @@ async def 启动插件(
     except BaseException:
         await 停止插件(句柄)
         raise
-    logger.info("馒头bot基础服务已启动：版本=%s, 源码目录=%s, 用时=%.3f秒", 版本, 源码目录, time.monotonic() - 开始)
+    完成 = time.monotonic()
+    logger.info(
+        "馒头bot基础服务已启动：版本=%s, 源码目录=%s, 用时=%.3f秒, 前置初始化=%.3f秒, 消息与路由=%.3f秒, 网页启动=%.3f秒",
+        版本, 源码目录, 完成 - 开始, 挂钩开始 - 开始, 网页开始 - 挂钩开始, 完成 - 网页开始,
+    )
     return 句柄
 
 
@@ -294,11 +303,23 @@ async def _完成停止插件(句柄: dict[str, Any]) -> None:
     if 句柄["background"]:
         await asyncio.gather(*句柄["background"], return_exceptions=True)
 
+    慢步骤 = []
+
+    def _记录耗时(阶段: str, 起时: float) -> None:
+        耗时 = time.monotonic() - 起时
+        if 耗时 >= 0.1:
+            慢步骤.append(f"{阶段}={耗时:.3f}秒")
+
+    _记录耗时("background", 开始)
+
     async def _停止(阶段: str, 调用: Any, *参数: Any, **关键字: Any) -> None:
+        起时 = time.monotonic()
         try:
             await 调用(*参数, **关键字)
         except Exception as 异常:
             logger.warning("插件停止步骤失败：stage=%s, error_type=%s", 阶段, type(异常).__name__)
+        finally:
+            _记录耗时(阶段, 起时)
 
     await _停止("novels", 小说下载任务.停止小说下载任务, 保留待恢复=True)
     await _停止("pan", 小说网盘.停止网盘后台任务)
@@ -319,13 +340,17 @@ async def _完成停止插件(句柄: dict[str, Any]) -> None:
         ("dejian", 得间小说.关闭得间资源),
         ("tadu", 塔读小说.关闭塔读资源),
     ):
+        起时 = time.monotonic()
         try:
             关闭()
         except Exception as 异常:
             logger.warning("插件资源关闭失败：stage=%s, error_type=%s", 阶段, type(异常).__name__)
+        finally:
+            _记录耗时(阶段, 起时)
     await _停止("platform_executors", 平台隔离执行.关闭全部平台执行器)
     QQ官方频率限制.停止QQ官方限流(句柄.get("qq_rate"))
     消息日志防护.移除消息日志过滤器(句柄.get("log_filter"))
     if _当前句柄 is 句柄:
         _当前句柄 = None
-    logger.info("馒头bot重载交接完成：用时=%.3f秒", time.monotonic() - 开始)
+    logger.info("馒头bot重载交接完成：用时=%.3f秒%s", time.monotonic() - 开始,
+                ", " + ", ".join(慢步骤) if 慢步骤 else "")
