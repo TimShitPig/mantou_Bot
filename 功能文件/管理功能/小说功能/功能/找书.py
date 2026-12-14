@@ -2302,18 +2302,20 @@ async def 搜索酷匠(
     会话: aiohttp.ClientSession | None = None, 截止时间: float | None = None,
 ) -> list[dict[str, Any]]:
     if 酷匠小说 is None:
-        _标记找书平台失败()
-        return []
+        raise _找书平台查询错误("platform_unavailable")
     try:
         return _整理新增平台搜索结果(
             "酷匠", await 酷匠小说.搜索小说(
                 关键词, 需要数量=需要数量, 会话=会话, 截止时间=截止时间,
             ), 需要数量
         )
-    except Exception as exc:
-        _标记找书平台失败()
-        logger.debug("找书酷匠搜索失败：错误类型=%s", type(exc).__name__)
-        return []
+    except 酷匠小说._酷匠请求错误 as exc:
+        原因 = {
+            "timeout": "search_timeout", "rate_limited": "search_rejected",
+            "business_error": "search_rejected", "invalid_search": "invalid_response",
+            "invalid_response": "invalid_response", "response_too_large": "response_too_large",
+        }.get(exc.category, "search_unavailable")
+        raise _找书平台查询错误(原因, diagnostics=exc.diagnostics) from None
 
 
 async def 搜索连城(关键词: str, *, 需要数量: int = 20) -> list[dict[str, Any]]:
@@ -2900,6 +2902,7 @@ async def _聚合搜索未缓存(
 
         失败平台: set[str] = set()
         失败明细: dict[str, str] = {}
+        请求诊断: dict[str, dict[str, Any]] = {}
         待完成阶段: set[str] = set()
 
         def 记录失败(平台: str, 阶段: str, 原因: str) -> None:
@@ -2911,7 +2914,7 @@ async def _聚合搜索未缓存(
             工厂: Callable[[], Awaitable[list[Any]]],
             日志平台: str | None = None,
             *, 补搜: bool = False, 补搜超时: float = 找书联想超时秒数,
-            阶段: str = "",
+            阶段: str = "", 补搜序号: int = 0,
         ) -> list[Any]:
             if 平台 not in 允许平台集合:
                 return []
@@ -2934,8 +2937,11 @@ async def _聚合搜索未缓存(
             except _找书平台查询错误 as exc:
                 状态["failed"] = True
                 失败原因 = exc.reason
+                if 平台 == "酷匠" and exc.diagnostics:
+                    请求诊断[f"{平台}:{当前阶段}"] = {"term_index": 补搜序号, **exc.diagnostics}
                 if 允许平台集合 == {平台} and not 补搜:
                     exc.diagnostics = {
+                        **({"request_details": 请求诊断} if 请求诊断 else {}),
                         "failed_platforms": [平台],
                         "failures": {f"{平台}:{当前阶段}": 失败原因},
                     }
@@ -2978,7 +2984,8 @@ async def _聚合搜索未缓存(
                 ("猫眼", lambda: 搜索猫眼(词, 需要数量=数量)),
                 ("酷我", lambda: 搜索酷我(词, 需要数量=数量)),
                 ("酷匠", lambda: 搜索酷匠(
-                    词, 需要数量=数量, 会话=酷匠会话, 截止时间=截止,
+                    词, 需要数量=数量, 会话=酷匠会话,
+                    截止时间=截止 - 0.05 if 补搜 and 截止 is not None else 截止,
                 )),
                 ("连城", lambda: 搜索连城(词, 需要数量=数量)),
                 ("西瓜免费小说", lambda: 搜索西瓜免费小说(词, 需要数量=数量)),
@@ -3161,8 +3168,8 @@ async def _聚合搜索未缓存(
                     平台阶段[平台] = "queue"
                     async with 补搜并发:
                         剩余时间 = 补搜截止时间 - 循环.time()
-                        if 平台 == "番茄畅听" and 剩余时间 < 1.0:
-                            logger.debug("找书番茄畅听补搜预算不足，跳过本次补搜：剩余秒数=%.1f", 剩余时间)
+                        if 平台 in {"番茄畅听", "酷匠"} and 剩余时间 < 1.0:
+                            logger.debug("找书%s补搜预算不足，跳过本次补搜：剩余秒数=%.1f", 平台, 剩余时间)
                             break
                         if 剩余时间 <= 0:
                             待完成阶段.add(f"补搜:{平台}:queue")
@@ -3177,7 +3184,9 @@ async def _聚合搜索未缓存(
                         平台阶段[平台] = "search"
                         结果 = await 平台搜索任务(
                             平台, 工厂表[平台], f"{平台}补搜", 补搜=True,
-                            补搜超时=min(找书联想超时秒数, 剩余时间),
+                            # 酷匠单次请求已限制为 5 秒。退避和重试可使用整轮剩余时间。
+                            补搜超时=剩余时间 if 平台 == "酷匠" else min(找书联想超时秒数, 剩余时间),
+                            补搜序号=词序 + 1,
                         )
                     if 待核组合 and 补搜词[词序] == 待核组合[0]:
                         # 裸书名召回的同名书先核验作者，再占用目录预检预算。
@@ -3233,6 +3242,7 @@ async def _聚合搜索未缓存(
                 "completed_primary_platforms": 已完成平台,
                 "failed_platforms": sorted(失败平台),
                 "failures": dict(sorted(失败明细.items())),
+                **({"request_details": 请求诊断} if 请求诊断 else {}),
                 "supplement_timeout": 补搜超时,
                 "pending_stages": sorted(待完成阶段),
                 "candidate_count": len(合并),
@@ -3269,7 +3279,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v50-fm-timeout", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v51-kujiang-deadline", 书耽账号,
         指定平台,
     )
 

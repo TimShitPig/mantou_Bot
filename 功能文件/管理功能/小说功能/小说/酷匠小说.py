@@ -58,6 +58,7 @@ class _酷匠请求错误(RuntimeError):
         self.category = category
         self.http_status = http_status
         self.code = code
+        self.diagnostics: dict[str, Any] = {}
 
 
 def _业务码(data: dict[str, Any]) -> int | None:
@@ -179,6 +180,7 @@ async def _请求(
     headers: dict[str, str] | None = None,
     截止时间: float | None = None,
     单次超时: float | None = None,
+    搜索诊断: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     last: _酷匠请求错误 | None = None
     for attempt in range(酷匠重试次数):
@@ -186,16 +188,23 @@ async def _请求(
         if 截止时间 is not None:
             剩余 = 截止时间 - asyncio.get_running_loop().time()
             if 剩余 <= 0:
-                raise _酷匠请求错误("timeout")
+                raise last or _酷匠请求错误("timeout")
             时限 = min(剩余, 单次超时 or 剩余)
+            # 搜索的 5 秒是单次请求上限，不能向上取整占用退避和下次尝试的时间。
             请求选项["timeout"] = aiohttp.ClientTimeout(
-                total=时限, connect=min(3, 时限), sock_connect=min(3, 时限), sock_read=时限
+                total=时限, connect=min(3, 时限), sock_connect=min(3, 时限),
+                sock_read=时限, ceil_threshold=float("inf"),
             )
+        if 搜索诊断 is not None:
+            搜索诊断.update(attempts=attempt + 1, stage="before_headers", http_status=None)
         try:
             async with session.get(
                 酷匠基础地址 + path, params=params, headers=headers,
                 allow_redirects=False, **请求选项,
             ) as response:
+                if 搜索诊断 is not None:
+                    搜索诊断.update(stage="read_body" if response.status == 200 else "response",
+                                http_status=response.status)
                 if response.status != 200:
                     raise _酷匠请求错误(
                         "rate_limited" if response.status == 429 else "http_error",
@@ -206,6 +215,8 @@ async def _请求(
                     if len(raw) + len(chunk) > 酷匠响应大小上限:
                         raise _酷匠请求错误("response_too_large", http_status=200)
                     raw.extend(chunk)
+                if 搜索诊断 is not None:
+                    搜索诊断["stage"] = "validate_response"
                 try:
                     data = json.loads(raw.decode("utf-8-sig"))
                 except (json.JSONDecodeError, UnicodeError) as exc:
@@ -218,6 +229,11 @@ async def _请求(
                 raise
             last = exc
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            if 搜索诊断 is not None:
+                if isinstance(exc, aiohttp.ConnectionTimeoutError):
+                    搜索诊断["stage"] = "connect"
+                if isinstance(exc, (aiohttp.ClientSSLError, aiohttp.ServerFingerprintMismatch)):
+                    raise _酷匠请求错误("tls_error") from None
             last = _酷匠请求错误(
                 "timeout" if isinstance(exc, asyncio.TimeoutError) else "network_error"
             )
@@ -225,7 +241,7 @@ async def _请求(
             退避 = 0.2 * (attempt + 1)
             if 截止时间 is not None:
                 剩余 = 截止时间 - asyncio.get_running_loop().time()
-                if 剩余 <= 退避:
+                if 剩余 < 退避 + 1.0:
                     raise last or _酷匠请求错误("timeout")
             await asyncio.sleep(退避)
     raise last or _酷匠请求错误("network_error")
@@ -553,13 +569,15 @@ async def 搜索小说(
     keyword = str(keyword or "").strip()
     if not keyword:
         return []
-    当前截止 = asyncio.get_running_loop().time() + 10
-    截止时间 = min(当前截止, 截止时间) if 截止时间 is not None else 当前截止
+    循环 = asyncio.get_running_loop()
+    开始 = 循环.time()
+    截止时间 = min(开始 + 10, 截止时间) if 截止时间 is not None else 开始 + 10
+    诊断 = {"stage": "deadline", "attempts": 0, "budget_ms": max(0, round((截止时间 - 开始) * 1000))}
 
     async def 查询(session: aiohttp.ClientSession) -> dict[str, Any]:
         return await _请求(
             session, "/search202107", params={"keyword": keyword},
-            截止时间=截止时间, 单次超时=5,
+            截止时间=截止时间, 单次超时=5, 搜索诊断=诊断,
         )
 
     try:
@@ -595,10 +613,8 @@ async def 搜索小说(
                 }
             )
         return result[: max(1, min(30, int(需要数量 or 20)))]
-    except Exception as exc:
-        logger.debug(
-            "酷匠小说搜索失败：错误类型=%s, category=%s, http_status=%s, code=%s",
-            type(exc).__name__, getattr(exc, "category", "unknown"),
-            getattr(exc, "http_status", None), getattr(exc, "code", None),
-        )
+    except _酷匠请求错误 as exc:
+        诊断.update(category=exc.category, code=exc.code, elapsed_ms=round((循环.time() - 开始) * 1000))
+        exc.diagnostics = 诊断
+        logger.debug("酷匠小说搜索失败：%s", 诊断)
         raise
