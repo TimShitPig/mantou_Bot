@@ -175,20 +175,70 @@ from .帮助网页脚本 import 控制台脚本
                   <button class="msg-btn primary" id="msg-send" type="button" title="Enter 发送 · Ctrl+Enter 换行">发送</button>
                 </div>
               </div>
+              <aside id="msg-group-rail" aria-label="当前群的公告与成员" hidden>
+                <button id="msg-rail-announces" type="button">
+                  <span class="mgr-head">群公告<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 3 7 7-7 7" stroke="currentColor" stroke-width="1.5" fill="none"/></svg></span>
+                  <span id="msg-rail-preview"></span>
+                </button>
+                <div class="mgr-head" id="msg-rail-tools">
+                  <button id="msg-rail-members" type="button">群聊成员 <span id="msg-rail-count"></span></button>
+                  <button id="msg-rail-find" type="button" aria-label="搜索群成员" aria-expanded="false" aria-controls="msg-rail-search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg></button>
+                </div>
+                <div id="msg-rail-search" role="search" hidden>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+                  <input id="msg-rail-keyword" type="search" maxlength="128" autocomplete="off" placeholder="搜索" aria-label="搜索群成员昵称或 OpenID" aria-controls="msg-rail-list">
+                  <button type="button" id="msg-rail-reset" aria-label="清空或关闭搜索">×</button>
+                </div>
+                <div id="msg-rail-scroll">
+                  <div id="msg-rail-list"></div>
+                  <div id="msg-rail-status" role="status"></div>
+                  <button type="button" id="msg-rail-more" hidden>加载更多</button>
+                </div>
+              </aside>
               <div class="msg-group-settings" id="msg-group-settings" hidden>
                 <button class="msg-group-mask" id="msg-group-settings-mask" type="button" aria-label="关闭群聊设置"></button>
                 <aside class="msg-group-drawer" role="dialog" aria-modal="true" aria-labelledby="msg-group-settings-title" tabindex="-1">
-                  <div class="msg-group-drawer-head"><div><strong id="msg-group-settings-title">群信息与设置</strong><small id="msg-group-settings-name"></small></div><button class="msg-group-close" id="msg-group-settings-close" type="button" aria-label="关闭群信息与设置">×</button></div>
-                  <div class="msg-group-tabs" id="msg-group-settings-tabs" role="tablist" aria-label="群聊设置分类"><button type="button" id="msg-group-tab-basic" data-group-tab="basic" class="active" role="tab" aria-selected="true" aria-controls="msg-group-basic">基础设置</button><button type="button" id="msg-group-tab-announces" data-group-tab="announces" role="tab" aria-selected="false" aria-controls="msg-group-announces">群公告</button><button type="button" id="msg-group-tab-members" data-group-tab="members" role="tab" aria-selected="false" aria-controls="msg-group-members">群成员</button><button type="button" id="msg-group-tab-mutes" data-group-tab="mutes" role="tab" aria-selected="false" aria-controls="msg-group-mutes">禁言状态</button><button type="button" id="msg-group-tab-blacklist" data-group-tab="blacklist" role="tab" aria-selected="false" aria-controls="msg-group-blacklist">黑名单</button></div>
+                  <div class="msg-group-drawer-head">
+                    <button type="button" class="msg-group-close" id="msg-group-back" aria-label="返回群聊设置" hidden>‹</button>
+                    <div><strong id="msg-group-settings-title">群聊设置</strong><small id="msg-group-settings-name"></small></div>
+                    <button class="msg-group-close" id="msg-group-settings-close" type="button" aria-label="关闭群聊设置">×</button>
+                  </div>
                   <div class="msg-group-body">
-                    <section class="msg-group-pane" id="msg-group-basic" role="tabpanel" aria-labelledby="msg-group-tab-basic">
-                      <div class="msg-group-summary" id="msg-group-summary"></div><div class="msg-group-status" id="msg-group-basic-status" role="status"></div>
+                    <section class="msg-group-pane" id="msg-group-home" aria-label="群聊设置">
+                      <div class="mg-card msg-group-summary" id="msg-group-summary"></div>
+                      <div class="mg-card mg-preview">
+                        <button type="button" class="mg-row" data-group-page="members">群聊成员<span id="msg-group-total">查看全部成员</span></button>
+                        <div id="msg-group-grid"></div>
+                        <div id="msg-group-grid-status" role="status"></div>
+                      </div>
+                      <h4>资料管理</h4>
+                      <div class="mg-card">
+                        <button type="button" class="mg-row" data-group-page="profile">群资料设置</button>
+                        <button type="button" class="mg-row" data-group-page="basic">群聊备注<span id="msg-group-remark-preview"></span></button>
+                      </div>
+                      <h4>群公告</h4>
+                      <div class="mg-card"><button type="button" class="mg-row" data-group-page="announces" aria-label="查看群公告"><span id="msg-group-announcement-preview">查看群公告</span></button></div>
+                      <h4>群聊管理</h4>
+                      <div class="mg-card">
+                        <label class="mg-row" for="msg-group-ad-enabled">广告拦截<input id="msg-group-ad-enabled" type="checkbox" role="switch" disabled></label>
+                        <button type="button" class="mg-row" data-group-page="mutes">禁言状态</button>
+                        <button type="button" class="mg-row" data-group-page="blacklist">群黑名单</button>
+                        <button type="button" class="mg-row" data-group-page="permissions">机器人权限</button>
+                      </div>
+                      <div class="msg-group-status" id="msg-group-home-status" role="status"></div>
+                      <h4>开放设置</h4>
+                      <div class="mg-card"><button type="button" class="mg-row" data-group-page="approval">加群自动审批</button></div>
+                      <div class="mg-card mg-clear-card"><button type="button" class="mg-row" id="msg-group-clear" aria-haspopup="dialog">删除聊天记录</button></div>
+                    </section>
+                    <section class="msg-group-pane" id="msg-group-profile" aria-label="群资料设置" hidden>
                       <div class="msg-group-profile" aria-label="群资料">
                         <strong class="msg-group-profile-title">群资料</strong>
                         <dl><dt>群简介</dt><dd class="msg-group-profile-memo" id="msg-group-profile-memo">未设置</dd><dt>群分类</dt><dd id="msg-group-profile-class">未设置</dd><dt>群标签</dt><dd class="msg-group-profile-tags" id="msg-group-profile-tags"><span class="msg-group-profile-empty">暂无标签</span></dd>
                           <dt>群主 OpenID</dt><dd id="msg-group-profile-owner">未知</dd><dt>群主 UnionOpenID</dt><dd id="msg-group-profile-owner-union">未知</dd>
                         </dl>
                       </div>
+                    </section>
+                    <section class="msg-group-pane" id="msg-group-permissions" aria-label="机器人权限" hidden>
                       <div class="msg-group-profile msg-group-bot-state" aria-label="机器人群内状态">
                         <strong class="msg-group-profile-title">机器人群内状态</strong>
                         <dl>
@@ -200,18 +250,20 @@ from .帮助网页脚本 import 控制台脚本
                           <dt>@全体成员</dt><dd id="msg-group-bot-at_all_members">未知</dd>
                         </dl>
                       </div>
+                    </section>
+                    <section class="msg-group-pane" id="msg-group-basic" aria-label="群聊备注" hidden>
+                      <div class="msg-group-status" id="msg-group-basic-status" role="status"></div>
                       <label class="msg-group-field">本群备注<input id="msg-group-remark-name" maxlength="128" type="text" placeholder="仅改变本控制台显示的群名" disabled></label>
                       <label class="msg-group-field">群号<input id="msg-group-remark-qq" maxlength="12" inputmode="numeric" type="text" placeholder="用于显示群头像，可留空" disabled></label>
                       <button class="msg-btn primary" id="msg-group-basic-save" type="button" disabled>保存本群设置</button>
-                      <label class="msg-group-toggle"><span>广告拦截<small>只对当前群生效，其他群保持原设置</small></span><input id="msg-group-ad-enabled" type="checkbox" aria-label="当前群广告拦截" disabled></label>
                     </section>
-                    <section class="msg-group-pane" id="msg-group-announces" role="tabpanel" aria-labelledby="msg-group-tab-announces" hidden>
+                    <section class="msg-group-pane" id="msg-group-announces" aria-label="群公告" hidden>
                       <div class="msg-group-tools"><span>群公告与入群须知 · 北京时间</span><button class="msg-btn" id="msg-group-announces-refresh" type="button">刷新</button></div>
                       <div class="msg-group-status" id="msg-group-announces-status" role="status"></div>
                       <div id="msg-group-announces-list"></div>
                       <button class="msg-btn" id="msg-group-announces-more" type="button" hidden>加载更多</button>
                     </section>
-                    <section class="msg-group-pane" id="msg-group-mutes" role="tabpanel" aria-labelledby="msg-group-tab-mutes" hidden>
+                    <section class="msg-group-pane" id="msg-group-mutes" aria-label="禁言状态" hidden>
                       <div class="msg-group-tools"><span>当前群聊的禁言状态</span><button class="msg-btn" id="msg-group-mutes-refresh" type="button">刷新</button></div>
                       <div class="msg-group-status" id="msg-group-mutes-status" role="status">尚未查询</div>
                       <div class="msg-group-mute-card"><h4>全员禁言</h4><strong id="msg-group-mutes-mode">未知状态</strong><small id="msg-group-mutes-checked"></small></div>
@@ -219,14 +271,46 @@ from .帮助网页脚本 import 控制台脚本
                       <div class="msg-group-mute-card"><h4>周期禁言 <small>北京时间</small></h4><div id="msg-group-mutes-recurring"><span class="msg-group-profile-empty">尚未查询</span></div></div>
                       <div class="msg-group-mute-card"><h4>禁言成员 <small id="msg-group-mutes-count"></small></h4><div id="msg-group-mutes-members"><span class="msg-group-profile-empty">尚未查询</span></div></div>
                     </section>
-                    <section class="msg-group-pane" id="msg-group-members" role="tabpanel" aria-labelledby="msg-group-tab-members" hidden>
-                      <div class="msg-group-status" id="msg-group-members-status" role="status"></div>
-                      <div class="msg-group-tools"><label class="msg-group-select-all"><input id="msg-group-members-all" type="checkbox">本页</label><span id="msg-group-members-count">已选 0 / 20</span><button class="msg-btn" id="msg-group-members-refresh" type="button">刷新</button></div>
-                      <div class="msg-group-member-detail" id="msg-group-member-detail" hidden></div><div id="msg-group-members-list"></div>
-                      <div class="msg-group-pagination"><button class="msg-btn" id="msg-group-members-prev" type="button" disabled>上一页</button><span id="msg-group-members-page">第 1 页 · 每页 30 人</span><button class="msg-btn" id="msg-group-members-next" type="button" disabled>下一页</button></div>
-                      <div class="msg-group-batch"><label><input id="msg-group-remove-blacklist" type="checkbox">移除后同时加入本群黑名单</label><button class="msg-btn danger" id="msg-group-members-remove" type="button" disabled>移除选中的成员</button></div>
+                    <section class="msg-group-pane" id="msg-group-members" aria-label="群聊成员" hidden>
+                      <div class="mg-roster">
+                        <div class="mg-search">
+                          <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+                          <input type="search" id="msg-group-members-search" aria-label="搜索群成员昵称或 OpenID" placeholder="搜索" autocomplete="off" maxlength="128">
+                          <button id="msg-group-members-clear" type="button" aria-label="清空搜索" hidden>×</button>
+                        </div>
+                        <div class="mg-roster-tools">
+                          <span class="mg-current">当前群聊</span>
+                          <label class="mg-pick-all"><input type="checkbox" id="msg-group-members-all">全选</label>
+                          <button type="button" id="msg-group-members-refresh">刷新</button>
+                          <button type="button" id="msg-group-members-pick" disabled>移出</button>
+                        </div>
+                        <div class="msg-group-status" id="msg-group-members-status" role="status"></div>
+                        <div class="mg-roster-scroll">
+                          <div id="msg-group-members-list"></div>
+                          <button type="button" id="msg-group-members-next" hidden>加载更多</button>
+                        </div>
+                      </div>
+                      <div class="mg-chosen" aria-label="已选群成员">
+                        <div id="msg-group-members-count" aria-live="polite">已选 0 / 20 人</div>
+                        <div id="msg-group-members-chosen"></div>
+                        <label class="mg-also-block"><input id="msg-group-remove-blacklist" type="checkbox">同时加入本群黑名单</label>
+                        <div class="mg-pick-actions">
+                          <button id="msg-group-members-remove" type="button" disabled>确定</button>
+                          <button id="msg-group-members-cancel" type="button">取消</button>
+                        </div>
+                      </div>
                     </section>
-                    <section class="msg-group-pane" id="msg-group-blacklist" role="tabpanel" aria-labelledby="msg-group-tab-blacklist" hidden>
+                    <section id="msg-group-approval" class="msg-group-pane" aria-label="加群自动审批" hidden>
+                      <div class="msg-group-tools"><span>本群审批策略</span><button class="msg-btn" id="msg-group-approval-refresh" type="button">刷新</button></div>
+                      <p class="msg-approval-hint">机器人须为本群管理员，启用的策略才能生效。白名单人数为估算值。</p>
+                      <div id="msg-group-approval-status" class="msg-group-status" role="status"></div>
+                      <div class="msg-approval-card msg-approval-create">
+                        <label>策略备注<input type="text" id="msg-group-approval-remark" placeholder="选填，最多 255 字" autocomplete="off" disabled></label>
+                        <button class="msg-btn primary" id="msg-group-approval-create" type="button" data-approval-action="create" disabled>新建策略</button>
+                      </div>
+                      <div id="msg-group-approval-list"></div>
+                    </section>
+                    <section class="msg-group-pane" id="msg-group-blacklist" aria-label="群黑名单" hidden>
                       <div class="msg-group-status" id="msg-group-blacklist-status" role="status"></div><p class="msg-group-status">手动添加仅限已离群用户；在群成员可在移除时同时加入黑名单。</p>
                       <div class="msg-group-blacklist-add"><input id="msg-group-blacklist-openid" type="text" maxlength="128" placeholder="输入已离群成员的 OpenID" aria-label="黑名单成员 OpenID" disabled><button class="msg-btn" id="msg-group-blacklist-add" type="button" disabled>添加</button></div>
                       <div class="msg-group-tools"><label class="msg-group-select-all"><input id="msg-group-blacklist-all" type="checkbox">本页</label><span id="msg-group-blacklist-count">已选 0 / 20</span><button class="msg-btn" id="msg-group-blacklist-refresh" type="button">刷新</button></div><div id="msg-group-blacklist-list"></div>
@@ -234,6 +318,7 @@ from .帮助网页脚本 import 控制台脚本
                       <div class="msg-group-batch"><button class="msg-btn" id="msg-group-blacklist-remove" type="button" disabled>解除选中的黑名单</button></div>
                     </section>
                   </div>
+                  <div class="msg-group-member-detail" id="msg-group-member-detail" role="region" aria-label="成员资料" hidden></div>
                 </aside>
               </div>
             </div>

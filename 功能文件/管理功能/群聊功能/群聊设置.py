@@ -122,7 +122,7 @@ def _受控失败(chat_id, appid, stage, status=None, code=None, error_type="res
     else:
         原因, 状态 = "upstream_error", 502
     阶段 = {"announces": "group_announces", "members": "group_members", "member": "group_member", "remove": "group_remove",
-            "blacklist": "group_blacklist_get", "blacklist_op": "group_blacklist_set"}.get(stage, "")
+            "blacklist": "group_blacklist_get", "blacklist_op": "group_blacklist_set"}.get(stage, stage if stage.startswith("group_approval_") else "")
     文案 = 获取QQ官方错误说明(code, 阶段) if code is not None else 获取QQ官方HTTP说明(status)
     结果 = _错误(原因, 文案, 状态, code)
     logger.warning("QQ官方群设置请求失败：stage=%s, group_id=%s, appid=%s, http_status=%s, code=%s, error_type=%s, reason=%s", stage, chat_id, appid, status or "none", code if code is not None else "none", error_type, 原因)
@@ -152,9 +152,10 @@ async def _读取移除响应(响应):
     return json.loads(原文)
 
 
-async def _请求(chat_id, appid, http, stage, method, path, *, params=None, body=None, 权限上下文=None):
+async def _请求(chat_id, appid, http, stage, method, path, *, params=None, body=None, 权限上下文=None, 校验授权=None):
     # 核心、网页、身份核验及群管在实际发送处共用官方额度。
     请求已提交 = False
+    审批操作 = stage.startswith("group_approval_")
     try:
         if stage == "announces" and method == "GET":
             from botpy.http import Route
@@ -183,6 +184,14 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
         if (str(getattr(getattr(http, "_token", None), "app_id", "")) != appid
                 or not str(请求头.get("Authorization", "")).startswith("QQBot ")):
             return _错误("auth_mismatch", "机器人认证状态不匹配", 409)
+        if 审批操作:
+            会话 = getattr(http, "_session", None)
+            访问令牌 = getattr(getattr(http, "_token", None), "access_token", None)
+            if (str(请求头.get("X-Union-Appid") or "") != appid
+                    or not isinstance(访问令牌, str) or not 访问令牌.strip()
+                    or 请求头.get("Authorization") != "QQBot " + 访问令牌
+                    or getattr(http, "is_sandbox", False) or 会话 is None or getattr(会话, "closed", True)):
+                return _错误("auth_mismatch", "机器人认证状态不匹配", 409)
         参数 = {"headers": 请求头, "timeout": aiohttp.ClientTimeout(total=20), "allow_redirects": False}
         if params:
             参数["params"] = params
@@ -194,18 +203,24 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
                 return _错误("identity_unknown", "群成员身份未确认，请刷新资料后重试", 403)
             for 身份 in 权限上下文:
                 群管功能._校验QQ官方固定权限(固定机器人, chat_id, 身份, "remove")
+        if 审批操作 and method != "GET" and (校验授权 is None or not 校验授权()):
+            return _错误("scope_mismatch", "群聊或机器人身份已变更，请重新打开设置", 403)
         请求已提交 = True
         async with http._session.request(method, "https://api.bot.qq.com" + path, **参数) as 响应:
             状态 = 响应.status
+            if 审批操作 and 状态 == 429:
+                return _受控失败(chat_id, appid, stage, 状态)
             数据 = await _读取移除响应(响应) if stage == "remove" else await 响应.json(content_type=None)
         if not isinstance(数据, dict):
             结果 = _受控失败(chat_id, appid, stage, 状态, error_type="invalid_response")
+            if 审批操作 and method != "GET" and 200 <= 状态 < 300:
+                return _审批未确认()
             if stage == "remove" and 200 <= 状态 < 300:
                 return _错误("remove_unconfirmed", "成员移除结果未确认，请刷新成员列表", 502)
             return 结果
         业务码 = _整数错误码(数据)
         if not 200 <= 状态 < 300 or 业务码 is not None:
-            if 消息记录._响应表示群机器人已移除(数据):
+            if not 审批操作 and 消息记录._响应表示群机器人已移除(数据):
                 消息记录._设置群机器人状态(chat_id, "removed", appid, 持久化=True)
             return _受控失败(chat_id, appid, stage, 状态, 业务码)
         return {"ok": True, "data": 数据}
@@ -224,6 +239,8 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
             码 = "11253"
         状态 = int(字段["http_status"]) if 字段["http_status"] else None
         结果 = _受控失败(chat_id, appid, stage, 状态, int(码) if 码 is not None else None, error_type=type(exc).__name__)
+        if 审批操作 and method != "GET" and 请求已提交:
+            return _审批未确认()
         if stage == "remove" and 请求已提交:
             return _错误("remove_unconfirmed", "成员移除结果未确认，请刷新成员列表", 502)
         return 结果
@@ -385,6 +402,120 @@ async def 获取群公告列表(chat_id, appid="", cursor="", limit=10, force=Fa
         return _错误("invalid_limit", "群公告分页参数无效", 400)
     return await _分页读取(chat_id, appid, "announces", "/v2/groups/%s/announces" % chat_id,
                         "announces", cursor, limit, force, 上下文)
+
+
+_审批路径 = "/v2/groups/join_approval_strategy"
+
+
+def _审批未确认():
+    return _错误("approval_unconfirmed", "审批操作结果未确认，请刷新策略后核对", 502)
+
+
+async def _读取群审批策略(chat_id, appid, http):
+    # 官方返回整个机器人的策略。只投影本群匹配的展示字段，未知群号不作关联。
+    策略列表, 已见标识, 已见游标 = [], set(), set()
+    游标 = ""
+    while True:
+        已见游标.add(游标)
+        结果 = await _请求(chat_id, appid, http, "group_approval_list", "GET", _审批路径,
+                       params={"limit": 50, **({"cursor": 游标} if 游标 else {})})
+        if not 结果["ok"]:
+            return 结果
+        数据 = 结果["data"]
+        当页, 游标 = 数据.get("strategies"), 数据.get("next_cursor")
+        # 每个机器人至多 20 条策略，限制异常游标造成的持续请求。
+        if (not isinstance(当页, list) or len(当页) > 50 or not _游标有效(游标)
+                or (游标 and (游标 in 已见游标 or len(已见游标) >= 20))):
+            return _错误("invalid_response", "审批策略分页响应不完整", 502)
+        for 项 in 当页:
+            if not isinstance(项, dict) or not _标识有效(项.get("strategy_id")) or 项["strategy_id"] in 已见标识:
+                return _错误("invalid_response", "审批策略标识无效或重复", 502)
+            已见标识.add(项["strategy_id"])
+            群列表, 群号 = 项.get("group_openids", []), 项.get("group_ids", [])
+            if (not isinstance(群列表, list) or not all(_标识有效(x) for x in 群列表)
+                    or not isinstance(群号, list)):
+                return _错误("invalid_response", "审批策略关联群响应不完整", 502)
+            if chat_id not in 群列表:
+                continue
+            if 项.get("is_enable") not in ("on", "off"):
+                return _错误("invalid_response", "审批策略状态无效", 502)
+            人数 = 项.get("whitelist_user_count")
+            策略列表.append({
+                "strategy_id": 项["strategy_id"], "is_enable": 项["is_enable"],
+                "editable": 群列表 == [chat_id] and not 群号,
+                "remark": 项["remark"][:255] if isinstance(项.get("remark"), str) else "",
+                "whitelist_user_count": 人数 if type(人数) is int and 人数 >= 0 else None,
+                **{字段: _日期(项.get(字段)) for 字段 in ("expire_at", "created_at", "updated_at")},
+            })
+        if not 游标:
+            return {"ok": True, "strategies": 策略列表}
+
+
+async def 获取群审批策略(chat_id, appid="", 上下文=None):
+    通道, 错误 = _通道(chat_id, appid, 上下文)
+    if 错误:
+        return 错误
+    return await _读取群审批策略(chat_id, appid, 通道[1])
+
+
+async def 写入群审批策略(chat_id, appid="", *, 操作, 参数, 校验授权, 上下文=None):
+    标识 = 参数.get("strategy_id")
+    if 操作 == "create":
+        备注 = 参数.get("remark", "")
+        if not isinstance(备注, str) or len(备注) > 255:
+            return _错误("invalid_approval", "审批策略备注不能超过 255 个字", 400)
+        方法, 路径 = "POST", _审批路径
+        请求体 = {"group_openids": [chat_id], "is_enable": "off"}
+        if 备注.strip():
+            请求体["remark"] = 备注.strip()
+    elif 操作 == "update" and _标识有效(标识) and 参数.get("is_enable") in ("on", "off"):
+        方法, 路径 = "PATCH", f"{_审批路径}/{标识}"
+        请求体 = {"is_enable": 参数["is_enable"]}
+    elif 操作 == "whitelist" and _标识有效(标识) and 参数.get("op") in ("add", "del"):
+        号码 = 参数.get("whitelist_users")
+        if (not isinstance(号码, list) or not 1 <= len(号码) <= 10000
+                or not all(isinstance(x, str) and re.fullmatch(r"[1-9][0-9]{0,19}", x) for x in 号码)
+                or len(set(号码)) != len(号码)):
+            return _错误("invalid_whitelist", "请提交 1 至 10000 个不重复的 QQ 号码", 400)
+        方法, 路径 = "POST", f"{_审批路径}/{标识}/whitelist_users"
+        请求体 = {"op": 参数["op"], "whitelist_users": list(号码)}
+    else:
+        return _错误("invalid_approval", "审批策略参数无效", 400)
+    通道, 错误 = _通道(chat_id, appid, 上下文)
+    if 错误:
+        return 错误
+    http = 通道[1]
+    async with _群写入锁.setdefault((appid, chat_id), asyncio.Lock()):
+        if 操作 != "create":
+            # 写入接口只接收策略 ID，不接受群范围，须重新从官方列表确认归属。
+            读取 = await _读取群审批策略(chat_id, appid, http)
+            if not 读取["ok"]:
+                return 读取
+            if not any(x["strategy_id"] == 标识 and x["editable"] for x in 读取["strategies"]):
+                return _错误("approval_readonly", "策略已变更或不属于本群独占策略，请刷新后核对", 409)
+
+        def 授权仍有效():
+            当前, _ = _通道(chat_id, appid, 上下文)
+            return 当前 is not None and 当前[1] is http and 校验授权()
+
+        结果 = await _请求(chat_id, appid, http, "group_approval_" + 操作, 方法, 路径,
+                       body=请求体, 校验授权=授权仍有效)
+        if not 结果["ok"]:
+            return 结果
+        数据 = 结果["data"]
+        if 操作 == "whitelist":
+            人数 = 数据.get("whitelist_user_count")
+            if 数据.get("strategy_id") != 标识 or type(人数) is not int or 人数 < 0:
+                return _审批未确认()
+            return {"ok": True, "strategy_id": 标识, "whitelist_user_count": 人数,
+                    "updated_at": _日期(数据.get("updated_at"))}
+        if 操作 == "create":
+            标识 = 数据.get("strategy_id")
+        if (not _标识有效(标识) or 数据.get("strategy_id", 标识) != 标识
+                or 数据.get("is_enable") != 请求体["is_enable"]):
+            return _审批未确认()
+        return {"ok": True, "strategy_id": 标识, "is_enable": 数据["is_enable"],
+                "expire_at": _日期(数据.get("expire_at"))}
 
 
 async def 获取群成员列表(chat_id, appid="", cursor="", force=False, 上下文=None):

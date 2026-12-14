@@ -5321,6 +5321,10 @@ async def _调用群设置业务(
                 "auth_expired": "机器人登录状态暂时失效，请稍后重试",
                 "rate_limited": "操作过于频繁，请稍后重试",
                 "invalid_response": "群管理响应不完整",
+                "approval_unconfirmed": "审批操作结果未确认，请刷新策略后核对",
+                "approval_readonly": "仅可修改本群独占的审批策略，请刷新后核对",
+                "invalid_approval": "请核对审批策略参数及备注长度（最多 255 字）",
+                "invalid_whitelist": "请提交 1 至 10000 个不重复的 QQ 号码",
                 "remove_unconfirmed": "成员移除结果未确认，请刷新成员列表",
                 "operation_unconfirmed": "黑名单操作结果未确认，请刷新黑名单",
                 "identity_unknown": "群成员身份未确认，请刷新资料后重试",
@@ -5368,6 +5372,31 @@ async def _处理群公告列表(request: web.Request) -> web.Response:
         return _群设置错误(400, "群公告分页参数无效")
     return await _调用群设置业务(
         数据, "获取群公告列表", "群公告读取失败，请稍后再试", cursor=游标, limit=条数, force=强制刷新,
+    )
+
+
+async def _处理群审批策略(request: web.Request) -> web.Response:
+    数据, 错误 = await _读取群设置请求(request, 要求已知=True)
+    if 错误 is not None:
+        return 错误
+    操作 = request.path.rsplit("/", 1)[-1]
+    if 操作 == "group-approval":
+        return await _调用群设置业务(数据, "获取群审批策略", "审批策略读取失败，请稍后再试")
+    字段 = {"create": {"remark"}, "update": {"strategy_id", "is_enable"},
+          "whitelist": {"strategy_id", "op", "whitelist_users"}}.get(操作)
+    if not 字段 or 数据.keys() - 字段 - {"chat_id", "chat_type", "appid"}:
+        return _群设置错误(400, "审批策略操作参数无效")
+
+    def 校验授权():
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+        已知 = 消息记录._读取作用域会话缓存(数据["chat_id"], "group", 数据["appid"])
+        return (isinstance(已知, dict) and 已知.get("chat_type") == "group"
+                and 已知.get("appid") == 数据["appid"] == 获取当前机器人AppID()
+                and 数据["appid"] in 消息记录.获取已配置机器人AppID列表() and _请求已授权(request))
+
+    return await _调用群设置业务(
+        数据, "写入群审批策略", "审批操作失败，请刷新策略后核对", 操作=操作,
+        参数={键: 数据[键] for 键 in 字段 if 键 in 数据}, 校验授权=校验授权,
     )
 
 

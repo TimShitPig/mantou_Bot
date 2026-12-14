@@ -360,7 +360,7 @@
         if (!consoleAppid || consoleEntering) return;
         const next = views[view] ? view : 'dashboard';
         if (groupSettingsState.mutating && next !== activeView) return toast('正在更新本群设置，请稍候');
-        if (next !== 'messages' && activeView === 'messages') { hideMsgCtx(); groupSettingsState.remarkTarget = null; msgModalIds.forEach((id) => setMsgModal(id, false, false)); closeMsgLightbox(); closeComposerMentionPicker(); closeGroupSettings(); stopMsgGroupSnapshots(); }
+        if (next !== 'messages' && activeView === 'messages') { hideMsgCtx(); groupSettingsState.remarkTarget = null; msgModalIds.forEach((id) => setMsgModal(id, false, false)); closeMsgLightbox(); closeComposerMentionPicker(); closeGroupSettings(true); closeGroupRail(); stopMsgGroupSnapshots(); }
         const previousView = activeView;
         if (next !== previousView) { closeMsgHeadMenu(); clearSavedCredential(); }
         setMessagesWorkspace(next === 'messages');
@@ -376,7 +376,7 @@
         $('page-eyebrow').textContent = `${window.msgBotProfile?.username || '机器人'} / ${next === 'dashboard' ? '管理台' : '功能页面'}`;
         if (next !== 'messages' && previousView === 'messages') setMsgMobileChatOpen(false);
         if (next === 'messages') {
-          connectMsgEvents();
+          connectMsgEvents(); syncGroupRail();
           if (previousView !== 'messages') {
             // 离开消息页期间可能错过另一浏览器的清理广播；重新进入时使用新的服务端快照。
             msgState.historyCache.clear(); msgState.realtimeChats.clear();
@@ -3956,7 +3956,7 @@
         if (autoScanAdminTimer) { clearTimeout(autoScanAdminTimer); autoScanAdminTimer = null; }
         if (msgState.chatRenderTimer) { clearTimeout(msgState.chatRenderTimer); msgState.chatRenderTimer = null; }
         if (msgState.chatListScrollTimer) { clearTimeout(msgState.chatListScrollTimer); msgState.chatListScrollTimer = null; }
-        closeGroupSettings(true); groupSettingsState.remarkTarget = null;
+        closeGroupSettings(true); closeGroupRail(); groupSettingsState.remarkTarget = null;
         msgModalIds.forEach((id) => setMsgModal(id, false));
         hideMsgCtx();
         if (msgState.multi) exitMultiMode();
@@ -5099,7 +5099,7 @@
       };
       $('msg-lightbox-close')?.addEventListener('click', () => closeMsgLightbox());
       $('msg-lightbox')?.addEventListener('click', (e) => { if (e.target === $('msg-lightbox') || e.target === $('msg-lightbox-img')) closeMsgLightbox(); });
-      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMsgLightbox(); });
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('msg-lightbox').hidden) { e.preventDefault(); closeMsgLightbox(); } });
       $('msg-mobile-back')?.addEventListener('click', () => {
         releaseMsgBottomFollow($('msg-body'));
         setMsgMobileChatOpen(false);
@@ -5370,7 +5370,7 @@
           msgState.messages = msgState.messages.filter((message) => !msgIsKnownCleared(message, msgState.chatType, msgState.chatId, msgState.chatAppid));
           const hasLocalNewMessages = msgState.messages.length > 0 || msgState.chats.some((chat) => affects(chat.chat_type, chat.chat_id, chat.appid));
           if (scope === 'chat' && payload.conversation_removed === true && Number(payload.remaining_count) === 0 && !hasLocalNewMessages) {
-            stopMsgGroupSnapshots(); closeComposerMentionPicker();
+            stopMsgGroupSnapshots(); closeComposerMentionPicker(); closeGroupRail();
             Object.assign(msgState, {chatId:'', chatType:'group', chatAppid:msgState.selectedAppid, chatRemoved:false, recalledOnly:false,
               messages:[], profiles:{}, historyData:null, historyWindow:null, historyActiveScope:'', renderedChatId:'',
               messageRenderSignature:null, initialScrollChatId:'', botIsAdmin:false, botRole:'',
@@ -5783,6 +5783,7 @@
           closeGroupSettings(true);
         } else updateMsgAdSwitch();
         updateMsgPanSelector();
+        syncGroupRail(false, gNum);
         if (data.group_info && groupSettingsCurrent(groupSettingsState.session)) renderGroupSettingsProfile(groupSettingsState.session, data.group_info);
       };
       const openMsgLightbox = (src) => {
@@ -9395,7 +9396,7 @@
 
       // 群设置只使用打开时捕获的目标；切群、翻页和迟到响应不能改变写入目标。
       const groupSettingsState = {session:null, generation:0, mutating:false, remarkTarget:null};
-      const groupSettingsPage = () => ({rows:[], cursors:[''], index:0, nextCursor:'', selected:new Set(), loading:false, loaded:false, available:true, request:0});
+      const groupSettingsPage = () => ({rows:[], nextCursor:'', selected:new Set(), loading:false, loaded:false, available:true});
       const captureGroupTarget = () => {
         const chatId = String(msgState.chatId || '').trim();
         if (!chatId || msgState.chatType !== 'group') return null;
@@ -9547,7 +9548,6 @@
         return data;
       };
       const groupMemberName = (member) => displayMsgNickname({user_id:member.member_openid, nickname:member.username, nickname_blank:member.nickname_blank}, member, '未提供昵称');
-      const groupMemberRole = (value) => ({owner:'群主',admin:'管理员',administrator:'管理员',member:'成员',normal:'成员'}[String(value || '').toLowerCase()] || '成员');
       const groupMemberAvatar = (member, session) => avatarHtml(safeMediaUrl(String(member.avatar || '')) || avatarUrl(member.member_openid, 'user', session.target.appid), groupMemberName(member));
       const groupSettingsControls = () => {
         const session = groupSettingsState.session;
@@ -9558,12 +9558,17 @@
         const manageable = loaded && settings.can_manage !== false && settings.available !== false;
         $('msg-group-settings-close').disabled = busy;
         $('msg-group-settings-mask').disabled = busy;
-        $('msg-group-settings-tabs').querySelectorAll('button').forEach((node) => { node.disabled = busy; });
+        $('msg-group-back').disabled = busy;
+        $('msg-group-home').querySelectorAll('button').forEach((node) => { node.disabled = busy; });
+        const pick = $('msg-group-grid').querySelector('[data-group-pick]');
+        if (pick) pick.disabled = busy || !manageable || !session.members.available || session.members.loading;
+        syncGroupMemberControls(session, manageable, busy);
+        syncGroupApprovalControls(session, manageable, busy);
         const remarkEditable = loaded && Boolean(settings.remark_editable ?? settings.local_settings_editable ?? settings.editable);
         ['msg-group-remark-name','msg-group-remark-qq','msg-group-basic-save'].forEach((id) => { $(id).disabled = busy || !remarkEditable; });
         $('msg-group-ad-enabled').disabled = busy || !loaded || !settings.ad_editable;
-        ['members','blacklist'].forEach((kind) => {
-          const page = session[kind];
+        {
+          const kind = 'blacklist', page = session.blacklist;
           const canSelect = manageable && page.available && !page.loading && !busy;
           const boxes = $(`msg-group-${kind}-list`).querySelectorAll('input[data-group-select]');
           boxes.forEach((node) => { node.disabled = !canSelect; node.checked = page.selected.has(node.dataset.groupSelect); });
@@ -9576,9 +9581,8 @@
           $(`msg-group-${kind}-next`).disabled = busy || page.loading || !page.nextCursor;
           $(`msg-group-${kind}-refresh`).disabled = busy || page.loading;
           $(`msg-group-${kind}-remove`).disabled = !canSelect || page.selected.size < 1;
-          $(`msg-group-${kind}-page`).textContent = `第 ${page.index + 1} 页 · 每页 ${kind === 'members' ? 30 : 20} 人`;
-        });
-        $('msg-group-remove-blacklist').disabled = !manageable || busy;
+          $('msg-group-blacklist-page').textContent = `第 ${page.index + 1} 页 · 每页 20 人`;
+        }
         $('msg-group-blacklist-openid').disabled = !manageable || busy;
         $('msg-group-blacklist-add').disabled = !manageable || busy;
         $('msg-group-mutes-refresh').disabled = busy || Boolean(session.muteLoading);
@@ -9591,6 +9595,11 @@
         const panel = $('msg-group-settings');
         const previous = groupSettingsState.session?.returnFocus;
         const restoreFocus = !force && !panel.hidden && panel.contains(document.activeElement);
+        syncGroupAnnouncementCards(false); clearGroupApproval(); closeGroupMemberInfo(false);
+        panel.querySelector('.msg-group-drawer').classList.remove('is-picking');
+        $('msg-group-members').classList.remove('is-picking');
+        $('msg-group-members-search').value = '';
+        $('msg-group-members-chosen').replaceChildren(); $('msg-group-grid').replaceChildren();
         groupSettingsState.session = null;
         groupSettingsState.generation += 1;
         $('msg-group-settings').hidden = true;
@@ -9609,72 +9618,383 @@
           else if (!$('page-messages').hidden) $('msg-head-menu-toggle')?.focus({preventScroll:true});
         }
       };
-      const renderGroupSettingsRows = (session, kind) => {
+      const groupMemberRemovable = (member) => member?.bot === false && !member.member_removed
+        && normalizeMsgMemberRole(member.member_role ?? member.role) === 'member';
+      const groupMemberSummary = (member, session) => {
+        const name = groupMemberName(member);
+        const role = normalizeMsgMemberRole(member.member_role ?? member.role);
+        const badge = role === 'owner' ? '群主' : role === 'admin' ? '管理员' : !role ? '身份未知' : '';
+        return `<span class="msg-avatar">${groupMemberAvatar(member, session)}</span><span class="mg-person-name" title="${esc(name)}">${esc(name)}</span>`
+          + (member.bot === true ? '<span class="mg-bot">BOT</span>' : '')
+          + (badge ? `<span class="mg-rank ${esc(role)}">${badge}</span>` : '');
+      };
+      const renderGroupMembers = (session) => {
         if (!groupSettingsCurrent(session)) return;
-        const page = session[kind];
-        $(`msg-group-${kind}-list`).innerHTML = page.rows.length ? page.rows.map((member) => {
-          const id = String(member.member_openid || '');
-          const name = groupMemberName(member);
-          const role = groupMemberRole(member.member_role ?? member.role);
-          const tag = kind === 'members' ? 'button' : 'div';
-          const action = kind === 'members' ? ` type="button" data-group-member-info="${esc(id)}"` : '';
-          return `<div class="msg-group-member"><input type="checkbox" data-group-select="${esc(id)}" aria-label="选择成员 ${esc(name)}"${page.selected.has(id) ? ' checked' : ''}${kind === 'members' && (normalizeMsgMemberRole(member.member_role ?? member.role) !== 'member' || member.bot !== false) ? ' disabled' : ''}><${tag} class="msg-group-member-open"${action}><span class="msg-avatar">${groupMemberAvatar(member, session)}</span><div><strong>${esc(name)}</strong><small>${esc(id)}</small></div>${kind === 'members' && role !== '成员' ? `<span class="msg-group-role">${esc(role)}</span>` : ''}</${tag}></div>`;
-        }).join('') : (page.loaded ? `<div class="msg-empty">${kind === 'members' ? '当前页没有成员' : '本群黑名单为空'}</div>` : '');
+        const page = session.members;
+        const query = (page.keyword || '').trim();
+        const rows = query ? page.rows.filter((member) => groupRosterMatches(member, query)) : page.rows;
+        const search = $('msg-group-members-search');
+        if (search.value !== (page.keyword || '')) search.value = page.keyword || '';
+        $('msg-group-members-clear').hidden = !search.value;
+        const empty = query ? (page.nextCursor ? '已加载的成员中没有匹配项' : '没有找到相关成员') : '暂无群成员';
+        $('msg-group-members-list').innerHTML = rows.length ? rows.map((member) => {
+          const id = esc(member.member_openid);
+          const content = groupMemberSummary(member, session);
+          if (!page.picking) return `<button type="button" class="mg-person" data-group-member-info="${id}">${content}</button>`;
+          return `<label class="mg-person"><input type="checkbox" data-group-select="${id}" disabled>${content}</label>`;
+        }).join('') : (page.loaded && page.available !== false && !page.loading ? `<div class="mg-no-members">${empty}</div>` : '');
+        $('msg-group-members-next').textContent = query ? '加载更多并继续搜索' : '加载更多';
         groupSettingsControls();
       };
-      const loadGroupSettingsPage = async (session, kind, force = false) => {
+      const syncGroupMemberControls = (session, manageable, busy) => {
+        const page = session.members;
+        const enabled = manageable && page.available && !busy && !page.loading;
+        const canPick = enabled && page.picking;
+        const byId = new Map(page.rows.map((member) => [member.member_openid, member]));
+        for (const id of page.selected) if (!groupMemberRemovable(byId.get(id))) page.selected.delete(id);
+        const boxes = $('msg-group-members-list').querySelectorAll('[data-group-select]');
+        let candidates = 0, checked = 0;
+        boxes.forEach((node) => {
+          const id = node.dataset.groupSelect;
+          const eligible = groupMemberRemovable(byId.get(id));
+          node.checked = page.selected.has(id);
+          node.disabled = !canPick || !eligible;
+          if (eligible) candidates++;
+          if (node.checked) checked++;
+        });
+        const all = $('msg-group-members-all');
+        all.disabled = !canPick || !candidates;
+        all.checked = checked > 0 && (checked === candidates || page.selected.size >= 20);
+        all.indeterminate = checked > 0 && !all.checked;
+        $('msg-group-members-next').hidden = !page.nextCursor;
+        $('msg-group-members-next').disabled = $('msg-group-members-refresh').disabled = busy || page.loading;
+        $('msg-group-members-pick').disabled = !enabled;
+        $('msg-group-members-remove').disabled = !canPick || !page.selected.size || page.selected.size > 20;
+        $('msg-group-members-cancel').disabled = busy;
+        $('msg-group-remove-blacklist').disabled = !canPick;
+        $('msg-group-members-count').textContent = `已选 ${page.selected.size} / 20 人`;
+        $('msg-group-members-chosen').innerHTML = Array.from(page.selected, (id) => {
+          const member = byId.get(id);
+          return `<div class="mg-person">${groupMemberSummary(member, session)}<button type="button" data-group-unselect="${esc(id)}" aria-label="取消选择${esc(groupMemberName(member))}"${busy ? ' disabled' : ''}>×</button></div>`;
+        }).join('');
+      };
+      const setGroupMemberPicking = (session, picking) => {
         if (!groupSettingsCurrent(session) || groupSettingsState.mutating) return;
-        const page = session[kind];
-        const request = ++page.request;
-        page.loading = true;
+        const page = session.members;
+        page.picking = Boolean(picking);
+        page.selected.clear();
+        $('msg-group-remove-blacklist').checked = false;
+        $('msg-group-members').classList.toggle('is-picking', page.picking);
+        $('msg-group-settings').querySelector('.msg-group-drawer').classList.toggle('is-picking', page.picking);
+        renderGroupMembers(session);
+        $('msg-group-members-search').focus({preventScroll:true});
+      };
+      const bindGroupMemberPicker = () => {
+        const search = $('msg-group-members-search');
+        const filter = () => {
+          const session = groupSettingsState.session;
+          if (!groupSettingsCurrent(session)) return;
+          session.members.keyword = search.value;
+          $('msg-group-members-list').parentElement.scrollTop = 0;
+          renderGroupMembers(session);
+        };
+        search.addEventListener('input', filter);
+        $('msg-group-members-clear').addEventListener('click', () => { search.value = ''; filter(); search.focus(); });
+        $('msg-group-members-pick').addEventListener('click', () => setGroupMemberPicking(groupSettingsState.session, true));
+        $('msg-group-members-cancel').addEventListener('click', () => setGroupMemberPicking(groupSettingsState.session, false));
+        $('msg-group-members').addEventListener('change', (event) => {
+          const session = groupSettingsState.session, input = event.target;
+          if (!groupSettingsCurrent(session) || !session.members.picking || groupSettingsState.mutating || input.disabled) return;
+          const all = input === $('msg-group-members-all');
+          if (!all && !input.dataset.groupSelect) return;
+          const selected = session.members.selected;
+          const boxes = all ? $('msg-group-members-list').querySelectorAll('[data-group-select]:enabled') : [input];
+          for (const box of boxes) {
+            const id = box.dataset.groupSelect;
+            if (!input.checked) selected.delete(id);
+            else if (!selected.has(id)) {
+              if (selected.size >= 20) { toast('每次最多选择 20 人'); break; }
+              selected.add(id);
+            }
+          }
+          groupSettingsControls();
+        });
+        $('msg-group-members-chosen').addEventListener('click', (event) => {
+          const session = groupSettingsState.session, button = event.target.closest('[data-group-unselect]');
+          if (!button || !groupSettingsCurrent(session) || !session.members.picking || groupSettingsState.mutating) return;
+          session.members.selected.delete(button.dataset.groupUnselect);
+          groupSettingsControls();
+        });
+      };
+      let groupRail = null;
+      const groupRailCurrent = (rail) => Boolean(rail && rail === groupRail && rail.generation === consoleGeneration
+        && activeView === 'messages' && !$('page-messages').hidden && !msgState.chatRemoved
+        && rail.target.appid === consoleAppid && msgGroupSnapshotMatches(captureGroupTarget(), rail.target));
+      const groupRailFor = (target) => groupRailCurrent(groupRail) && msgGroupSnapshotMatches(target, groupRail.target) ? groupRail : null;
+      const getGroupRailPage = (target, kind) => {
+        const page = groupRailFor(target)?.[kind];
+        if (!page?.loaded) return null;
+        return {rows:page.rows.slice(), cursors:new Set(page.cursors), nextCursor:page.nextCursor, loaded:true, available:page.available};
+      };
+      const waitForGroupRailPage = async (target, kind) => {
+        const rail = groupRailFor(target);
+        if (!rail) return null;
+        await rail[kind]?.pending;
+        return groupRailCurrent(rail) ? getGroupRailPage(target, kind) : null;
+      };
+      const renderGroupRail = (rail, kind) => {
+        if (!groupRailCurrent(rail)) return;
+        const page = rail[kind];
+        if (kind === 'announces') {
+          const item = page.rows.find((entry) => entry.pinned === true) || page.rows.find((entry) => entry.type === 'announcement') || page.rows[0];
+          $('msg-rail-preview').textContent = item ? ((item.images?.length ? '【图片】' : '') + String(item.content || '').replace(/\s+/g, ' ').trim() || '查看详情')
+            : (page.error || (page.loaded ? (page.nextCursor ? '查看群公告' : '暂无群公告') : '正在加载…'));
+          return;
+        }
+        const keyword = $('msg-rail-keyword').value.trim();
+        const rows = keyword ? page.rows.filter((member) => groupRosterMatches(member, keyword)) : page.rows;
+        $('msg-rail-list').innerHTML = rows.map((member) => `<button type="button" class="mg-person" data-rail-member="${esc(member.member_openid)}">${groupMemberSummary(member, rail)}</button>`).join('');
+        $('msg-rail-status').textContent = page.error || (page.pending ? '正在加载…' : rows.length ? ''
+          : keyword ? (page.nextCursor ? '已加载的成员中没有匹配项' : '没有找到相关成员') : '暂无群成员');
+        const more = $('msg-rail-more');
+        more.hidden = Boolean(page.pending || (!page.nextCursor && !page.error));
+        more.textContent = page.error ? '重试' : keyword ? '加载更多并继续搜索' : '加载更多';
+      };
+      const updateGroupRailPage = (target, kind, rows, nextCursor, cursors = new Set(['']), available = true) => {
+        const rail = groupRailFor(target);
+        if (!rail || !Array.isArray(rows) || !['members','announces'].includes(kind)) return;
+        rail[kind]?.controller?.abort();
+        rail[kind] = {rows:rows.slice(), nextCursor:nextCursor || '', cursors:new Set(cursors), loaded:true, available};
+        renderGroupRail(rail, kind);
+      };
+      const loadGroupRail = (rail, kind, force = false) => {
+        if (!groupRailCurrent(rail) || rail[kind]?.pending) return;
+        const page = rail[kind] ||= {rows:[], cursors:new Set(), nextCursor:'', loaded:false};
+        const cursor = force ? '' : page.nextCursor;
+        const controller = page.controller = new AbortController();
+        const isCurrent = () => groupRailCurrent(rail) && rail[kind] === page && !controller.signal.aborted;
+        page.error = '';
+        page.pending = api(`message/group-${kind}`, {method:'POST', signal:controller.signal, body:JSON.stringify({
+          ...rail.target, cursor, force, ...(kind === 'announces' ? {limit:10} : {}),
+        })}).then((data) => {
+          if (!isCurrent()) return;
+          if (!msgGroupSnapshotMatches(data, rail.target) || data.available === false || !Array.isArray(data[kind]) || typeof data.next_cursor !== 'string') throw new Error('群资料暂不可用');
+          const cursors = new Set(cursor ? page.cursors : []);
+          cursors.add(cursor);
+          if (data.next_cursor && cursors.has(data.next_cursor)) throw new Error('分页游标重复');
+          let rows = cursor ? page.rows.concat(data[kind]) : data[kind];
+          if (kind === 'members') rows = [...new Map(rows.filter((m) => typeof m?.member_openid === 'string' && m.member_openid.trim()).map((m) => [m.member_openid, m])).values()];
+          Object.assign(page, {rows, cursors, nextCursor:data.next_cursor, loaded:true, available:data.editable !== false});
+        }).catch((error) => {
+          if (!isCurrent()) return;
+          if (error.status === 401) showAuthError(error);
+          page.error = error.data?.reason === 'api_permission' ? '暂未开通接口权限' : kind === 'members' ? '群成员加载失败' : '群公告加载失败，点击查看';
+        }).finally(() => {
+          if (!isCurrent()) return;
+          page.pending = page.controller = null;
+          renderGroupRail(rail, kind);
+        });
+        renderGroupRail(rail, kind);
+      };
+      const closeGroupRail = () => {
+        if (!groupRail) return;
+        const previous = groupRail;
+        groupRail = null;
+        previous.members?.controller?.abort(); previous.announces?.controller?.abort();
+        $('msg-group-rail').hidden = true;
+        $('msg-rail-search').hidden = true; $('msg-rail-tools').hidden = false;
+        $('msg-rail-find').setAttribute('aria-expanded','false');
+        $('msg-rail-keyword').value = '';
+        $('msg-rail-scroll').scrollTop = 0;
+        for (const id of ['msg-rail-list','msg-rail-preview','msg-rail-status','msg-rail-count']) $(id).replaceChildren();
+      };
+      const syncGroupRail = (force = false, count = null) => {
+        const panel = $('msg-group-rail');
+        const target = captureGroupTarget();
+        if (!target || target.appid !== consoleAppid || activeView !== 'messages' || $('page-messages').hidden
+          || msgState.chatRemoved || compactMessageViewport.matches || panel.parentElement.clientWidth < 680) return closeGroupRail();
+        const fresh = !groupRailFor(target);
+        if (fresh) {
+          closeGroupRail();
+          if (document.hidden) return;
+          groupRail = {target, generation:consoleGeneration};
+          panel.hidden = false;
+        }
+        if (fresh || count !== null) {
+          const chat = msgState.chats.find((item) => msgGroupSnapshotMatches(item,target));
+          $('msg-rail-count').textContent = msgKnownGroupMemberCount(count,chat?.member_num,chat?.group_member_num) ?? '';
+        }
+        if (fresh || force) for (const kind of ['members','announces']) loadGroupRail(groupRail, kind, force);
+      };
+      const bindGroupRail = () => {
+        const input = $('msg-rail-keyword');
+        const filter = () => { $('msg-rail-scroll').scrollTop = 0; renderGroupRail(groupRail,'members'); };
+        const search = (open) => {
+          $('msg-rail-tools').hidden = open; $('msg-rail-search').hidden = !open;
+          $('msg-rail-find').setAttribute('aria-expanded',String(open));
+          if (open) input.focus();
+          else { input.value = ''; filter(); $('msg-rail-find').focus(); }
+        };
+        $('msg-rail-find').addEventListener('click', () => search(true));
+        input.addEventListener('input', filter);
+        input.addEventListener('keydown', (event) => { if (event.key === 'Escape') { event.preventDefault(); search(false); } });
+        $('msg-rail-reset').addEventListener('click', () => { if (!input.value) return search(false); input.value = ''; filter(); input.focus(); });
+        $('msg-rail-more').addEventListener('click', () => loadGroupRail(groupRail, 'members'));
+        $('msg-rail-announces').addEventListener('click', () => { if (groupRailCurrent(groupRail)) void openGroupSettings('announces'); });
+        $('msg-rail-members').addEventListener('click', () => { if (groupRailCurrent(groupRail)) void openGroupSettings('members'); });
+        $('msg-rail-list').addEventListener('click', (event) => {
+          const id = event.target.closest('[data-rail-member]')?.dataset.railMember;
+          if (!id || !groupRailCurrent(groupRail)) return;
+          const member = groupRail.members.rows.find((item) => item.member_openid === id);
+          if (member) void openGroupSettings('members', member);
+        });
+        const sync = () => syncGroupRail();
+        if (typeof ResizeObserver === 'function') new ResizeObserver(sync).observe($('msg-group-rail').parentElement);
+        else window.addEventListener('resize', sync);
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+      };
+      const groupRosterMatches = (member, keyword) => {
+        const term = keyword.trim().toLowerCase();
+        return [member.member_openid, groupMemberName(member)].some((text) => String(text || '').toLowerCase().includes(term));
+      };
+      const renderGroupHome = (session) => {
+        if (!groupSettingsCurrent(session)) return;
+        const {target, settings, members, announces} = session;
+        const title = settings?.group_name || session.groupName || session.name;
+        const number = String(settings?.group_qq ?? session.groupQQ ?? '');
+        const count = msgKnownGroupMemberCount(settings?.member_num, session.memberCount);
+        $('msg-group-settings-name').textContent = session.name;
+        $('msg-group-summary').innerHTML = `<span class="msg-chat-avatar">${avatarHtml(avatarUrl(target.chat_id, 'group', target.appid), title)}</span><div><strong>${esc(title)}</strong><small>${/^\d{5,12}$/.test(number) ? esc(number) : '群号未设置'}</small></div>`;
+        $('msg-group-remark-preview').textContent = settings?.remark || '填写备注';
+        $('msg-group-total').textContent = count !== null ? `查看${count}名群成员` : '查看全部成员';
+        const preview = members.rows.slice(0, 14).map((member) => {
+          const name = esc(groupMemberName(member));
+          return `<button type="button" data-group-member-info="${esc(member.member_openid)}" title="${name}"><span class="msg-avatar">${groupMemberAvatar(member,session)}</span><small>${name}</small></button>`;
+        });
+        if (members.loaded && members.available && settings?.can_manage && settings.available !== false && members.rows.length)
+          preview.push('<button type="button" data-group-pick><span class="msg-avatar" aria-hidden="true">−</span><small>移出</small></button>');
+        $('msg-group-grid').innerHTML = preview.join('');
+        $('msg-group-grid-status').textContent = members.loaded ? (members.rows.length ? '' : '暂无群成员') : members.loading ? '正在读取群成员…' : members.error || '';
+        const item = announces.rows.find((row) => row.pinned === true) || announces.rows.find((row) => row.type !== 'instruction') || announces.rows[0];
+        $('msg-group-announcement-preview').textContent = item ? ((item.images?.length ? '【图片】' : '') + (item.content || '').replace(/\s+/g, ' ').trim() || '查看详情') : announces.loaded && !announces.nextCursor ? '暂无群公告' : '查看群公告';
+      };
+      const renderGroupBlacklist = (session) => {
+        if (!groupSettingsCurrent(session)) return;
+        const page = session.blacklist;
+        $('msg-group-blacklist-list').innerHTML = page.rows.length ? page.rows.map((member) => {
+          const id = esc(member.member_openid), name = esc(groupMemberName(member));
+          return `<label class="msg-group-member"><input type="checkbox" data-group-select="${id}" aria-label="选择成员 ${name}"><span class="msg-group-member-open"><span class="msg-avatar">${groupMemberAvatar(member, session)}</span><span><strong>${name}</strong><small>${id}</small></span></span></label>`;
+        }).join('') : (page.loaded ? '<div class="msg-empty">本群黑名单为空</div>' : '');
+        groupSettingsControls();
+      };
+      const loadGroupSettingsPage = async (session, kind, force = false, more = false) => {
+        if (!groupSettingsCurrent(session) || groupSettingsState.mutating || session[kind].loading) return;
+        const page = session[kind], members = kind === 'members';
+        const cursor = members ? (more ? page.nextCursor : '') : page.cursors[page.index] || '';
+        if (more && !cursor) return;
+        page.loading = true; page.error = '';
         groupSettingsMessage(kind, '正在读取当前群资料…');
+        if (members && !page.loaded) renderGroupHome(session);
         groupSettingsControls();
         try {
-          const data = await groupSettingsRequest(session, kind === 'members' ? 'message/group-members' : 'message/group-blacklist', {cursor:page.cursors[page.index] || '', ...(kind === 'blacklist' ? {limit:20} : {}), force});
-          if (!groupSettingsCurrent(session) || page.request !== request) return;
-          if (data.available === false) { page.available = false; throw new Error(data.message || '当前群暂不支持读取此项资料'); }
-          const rows = kind === 'members' ? data.members : data.users;
-          if (!Array.isArray(rows)) throw new Error('群聊资料返回不完整，请重试');
-          const nextCursor = String(data.next_cursor || '');
-          if (nextCursor && page.cursors.slice(0, page.index + 1).includes(nextCursor)) { page.nextCursor = ''; throw new Error('群成员分页游标重复，请刷新后重试'); }
-          page.rows = rows.filter((member) => member && typeof member.member_openid === 'string' && member.member_openid.trim());
-          page.loaded = true;
-          page.available = data.editable !== false && data.available !== false;
-          page.nextCursor = nextCursor;
-          page.selected.clear();
-          groupSettingsMessage(kind, data.message || (session.settings?.can_manage === false ? '当前权限仅允许查看成员资料' : '每次最多选择 20 人；翻页会清空选择'));
-          renderGroupSettingsRows(session, kind);
+          const shared = members && !force && !more ? await waitForGroupRailPage(session.target, kind) : null;
+          if (!groupSettingsCurrent(session)) return;
+          if (shared) Object.assign(page, shared);
+          else {
+            const data = await groupSettingsRequest(session, members ? 'message/group-members' : 'message/group-blacklist', {cursor, ...(!members ? {limit:20} : {}), force});
+            if (!groupSettingsCurrent(session)) return;
+            if (data.available === false) { page.available = false; throw new Error(data.message || '当前群暂不支持读取此项资料'); }
+            const rows = members ? data.members : data.users;
+            if (!msgGroupSnapshotMatches(data, session.target) || !Array.isArray(rows) || typeof data.next_cursor !== 'string') throw new Error('群聊资料返回不完整，请重试');
+            const seen = new Set(members ? (more ? page.cursors : []) : page.cursors.slice(0, page.index));
+            seen.add(cursor);
+            if (data.next_cursor && seen.has(data.next_cursor)) { page.nextCursor = ''; throw new Error('分页游标重复，请刷新后重试'); }
+            const validRows = rows.filter((member) => typeof member?.member_openid === 'string' && member.member_openid.trim());
+            page.rows = more ? page.rows.concat(validRows) : validRows;
+            page.loaded = true; page.available = data.editable !== false; page.nextCursor = data.next_cursor;
+            if (!more) page.selected.clear();
+            if (members) {
+              page.cursors = seen;
+              page.rows = [...new Map(page.rows.map((member) => [member.member_openid,member])).values()];
+              updateGroupRailPage(session.target, kind, page.rows, page.nextCursor, seen, page.available);
+            }
+          }
+          groupSettingsMessage(kind, !page.available || session.settings?.can_manage === false ? '当前权限仅允许查看' : members ? '' : '每次最多选择 20 人，翻页会清空选择');
         } catch (error) {
-          if (!groupSettingsCurrent(session) || page.request !== request) return;
+          if (!groupSettingsCurrent(session)) return;
           if (error.data?.reason === 'api_permission') page.available = false;
           if (error.status === 401) showAuthError(error);
-          groupSettingsMessage(kind, error.message || '读取失败，请稍后重试', true);
+          page.error = error.message || '读取失败，请稍后重试';
+          groupSettingsMessage(kind, page.error, true);
         } finally {
-          if (groupSettingsCurrent(session) && page.request === request) { page.loading = false; groupSettingsControls(); }
+          if (groupSettingsCurrent(session)) {
+            page.loading = false;
+            if (members) { renderGroupHome(session); renderGroupMembers(session); }
+            else renderGroupBlacklist(session);
+          }
         }
       };
       const groupAnnouncementCard = (item) => {
         const card = document.createElement('article');
         card.className = 'msg-group-announce';
-        const addText = (tag, text) => {
+        const add = (parent, tag, cls, text = '') => {
           const node = document.createElement(tag);
-          node.textContent = text; card.append(node);
+          node.className = cls; node.textContent = text; parent.append(node);
           return node;
         };
         const instruction = item.type === 'instruction';
-        addText('strong', instruction ? '入群须知' : '群公告');
-        if (!instruction && item.pinned === true) addText('span', '置顶').className = 'msg-group-profile-tag';
-        if (item.content) addText('p', item.content);
+        const meta = add(card, 'div', 'msg-announce-meta');
+        if (instruction) add(meta, 'strong', 'msg-announce-badge', '入群须知');
+        add(meta, 'span', 'msg-announce-author', item.publisher_name || item.publisher_openid || '发布人未知');
+        add(meta, 'span', 'msg-announce-time', groupMuteDate(item.publish_time));
+        if (!instruction && item.pinned === true) add(meta, 'strong', 'msg-announce-badge', '置顶');
+        if (!instruction && Number.isSafeInteger(item.read_count) && item.read_count >= 0) add(meta, 'span', 'msg-announce-read', `${item.read_count} 人已读`);
+        const body = add(card, 'div', 'msg-announce-content');
+        if (item.content) add(body, 'p', 'msg-announce-copy', item.content);
+        let media;
         for (const src of Array.isArray(item.images) ? item.images : []) {
-          if (typeof src !== 'string' || !/^https:\/\/gdynamic\.qpic\.cn\/[^#\\\s]+$/i.test(src)) continue;
-          const image = document.createElement('img');
-          image.alt = '公告图片'; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer';
-          image.src = src; card.append(image);
+          if (typeof src !== 'string' || src.length > 4096 || !/^https:\/\/gdynamic\.qpic\.cn\/[^#\\\s\x00-\x1f\x7f]+$/i.test(src)) continue;
+          media ??= add(body, 'div', 'msg-announce-images');
+          const zoom = add(media, 'button', 'msg-announce-image');
+          zoom.type = 'button'; zoom.setAttribute('aria-label', `查看公告图片 ${media.childElementCount}`);
+          zoom.addEventListener('click', () => openMsgLightbox(src));
+          const image = add(zoom, 'img', '');
+          image.alt = '公告图片'; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer'; image.src = src;
         }
-        const publisher = item.publisher_name || item.publisher_openid || '发布人未知';
-        const readCount = !instruction && Number.isSafeInteger(item.read_count) && item.read_count >= 0 ? ` · ${item.read_count} 人已读` : '';
-        addText('small', `${publisher} · ${groupMuteDate(item.publish_time)}${readCount}`);
+        const toggle = add(card, 'button', 'msg-announce-toggle', '展开');
+        toggle.type = 'button'; toggle.hidden = !(media?.childElementCount > 1);
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.addEventListener('click', () => {
+          const expanded = card.classList.toggle('is-expanded');
+          toggle.setAttribute('aria-expanded', String(expanded));
+          toggle.textContent = expanded ? '收起' : '展开';
+          if (!expanded) {
+            measureGroupAnnouncement(card);
+            const pane = card.closest('.msg-group-body');
+            if (pane) {
+              const offset = card.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+              if (offset < 0) pane.scrollTop += offset - 12;
+            }
+          }
+        });
         return card;
+      };
+      const measureGroupAnnouncement = (card) => {
+        if (!card.isConnected || card.classList.contains('is-expanded')) return;
+        const copy = card.querySelector('.msg-announce-copy');
+        card.querySelector('.msg-announce-toggle').hidden = !(copy && copy.scrollHeight > copy.clientHeight + 1) && !card.querySelector('.msg-announce-image + .msg-announce-image');
+      };
+      const groupAnnouncementObserver = typeof ResizeObserver === 'function' ? new ResizeObserver((entries) => {
+        for (const entry of entries) measureGroupAnnouncement(entry.target.closest('.msg-group-announce'));
+      }) : null;
+      const syncGroupAnnouncementCards = (active = true) => {
+        groupAnnouncementObserver?.disconnect();
+        if (!active) return;
+        for (const card of $('msg-group-announces-list').children) {
+          const copy = card.querySelector('.msg-announce-copy');
+          if (copy && groupAnnouncementObserver) groupAnnouncementObserver.observe(copy);
+          else measureGroupAnnouncement(card);
+        }
       };
       const loadGroupAnnouncements = async (session, more = false, force = false) => {
         if (!groupSettingsCurrent(session) || groupSettingsState.mutating || session.announces.loading) return;
@@ -9685,20 +10005,30 @@
         groupSettingsMessage('announces', '正在读取群公告…');
         groupSettingsControls();
         try {
-          const data = await groupSettingsRequest(session, 'message/group-announces', {cursor, limit:10, force});
+          const shared = !more && !force ? await waitForGroupRailPage(session.target, 'announces') : null;
           if (!groupSettingsCurrent(session)) return;
-          if (data.available === false) throw new Error(data.message || '当前机器人暂未开通群公告权限');
-          if (!msgGroupSnapshotMatches(data, session.target) || !Array.isArray(data.announces) || typeof data.next_cursor !== 'string') throw new Error('群公告返回不完整，请重试');
-          const cards = data.announces.map(groupAnnouncementCard);
+          let rows;
+          if (shared) { Object.assign(page, shared); rows = page.rows; }
+          else {
+            const data = await groupSettingsRequest(session, 'message/group-announces', {cursor, limit:10, force});
+            if (!groupSettingsCurrent(session)) return;
+            if (data.available === false) throw new Error(data.message || '当前机器人暂未开通群公告权限');
+            if (!msgGroupSnapshotMatches(data, session.target) || !Array.isArray(data.announces) || typeof data.next_cursor !== 'string') throw new Error('群公告返回不完整，请重试');
+            const seen = new Set(more ? page.cursors : []);
+            seen.add(cursor);
+            if (data.next_cursor && seen.has(data.next_cursor)) { page.nextCursor = ''; throw new Error('分页游标重复，请刷新群公告'); }
+            rows = data.announces;
+            page.cursors = seen; page.nextCursor = data.next_cursor;
+            page.rows = more ? page.rows.concat(rows) : rows;
+            page.loaded = true;
+            updateGroupRailPage(session.target, 'announces', page.rows, page.nextCursor, seen);
+          }
           const list = $('msg-group-announces-list');
-          if (!more) { page.cursors.clear(); list.replaceChildren(); }
-          list.append(...cards);
-          page.loaded = true;
-          page.cursors.add(cursor);
-          const repeated = Boolean(data.next_cursor && page.cursors.has(data.next_cursor));
-          page.nextCursor = repeated ? '' : data.next_cursor;
-          const empty = !list.childElementCount && !page.nextCursor;
-          groupSettingsMessage('announces', repeated ? '分页游标重复，请刷新群公告' : empty ? '暂无群公告或入群须知' : '', repeated);
+          if (!more) list.replaceChildren();
+          list.append(...rows.map(groupAnnouncementCard));
+          syncGroupAnnouncementCards(session.tab === 'announces');
+          renderGroupHome(session);
+          groupSettingsMessage('announces', !page.rows.length && !page.nextCursor ? '暂无群公告或入群须知' : '');
         } catch (error) {
           if (!groupSettingsCurrent(session)) return;
           if (error.status === 401) showAuthError(error);
@@ -9707,24 +10037,51 @@
           if (groupSettingsCurrent(session)) { page.loading = false; groupSettingsControls(); }
         }
       };
-      const groupSettingsTabs = ['basic','announces','mutes','members','blacklist'];
+      const closeGroupMemberInfo = (focus = true) => {
+        const session = groupSettingsState.session;
+        const detail = $('msg-group-member-detail');
+        detail.hidden = true; detail.replaceChildren();
+        if (!session) return;
+        ++session.detailRequest;
+        if (focus) {
+          const source = session.detailFocus;
+          (source?.isConnected && source.getClientRects().length ? source : $('msg-group-settings-close')).focus({preventScroll:true});
+        }
+        session.detailFocus = null;
+      };
+      const groupSettingsPages = {home:'群聊设置', profile:'群资料设置', basic:'群聊备注', permissions:'机器人权限', announces:'群公告', mutes:'禁言状态', members:'群聊成员', blacklist:'群黑名单', approval:'加群自动审批'};
       const showGroupSettingsTab = (kind) => {
         const session = groupSettingsState.session;
-        if (!groupSettingsCurrent(session) || groupSettingsState.mutating || !groupSettingsTabs.includes(kind)) return;
-        if (session.tab !== kind) $('msg-group-settings').querySelector('.msg-group-body').scrollTop = 0;
+        if (!groupSettingsCurrent(session) || groupSettingsState.mutating || !Object.hasOwn(groupSettingsPages,kind)) return;
+        const panel = $('msg-group-settings'), body = panel.querySelector('.msg-group-body');
+        if (session.tab === 'home') session.homeScroll = body.scrollTop;
+        closeGroupMemberInfo(false);
+        if (session.members.picking) setGroupMemberPicking(session,false);
         session.tab = kind;
-        $('msg-group-settings-tabs').querySelectorAll('[data-group-tab]').forEach((node) => { const active = node.dataset.groupTab === kind; node.classList.toggle('active', active); node.setAttribute('aria-selected', String(active)); });
-        groupSettingsTabs.forEach((key) => { $(`msg-group-${key}`).hidden = key !== kind; });
+        Object.keys(groupSettingsPages).forEach((key) => { $(`msg-group-${key}`).hidden = key !== kind; });
+        $('msg-group-settings-title').textContent = groupSettingsPages[kind];
+        $('msg-group-back').hidden = $('msg-group-settings-name').hidden = kind === 'home';
+        body.scrollTop = kind === 'home' ? session.homeScroll || 0 : 0;
+        syncGroupAnnouncementCards(kind === 'announces');
         if (kind === 'mutes') void loadMuteStates(false, session);
-        else if (kind === 'announces') { if (!session.announces.loaded) void loadGroupAnnouncements(session); }
-        else if (kind !== 'basic' && !session[kind].loaded && !session[kind].loading) void loadGroupSettingsPage(session, kind);
+        if (kind === 'approval') void loadGroupApproval(session);
+        if (['home','announces'].includes(kind) && !session.announces.loaded) void loadGroupAnnouncements(session);
+        if (['home','members'].includes(kind) && !session.members.loaded) void loadGroupSettingsPage(session,'members');
+        if (kind === 'blacklist' && !session.blacklist.loaded) void loadGroupSettingsPage(session,kind);
+        if (kind === 'members') renderGroupMembers(session);
+        if (kind === 'home') renderGroupHome(session);
+        const back = kind === 'home' ? panel.querySelector(`[data-group-page="${session.fromHome || 'members'}"]`) : $('msg-group-back');
+        back?.focus({preventScroll:true});
       };
-      const openGroupSettings = async () => {
+      const openGroupSettings = async (initial = 'home', member = null) => {
         const target = captureGroupTarget();
         if (!target || msgState.chatRemoved || groupSettingsState.mutating) return;
         closeGroupSettings();
         const current = msgState.chats.find((chat) => String(chat.chat_id || '') === target.chat_id && chat.chat_type === 'group' && String(chat.appid || '') === target.appid);
-        const session = {target, returnFocus:msgFocusReturnTarget(), generation:++groupSettingsState.generation, name:current?.remark || current?.group_name || current?.nickname || target.chat_id, settings:null, profile:{}, profileRevision:0, profileUpdatedAt:0, tab:'', detailRequest:0, announces:{loading:false, loaded:false, cursors:new Set(), nextCursor:''}, members:groupSettingsPage(), blacklist:groupSettingsPage()};
+        const session = {target, returnFocus:msgFocusReturnTarget(), generation:++groupSettingsState.generation, name:current?.remark || current?.group_name || current?.nickname || target.chat_id, settings:null, profile:{}, profileRevision:0, profileUpdatedAt:0, tab:'', detailRequest:0,
+          groupName:current?.group_name, groupQQ:current?.group_qq, memberCount:msgKnownGroupMemberCount(current?.member_num,current?.group_member_num),
+          announces:{loading:false, loaded:false, rows:[], cursors:new Set(), nextCursor:''},
+          members:{...groupSettingsPage(),cursors:new Set(),picking:false,keyword:''}, blacklist:{...groupSettingsPage(),cursors:[''],index:0}};
         groupSettingsState.session = session;
         $('msg-group-settings').hidden = false;
         $('msg-group-settings-open').setAttribute('aria-expanded','true');
@@ -9732,15 +10089,16 @@
         $('msg-group-settings-name').textContent = session.name;
         renderGroupSettingsProfile(session, current || {});
         if (msgState.historyData?.group_info) renderGroupSettingsProfile(session, msgState.historyData.group_info);
-        $('msg-group-summary').innerHTML = `<span class="msg-chat-avatar">${avatarHtml(avatarUrl(target.chat_id, 'group', target.appid), session.name)}</span><div><strong>${esc(session.name)}</strong><small>仅设置当前群聊</small></div>`;
+        groupSettingsMessage('home');
         $('msg-group-remark-name').value = '';
         $('msg-group-remark-qq').value = '';
         $('msg-group-ad-enabled').checked = false;
         $('msg-group-remove-blacklist').checked = false;
         $('msg-group-blacklist-openid').value = '';
         ['basic','members','blacklist'].forEach((kind) => groupSettingsMessage(kind, kind === 'basic' ? '正在读取本群设置…' : ''));
-        showGroupSettingsTab('basic'); groupSettingsControls();
+        showGroupSettingsTab(initial); groupSettingsControls();
         $('msg-group-settings').querySelector('.msg-group-drawer')?.focus({preventScroll:true});
+        if (initial === 'members' && member?.member_openid) void showGroupMemberInfo(member.member_openid);
         try {
           const profileRevision = session.profileRevision;
           const data = await groupSettingsRequest(session, 'message/group-settings');
@@ -9752,12 +10110,12 @@
           $('msg-group-remark-name').value = String(data.remark || '');
           $('msg-group-remark-qq').value = String(data.group_qq || '');
           $('msg-group-ad-enabled').checked = Boolean(data.ad_enabled);
-          $('msg-group-summary').innerHTML = `<span class="msg-chat-avatar">${avatarHtml(avatarUrl(target.chat_id, 'group', target.appid), session.name)}</span><div><strong>${esc(data.group_name || session.name)}</strong><small>${Number.isFinite(Number(data.member_num)) && Number(data.member_num) > 0 ? `${Number(data.member_num)} 位成员 · ` : ''}本群独立设置</small></div>`;
+          renderGroupHome(session);
           groupSettingsMessage('basic', data.message || ((data.remark_editable ?? data.local_settings_editable ?? data.editable) ? '群备注和广告开关仅对本群生效' : '数据库未配置，本地群设置暂未开放保存'));
           groupSettingsControls();
         } catch (error) {
           if (!groupSettingsCurrent(session)) return;
-          groupSettingsMessage('basic', error.message || '本群设置读取失败，请重新打开设置', true);
+          for (const kind of ['basic','home']) groupSettingsMessage(kind, error.message || '本群设置读取失败，请重新打开设置', true);
           groupSettingsControls();
         }
       };
@@ -9785,6 +10143,7 @@
           session.settings = {...session.settings, remark, group_qq:groupQQ};
           session.name = remark || session.settings.group_name || session.target.chat_id;
           $('msg-group-settings-name').textContent = session.name;
+          renderGroupHome(session);
           groupSettingsMessage('basic', '本群设置已保存');
           msgState.historyCache.delete(msgScopeKey('group', session.target.chat_id, session.target.appid));
           void loadMsgChats(true); void loadMsgHistory();
@@ -9794,32 +10153,39 @@
         const session = groupSettingsState.session;
         if (!session || $('msg-group-ad-enabled').disabled) return;
         const enabled = $('msg-group-ad-enabled').checked;
-        await mutateGroupSettings(session, 'basic', async () => {
+        await mutateGroupSettings(session, 'home', async () => {
           try {
             const data = await groupSettingsRequest(session, 'message/group-ad', {action:'set', enabled});
             if (!groupSettingsCurrent(session)) return;
             session.settings.ad_enabled = Boolean(data.enabled);
             msgState.adEnabled = Boolean(data.enabled); msgState.adEditable = Boolean(data.editable); updateMsgAdSwitch();
-            groupSettingsMessage('basic', enabled ? '本群广告拦截已开启' : '本群广告拦截已关闭');
+            groupSettingsMessage('home', enabled ? '本群广告拦截已开启' : '本群广告拦截已关闭');
           } finally { if (groupSettingsCurrent(session)) $('msg-group-ad-enabled').checked = Boolean(session.settings?.ad_enabled); }
         });
       };
-      const showGroupMemberInfo = async (id) => {
+      const showGroupMemberInfo = async (id, source = null) => {
         const session = groupSettingsState.session;
-        if (!groupSettingsCurrent(session) || groupSettingsState.mutating) return;
+        if (!groupSettingsCurrent(session) || groupSettingsState.mutating || session.members.picking) return;
         const request = ++session.detailRequest;
-        const detail = $('msg-group-member-detail'); detail.hidden = false;
-        detail.innerHTML = '<div class="msg-group-status">正在读取成员详情…</div>';
+        session.detailFocus = source;
+        const detail = $('msg-group-member-detail');
+        detail.hidden = false;
+        detail.innerHTML = '<div class="msg-group-detail-head"><strong>成员资料</strong><button class="msg-group-close" type="button" data-group-detail-close aria-label="关闭成员资料">×</button></div><div class="msg-group-detail-content" role="status">正在读取成员资料…</div>';
+        detail.querySelector('button').focus({preventScroll:true});
+        const content = detail.querySelector('.msg-group-detail-content');
         try {
           const data = await groupSettingsRequest(session, 'message/group-member/info', {member_openid:id});
           if (!groupSettingsCurrent(session) || session.detailRequest !== request) return;
           const member = data.member;
-          if (!member || String(member.member_openid || '') !== id) throw new Error('成员资料返回不完整，请重试');
-          const joined = String(member.joined_at || '未提供');
-          detail.innerHTML = `<div class="msg-group-detail-head"><span class="msg-avatar">${groupMemberAvatar(member, session)}</span><strong>${esc(groupMemberName(member))}</strong><button class="msg-group-close" type="button" data-group-detail-close aria-label="关闭成员详情">×</button></div><div class="msg-group-detail-field"><span>身份</span><b>${esc(groupMemberRole(member.member_role ?? member.role))}</b></div><div class="msg-group-detail-field"><span>OpenID</span><b>${esc(id)}</b></div><div class="msg-group-detail-field"><span>加入时间</span><b>${esc(joined)}</b></div>`;
+          if (!msgGroupSnapshotMatches(data, session.target) || !member || member.member_openid !== id) throw new Error('成员资料返回不完整，请重试');
+          const role = normalizeMsgMemberRole(member.member_role ?? member.role);
+          const fields = [['身份', ({owner:'群主',admin:'管理员',member:'成员'}[role] || '未知') + (member.bot === true ? ' · 机器人' : '')],['OpenID', id],['加入时间', member.joined_at ? groupMuteDate(member.joined_at) : '未提供']];
+          content.innerHTML = `<div class="msg-group-detail-head"><span class="msg-avatar">${groupMemberAvatar(member, session)}</span><strong>${esc(groupMemberName(member))}</strong></div>`
+            + fields.map(([label, value]) => `<div class="msg-group-detail-field"><span>${label}</span><b>${esc(value)}</b></div>`).join('');
         } catch (error) {
           if (!groupSettingsCurrent(session) || session.detailRequest !== request) return;
-          detail.innerHTML = `<div class="msg-group-status error">${esc(error.message || '成员详情读取失败')}</div><button class="msg-btn" type="button" data-group-detail-close>关闭详情</button>`;
+          content.textContent = error.message || '成员资料读取失败';
+          if (error.status === 401) showAuthError(error);
         }
       };
       const removeGroupSettingsMembers = async () => {
@@ -9841,7 +10207,8 @@
           session.members.selected = new Set(failed.filter((id) => ids.includes(id)));
           const resultMessage = (data.message || `已移除 ${removed.size} 人${failed.length ? `，${failed.length} 人未移除，已保留选择` : ''}`) + msgRecallResultText(data);
           groupSettingsMessage('members', resultMessage + (session.blacklistPendingIds.length ? `；加入黑名单失败的 OpenID：${session.blacklistPendingIds.join('、')}` : ''), Boolean(failed.length || blacklistFailed.length || data.blacklist_unconfirmed === true));
-          renderGroupSettingsRows(session, 'members');
+          renderGroupHome(session); renderGroupMembers(session);
+          updateGroupRailPage(session.target, 'members', session.members.rows, session.members.nextCursor, session.members.cursors, session.members.available);
           session.blacklist.loaded = false;
           session.blacklist.selected.clear();
           void loadMsgChats(true);
@@ -9863,21 +10230,156 @@
           if (op === 'del') {
             session.blacklist.rows = session.blacklist.rows.filter((member) => !success.has(member.member_openid));
             session.blacklist.selected = new Set(failed.filter((id) => ids.includes(id)));
-            renderGroupSettingsRows(session, 'blacklist');
+            renderGroupBlacklist(session);
           } else if (!failed.length) { $('msg-group-blacklist-openid').value = ''; reload = true; }
           groupSettingsMessage('blacklist', data.message || `已完成 ${success.size} 人${failed.length ? `，${failed.length} 人未完成，已保留待处理对象` : ''}`, Boolean(failed.length));
         });
         if (reload && groupSettingsCurrent(session)) await loadGroupSettingsPage(session, 'blacklist', true);
       };
+      const groupApprovalCurrent = (session) => groupSettingsCurrent(session) && session.tab === 'approval';
+      const clearGroupApproval = () => {
+        $('msg-group-approval-list').replaceChildren();
+        $('msg-group-approval-remark').value = '';
+        groupSettingsMessage('approval');
+      };
+      const syncGroupApprovalControls = (session, manageable, busy) => {
+        const page = session.approval;
+        const locked = busy || !manageable || !page?.loaded || page.loading;
+        $('msg-group-approval-refresh').disabled = busy || Boolean(page?.loading);
+        $('msg-group-approval-create').disabled = $('msg-group-approval-remark').disabled = locked;
+        $('msg-group-approval-list').querySelectorAll('button,textarea').forEach((node) => { node.disabled = locked; });
+      };
+      const groupApprovalCard = (row, index) => {
+        const enabled = row.is_enable === 'on';
+        const count = Number.isSafeInteger(row.whitelist_user_count) && row.whitelist_user_count >= 0 ? `约 ${row.whitelist_user_count} 人` : '人数未知';
+        const card = document.createElement('article');
+        card.className = 'msg-approval-card'; card.dataset.approvalIndex = String(index);
+        card.innerHTML = `<div class="msg-approval-head"><strong>${esc(row.remark || '未命名策略')}</strong><span class="msg-approval-enabled">${enabled ? '已启用' : '已停用'}</span>
+          ${row.editable === true ? `<button class="msg-btn" type="button" data-approval-action="update" disabled>${enabled ? '停用' : '启用'}</button>` : '<span>只读</span>'}</div>
+          <small>策略 ID　${esc(row.strategy_id)}</small><small>白名单${count} · 到期时间 ${esc(groupMuteDate(row.expire_at || ''))}</small>
+          ${row.updated_at ? `<small>最近更新 ${esc(groupMuteDate(row.updated_at))}</small>` : ''}
+          ${row.editable === true ? `<textarea rows="2" aria-label="白名单 QQ 号" placeholder="输入 QQ 号，多个号码用空格、逗号或换行分隔，每次最多 10000 个" autocomplete="off" spellcheck="false" disabled></textarea>
+          <div class="msg-approval-actions"><button type="button" class="msg-btn" data-approval-action="del" disabled>移出白名单</button><button type="button" class="msg-btn primary" data-approval-action="add" disabled>加入白名单</button></div>` : ''}`;
+        return card;
+      };
+      const loadGroupApproval = async (session, force = false, notice = '') => {
+        if (!groupApprovalCurrent(session) || groupSettingsState.mutating) return;
+        if (!session.approval) { clearGroupApproval(); session.approval = {rows:[], loaded:false, loading:false}; }
+        const page = session.approval;
+        if (page.loading || (page.loaded && !force)) return;
+        page.loading = true; page.loaded = false;
+        groupSettingsMessage('approval', `${notice}正在读取审批策略…`); groupSettingsControls();
+        try {
+          const data = await groupSettingsRequest(session, 'message/group-approval');
+          if (!groupApprovalCurrent(session) || page !== session.approval) return;
+          if (data.available === false) throw new Error(data.message || '当前群暂不支持读取审批策略');
+          if (!Array.isArray(data.strategies) || data.strategies.some((row) => !row || typeof row.strategy_id !== 'string' || !row.strategy_id || !['on','off'].includes(row.is_enable))) throw new Error('审批策略返回不完整，请刷新');
+          page.rows = data.strategies;
+          $('msg-group-approval-list').replaceChildren(...page.rows.map(groupApprovalCard));
+          page.loaded = true;
+          groupSettingsMessage('approval', notice || (page.rows.length ? '' : '本群暂无审批策略'));
+        } catch (error) {
+          if (!groupApprovalCurrent(session) || page !== session.approval) return;
+          groupSettingsMessage('approval', notice + (error.message || '读取审批策略失败，请刷新'), true);
+          if (error.status === 401) showAuthError(error);
+        } finally {
+          page.loading = false;
+          if (groupSettingsCurrent(session)) groupSettingsControls();
+        }
+      };
+      const bindGroupApproval = () => {
+        $('msg-group-approval-refresh').addEventListener('click', () => void loadGroupApproval(groupSettingsState.session, true));
+        $('msg-group-approval').addEventListener('click', async (event) => {
+          const button = event.target.closest('[data-approval-action]');
+          const session = groupSettingsState.session;
+          if (!button || button.disabled || !groupApprovalCurrent(session) || groupSettingsState.mutating || !session.approval?.loaded) return;
+          const action = button.dataset.approvalAction;
+          const card = button.closest('[data-approval-index]');
+          const index = card?.dataset.approvalIndex;
+          const row = session.approval.rows[index];
+          let endpoint, payload, prompt, message;
+          if (action === 'create') {
+            const remark = $('msg-group-approval-remark').value.trim();
+            if (Array.from(remark).length > 255) return groupSettingsMessage('approval', '策略备注最多 255 字', true);
+            endpoint = 'create'; payload = remark ? {remark} : {};
+            prompt = `为「${session.name}」新建审批策略？新策略默认停用。`;
+            message = '策略已创建，当前为停用状态。';
+          } else {
+            if (row?.editable !== true) return;
+            const target = `「${session.name}」的策略「${row.remark || row.strategy_id}」`;
+            if (action === 'update') {
+              const enable = row.is_enable === 'off';
+              endpoint = 'update'; payload = {strategy_id:row.strategy_id, is_enable:enable ? 'on' : 'off'};
+              prompt = `确认${enable ? '启用' : '停用'}${target}？${enable ? '机器人须为本群管理员，策略才能生效。' : ''}`;
+              message = enable ? '审批策略已启用' : '审批策略已停用';
+            } else if (action === 'add' || action === 'del') {
+              const users = [...new Set(card.querySelector('textarea').value.trim().split(/[\s,，、]+/).filter(Boolean))];
+              if (!users.length || users.length > 10000 || users.some((id) => !/^[1-9][0-9]{0,19}$/.test(id))) return groupSettingsMessage('approval', '请输入 1 至 10000 个纯数字 QQ 号', true);
+              endpoint = 'whitelist'; payload = {strategy_id:row.strategy_id, op:action, whitelist_users:users};
+              prompt = `确认将 ${users.length} 个 QQ 号${action === 'add' ? '加入' : '移出'}${target}的白名单？`;
+              message = '策略白名单已更新';
+            } else return;
+          }
+          if (!confirm(prompt) || !groupApprovalCurrent(session)) return;
+          let reload = false;
+          await mutateGroupSettings(session, 'approval', async () => {
+            groupSettingsMessage('approval', '正在提交…');
+            const data = await groupSettingsRequest(session, `message/group-approval/${endpoint}`, payload);
+            if (!groupApprovalCurrent(session)) return;
+            if (data.available === false || typeof data.strategy_id !== 'string' || !data.strategy_id || (row && data.strategy_id !== row.strategy_id)
+              || (endpoint === 'whitelist' ? !Number.isSafeInteger(data.whitelist_user_count) || data.whitelist_user_count < 0 : data.is_enable !== (payload.is_enable || 'off'))) throw new Error('操作结果未确认，请刷新策略后核对');
+            if (action === 'create') {
+              $('msg-group-approval-remark').value = ''; reload = true;
+            } else {
+              const input = card.querySelector('textarea');
+              if (action === 'update') { row.is_enable = data.is_enable; row.expire_at = data.expire_at; row.updated_at = ''; }
+              else { row.whitelist_user_count = data.whitelist_user_count; row.updated_at = data.updated_at; }
+              const next = groupApprovalCard(row, index);
+              if (action === 'update') next.querySelector('textarea').value = input.value;
+              card.replaceWith(next); groupSettingsMessage('approval', message);
+            }
+          });
+          if (reload && groupApprovalCurrent(session)) await loadGroupApproval(session, true, message);
+        });
+      };
       const bindGroupSettings = () => {
-        $('msg-group-settings-open').addEventListener('click', openGroupSettings);
+        bindGroupMemberPicker(); bindGroupApproval();
+        $('msg-group-settings-open').addEventListener('click', () => void openGroupSettings());
         $('msg-head-name').addEventListener('click', () => {
           if ($('msg-head-name').disabled) return;
           if ($('msg-group-settings').hidden) void openGroupSettings();
           else closeGroupSettings();
         });
-        ['msg-group-settings-close','msg-group-settings-mask'].forEach((id) => $(id).addEventListener('click', () => closeGroupSettings()));
-        $('msg-group-settings-tabs').addEventListener('click', (event) => { const button = event.target.closest('[data-group-tab]'); if (button) showGroupSettingsTab(button.dataset.groupTab); });
+        const panel = $('msg-group-settings');
+        const back = () => {
+          const session = groupSettingsState.session;
+          if (!groupSettingsCurrent(session) || groupSettingsState.mutating) return;
+          if (!$('msg-group-member-detail').hidden) closeGroupMemberInfo();
+          else if (session.members.picking) setGroupMemberPicking(session,false);
+          else if (session.tab !== 'home') showGroupSettingsTab('home');
+          else closeGroupSettings();
+        };
+        $('msg-group-settings-close').addEventListener('click', () => closeGroupSettings());
+        $('msg-group-settings-mask').addEventListener('click', () => $('msg-group-member-detail').hidden ? closeGroupSettings() : closeGroupMemberInfo());
+        $('msg-group-back').addEventListener('click', back);
+        panel.addEventListener('click', (event) => {
+          const session = groupSettingsState.session;
+          if (!groupSettingsCurrent(session) || groupSettingsState.mutating) return;
+          const button = event.target.closest('button');
+          if (!button || button.disabled) return;
+          if (button.dataset.groupPage || button.hasAttribute('data-group-pick')) {
+            session.fromHome = button.dataset.groupPage || 'members';
+            showGroupSettingsTab(session.fromHome);
+            if (button.hasAttribute('data-group-pick')) setGroupMemberPicking(session, true);
+          } else if (button.dataset.groupMemberInfo) void showGroupMemberInfo(button.dataset.groupMemberInfo, button);
+          else if (button.hasAttribute('data-group-detail-close')) closeGroupMemberInfo();
+          else if (button.id === 'msg-group-clear' && session.tab === 'home' && !msgState.chatRemoved && session.target.appid === consoleAppid) openMsgClear({chatOnly:true});
+        });
+        $('msg-group-members-refresh').addEventListener('click', () => {
+          closeGroupMemberInfo(false);
+          void loadGroupSettingsPage(groupSettingsState.session, 'members', true);
+        });
+        $('msg-group-members-next').addEventListener('click', () => void loadGroupSettingsPage(groupSettingsState.session,'members',false,true));
         $('msg-group-announces-refresh').addEventListener('click', () => void loadGroupAnnouncements(groupSettingsState.session, false, true));
         $('msg-group-announces-more').addEventListener('click', () => void loadGroupAnnouncements(groupSettingsState.session, true));
         $('msg-group-mutes-refresh').addEventListener('click', () => { const session = groupSettingsState.session; if (groupSettingsCurrent(session) && !groupSettingsState.mutating) void loadMuteStates(true, session); });
@@ -9886,8 +10388,8 @@
         $('msg-group-members-remove').addEventListener('click', removeGroupSettingsMembers);
         $('msg-group-blacklist-add').addEventListener('click', () => updateGroupSettingsBlacklist('add'));
         $('msg-group-blacklist-remove').addEventListener('click', () => updateGroupSettingsBlacklist('del'));
-        $('msg-group-member-detail').addEventListener('click', (event) => { if (event.target.closest('[data-group-detail-close]')) { $('msg-group-member-detail').hidden = true; if (groupSettingsState.session) ++groupSettingsState.session.detailRequest; } });
-        ['members','blacklist'].forEach((kind) => {
+        {
+          const kind = 'blacklist';
           $(`msg-group-${kind}-list`).addEventListener('change', (event) => {
             const session = groupSettingsState.session; const id = event.target.dataset.groupSelect;
             if (!groupSettingsCurrent(session) || groupSettingsState.mutating || !id) return;
@@ -9909,20 +10411,19 @@
             const page = session[kind];
             if (direction === 'next') { if (!page.nextCursor) return; page.cursors[page.index + 1] = page.nextCursor; ++page.index; } else { if (page.index < 1) return; --page.index; }
             page.selected.clear(); page.rows = []; page.loaded = false; page.nextCursor = '';
-            session.detailRequest += 1; $('msg-group-member-detail').hidden = true;
-            renderGroupSettingsRows(session, kind); void loadGroupSettingsPage(session, kind);
+            renderGroupBlacklist(session); void loadGroupSettingsPage(session, kind);
           }));
-        });
-        $('msg-group-members-list').addEventListener('click', (event) => { const button = event.target.closest('[data-group-member-info]'); if (button) void showGroupMemberInfo(button.dataset.groupMemberInfo); });
+        }
         document.addEventListener('keydown', (event) => {
-          if ($('msg-group-settings').hidden) return;
-          if (event.key === 'Escape') { event.preventDefault(); closeGroupSettings(); }
+          if (panel.hidden || event.defaultPrevented || !$('msg-lightbox').hidden) return;
+          if (event.key === 'Escape') { event.preventDefault(); back(); return; }
           if (event.key !== 'Tab') return;
-          const focusable = Array.from($('msg-group-settings').querySelectorAll('button:not(:disabled),input:not(:disabled),[tabindex="0"]')).filter((node) => node.getClientRects().length > 0);
+          const scope = $('msg-group-member-detail').hidden ? panel.querySelector('.msg-group-drawer') : $('msg-group-member-detail');
+          const focusable = Array.from(scope.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),[tabindex="0"]')).filter((node) => node.getClientRects().length > 0);
           if (!focusable.length) return;
           const first = focusable[0], last = focusable[focusable.length - 1];
-          if (event.shiftKey && (document.activeElement === first || !$('msg-group-settings').contains(document.activeElement))) { last.focus(); event.preventDefault(); }
-          else if (!event.shiftKey && (document.activeElement === last || !$('msg-group-settings').contains(document.activeElement))) { first.focus(); event.preventDefault(); }
+          if (event.shiftKey && (document.activeElement === first || !scope.contains(document.activeElement) || document.activeElement === scope)) { last.focus(); event.preventDefault(); }
+          else if (!event.shiftKey && (document.activeElement === last || !scope.contains(document.activeElement) || document.activeElement === scope)) { first.focus(); event.preventDefault(); }
         });
       };
 
@@ -10610,7 +11111,7 @@
       $('msg-pan-account-select').addEventListener('change', saveMsgPanSelection);
       $('msg-refresh-info').addEventListener('click', refreshGroupInfo);
       $('msg-remark').addEventListener('click', showRemarkDialog);
-      bindGroupSettings();
+      bindGroupSettings(); bindGroupRail();
       $('msg-raw-copy').addEventListener('click', async () => {
         const button = $('msg-raw-copy');
         const content = $('msg-raw-content').textContent || '';
