@@ -1,3 +1,9 @@
+## v6.1.682
+- **修复番茄搜索一次失败后再也搜不出来**。游客设备（`device_id`）注册成功后会被进程缓存复用；一旦这台设备被服务端按设备维度拉黑，后续所有搜索都返回 HTTP 200 空响应，且不会重新注册。
+- 修复：`异步获取番茄小说搜索页()` 遇到 `reason=empty_body` 时，清掉缓存的游客并重新注册，用新设备重试一次。其他错误（限流、超时、网络）不触发重建，保持原有重试语义。
+- 新增 `_丢弃番茄阅读游客()`；搜索主流程拆为 `_番茄阅读搜索一次()` 以便复用。
+- 实测：人为把缓存 `device_id` 改成无效值后，搜索仍返回 20 本，缓存自动换成新设备。
+
 ## v6.1.680
 - 起点控制台账号卡片补齐**头像、昵称、等级、会员状态、余额**，显示方式与 QQ阅读一致。
 - 数据来源 `/argus/api/v3/user/getaccountpage`（实测账号 509125262）：`UserBasicInfo.NickName` 昵称、`UserBasicInfo.Head` 头像（自动升到 200x200）、`UserBasicInfo.LevelName`/`Level`/`UserGrowth.Growth` 等级成长、`Member.IsMember`/`ExpireTime`/`Title` 会员、`AccountBalance.QdFreeBalance`/`YdFreeBalance`/`Coupon`/`MonthTicket` 余额与券。
@@ -5,7 +11,7 @@
 - 新增 `_解析起点账号资料()`、`_资料缓存`（10 分钟 TTL）、`异步刷新起点账号资料()`；新增 `POST /api/qidian-auth/refresh` 接口与卡片上的「刷新资料」按钮。
 - 说明：起点接口**没有「限免剩余时间」字段**——`Member.ExpireTime` 是会员到期时间（非会员为 0），`AccountBalance.QdFreeBalance`/`YdFreeBalance` 是免费余额。起点新人限免是「账号级额度」而非「书级倒计时」，与 QQ阅读的 VIP 到期时间语义不同，因此按实际字段展示会员到期与免费余额。
 
-## v6.1.680
+## v6.1.679
 - **修复番茄小说搜索间歇性返回空响应**（HTTP 200，0 字节）。根因是单次请求超时只有 4 秒：综合页一次返回约 460 KB，加上游客注册 1–3 秒，慢连接会在读完响应体前被截断，`iter_chunked` 拿不到任何数据，于是判定为 `empty_body`。
 - 修复：
   1. `_番茄阅读搜索JSON()` 单次超时从 `min(4.0, 剩余)` 放宽到 `min(15.0, 剩余)`。

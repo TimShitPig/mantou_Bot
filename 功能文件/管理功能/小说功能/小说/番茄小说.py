@@ -2427,11 +2427,10 @@ def _番茄阅读搜索参数(
     return 参数
 
 
-async def 异步获取番茄小说搜索页(
-    session: Any, 关键词: str, 偏移: int, 每批: int, 截止时间: float,
-    *, 回传参数: str = "", 搜索ID: str = "",
+async def _番茄阅读搜索一次(
+    session: Any, 设备: dict[str, str], 关键词: str, 偏移: int, 每批: int,
+    截止时间: float, 回传参数: str, 搜索ID: str,
 ) -> dict[str, Any]:
-    设备 = await _取得番茄阅读游客(session, 截止时间)
     循环 = asyncio.get_running_loop()
     搜索锁 = _番茄阅读搜索状态[循环].setdefault("search_lock", asyncio.Lock())
     参数 = _番茄阅读搜索参数(设备, 关键词, 偏移, 每批)
@@ -2450,6 +2449,45 @@ async def 异步获取番茄小说搜索页(
                 session, url, _番茄阅读搜索请求头(url), 截止时间, 响应诊断=响应诊断,
             )
     return _解析番茄阅读搜索页(data, 偏移, 响应字节数=响应诊断.get("response_bytes"))
+
+
+def _丢弃番茄阅读游客() -> None:
+    """清掉当前循环缓存的游客，下次搜索会重新注册。
+
+    服务端按设备维度限流：被拉黑的 device_id 会持续返回 HTTP 200 空响应。
+    缓存不清的话，一次命中就再也搜不出来。
+    """
+    try:
+        循环 = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    状态 = _番茄阅读搜索状态.get(循环)
+    if 状态:
+        状态["device"] = None
+        状态["cooldown"] = 0.0
+
+
+async def 异步获取番茄小说搜索页(
+    session: Any, 关键词: str, 偏移: int, 每批: int, 截止时间: float,
+    *, 回传参数: str = "", 搜索ID: str = "",
+) -> dict[str, Any]:
+    设备 = await _取得番茄阅读游客(session, 截止时间)
+    try:
+        return await _番茄阅读搜索一次(
+            session, 设备, 关键词, 偏移, 每批, 截止时间, 回传参数, 搜索ID,
+        )
+    except 番茄小说搜索错误 as 异常:
+        # 空响应是设备被拉黑的典型表现。换一台游客重试一次；仍失败就照常抛出。
+        if 异常.reason != "empty_body":
+            raise
+        _丢弃番茄阅读游客()
+        剩余 = 截止时间 - asyncio.get_running_loop().time()
+        if 剩余 <= 0:
+            raise
+        新设备 = await _取得番茄阅读游客(session, 截止时间)
+        return await _番茄阅读搜索一次(
+            session, 新设备, 关键词, 偏移, 每批, 截止时间, 回传参数, 搜索ID,
+        )
 
 
 def make_url(path: str, query: Dict[str, str], *, host: str = API_HOST) -> str:
