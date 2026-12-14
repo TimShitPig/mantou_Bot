@@ -117,6 +117,11 @@ _MAX_CACHE_BYTES = 256 * 1024 * 1024
 # 实测（《玄鉴仙族》1035420986）短章 6~1655 字共 64 个，正文从 1780 字起，
 # 取 1700 作为分界：既不误伤最短的正文（1780 字），又能圈住全部短章。
 _公告章字数上限 = 1700
+# 短篇章数阈值：全书章数少于此值时，不做「未就绪章」判断。
+# 短篇（1~2 章、几千字）的末章必然「最新 + 短章」，但它就是正文，不能跳过。
+# 实测《一章完》1047396710（1 章 5279 字）、《一章为你，一心为你》1049871776
+# （2 章 904/1125 字）都能正常下载，属于起点「短篇」形态。
+_短篇章数阈值 = 5
 
 # 协议固定密钥：与 App 7.9.484 观测值一致，用于 QDInfo / QDSign 的 3DES。
 _信息KEY = b"0821CAAD409B84020821CAAD"
@@ -448,7 +453,8 @@ class 起点设备:
         return self.qimei
 
 
-def _是未就绪章(meta: Mapping[str, Any], 最大发布时刻: int) -> bool:
+def _是未就绪章(meta: Mapping[str, Any], 最大发布时刻: int,
+                全书章数: int = 0) -> bool:
     """判断是否为「刚发布、服务端内容尚未就绪」的章，直接跳过不请求。
 
     实测三本书的短章逐个请求（2026-12-14）：
@@ -461,7 +467,13 @@ def _是未就绪章(meta: Mapping[str, Any], 最大发布时刻: int) -> bool:
 
     判据：发布时间等于全书最新、且字数低于 ``_公告章字数上限``。
     这类章是作者刚发的公告/说明，服务端还没生成内容；跳过它不影响正文。
+
+    ``全书章数`` 用于排除**短篇**：只有 1~2 章的书，末章必然「最新 + 短章」，
+    但它就是正文本身，不能跳过。实测《一章为你，一心为你》1049871776 两章
+    都是 904/1125 字，都能正常下载。因此章数少于 ``_短篇章数阈值`` 时不做此判断。
     """
+    if 全书章数 and 全书章数 < _短篇章数阈值:
+        return False
     if not 最大发布时刻:
         return False
     try:
@@ -1358,6 +1370,7 @@ class 异步起点客户端:
             raise 起点错误("empty_catalog")
         if len(set(ids)) != len(ids):
             raise 起点错误("duplicate_chapter")
+        bid = str(book_id).strip()
 
         授权 = await self.授权章节(book_id, catalog)
         if not 授权:
@@ -1381,7 +1394,8 @@ class 异步起点客户端:
                         for meta in catalog), default=0)
         未就绪集 = {
             str((meta or {}).get("chapter_id") or "")
-            for meta in catalog if _是未就绪章(meta, 最新时刻)
+            for meta in catalog
+            if _是未就绪章(meta, 最新时刻, len(catalog))
         }
         if 未就绪集:
             logger.info("起点小说跳过未就绪章：书籍编号=%s, 数量=%d",
