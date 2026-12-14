@@ -817,8 +817,10 @@ def _找书平台显示名(平台: str) -> str:
     return "知乎小说" if 平台 == "盐言" else 平台
 
 
-def _格式化找书空结果(平台显示名: str = "") -> str:
-    return f"在{平台显示名}找不到" if 平台显示名 else "找不到"
+def _格式化找书空结果(关键词: str, 平台显示名: str = "") -> str:
+    if not 关键词:
+        return f"{平台显示名}没有找到相关书籍"
+    return f"{平台显示名}没有找到和「{关键词}」相关的书"
 
 
 def _格式化找书等待提示(查询: dict[str, str]) -> str:
@@ -3547,9 +3549,9 @@ def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str, str]:
 def 格式化找书结果(会话: dict[str, Any]) -> str:
     当前页, 页码, 总页 = _获取找书分页(会话)
     平台 = _找书平台显示名(清理文本(会话.get("requested_platform") or ""))
-    if not 当前页:
-        return _格式化找书空结果(平台)
     关键词 = 清理搜索关键词(会话.get("keyword"))
+    if not 当前页:
+        return _格式化找书空结果(关键词, 平台)
     行: list[str] = [f"{平台}找书结果 · {页码}/{总页}"]
     if 关键词:
         行.append(f"关键词：{关键词}")
@@ -3592,9 +3594,9 @@ def 格式化找书结果MD(会话: dict[str, Any]) -> str:
     """每本两行，书名、作者、平台和状态均可点选同一本书。"""
     当前页, 页码, 总页 = _获取找书分页(会话)
     平台 = _找书平台显示名(清理文本(会话.get("requested_platform") or ""))
-    if not 当前页:
-        return _格式化找书空结果(平台)
     关键词 = 清理搜索关键词(会话.get("keyword"))
+    if not 当前页:
+        return _格式化找书空结果(关键词, 平台)
     行: list[str] = [f"**{平台}找书结果 · {页码}/{总页}**"]
     if 关键词:
         行.extend(["", f"关键词：{关键词}"])
@@ -3826,7 +3828,7 @@ async def _开始找书(
             if 正在处理的找书.get(会话键) is not 查询标记:
                 return None
             if 部分平台无匹配:
-                return _格式化找书空结果()
+                return _格式化找书空结果(关键词)
             return f"{_找书平台显示名(指定平台)}搜索失败，请稍后再试"
         if 正在处理的找书.get(会话键) is not 查询标记:
             return None
@@ -3835,7 +3837,7 @@ async def _开始找书(
             f"平台={指定平台 or '全部可用平台'}, 总数={len(结果)}, 会话={会话键}"
         )
         if not 结果:
-            return _格式化找书空结果(_找书平台显示名(指定平台))
+            return _格式化找书空结果(关键词, _找书平台显示名(指定平台))
         会话 = {
             "keyword": 关键词,
             "requested_platform": 指定平台,
