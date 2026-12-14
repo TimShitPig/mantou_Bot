@@ -2451,11 +2451,38 @@ async def _番茄阅读搜索一次(
     return _解析番茄阅读搜索页(data, 偏移, 响应字节数=响应诊断.get("response_bytes"))
 
 
+# 综合页一次返回 300–600 KB，单次请求约 1.8 秒，几乎全花在传输上。
+# 同一关键词在短时间内的重复查询（翻页、连点、多平台聚合重入）没必要重发。
+_番茄阅读页缓存秒数 = 90.0
+_番茄阅读页缓存上限 = 64
+_番茄阅读页缓存: dict[tuple[str, int, int], tuple[float, dict[str, Any]]] = {}
+
+
+def _页缓存取值(关键词: str, 偏移: int, 每批: int) -> dict[str, Any] | None:
+    键 = (关键词, 偏移, 每批)
+    项 = _番茄阅读页缓存.get(键)
+    if 项 is None:
+        return None
+    写入时刻, 数据 = 项
+    if time.monotonic() - 写入时刻 > _番茄阅读页缓存秒数:
+        _番茄阅读页缓存.pop(键, None)
+        return None
+    return 数据
+
+
+def _页缓存写入(关键词: str, 偏移: int, 每批: int, 数据: dict[str, Any]) -> None:
+    if len(_番茄阅读页缓存) >= _番茄阅读页缓存上限:
+        最旧 = sorted(_番茄阅读页缓存.items(), key=lambda kv: kv[1][0])
+        for 键, _ in 最旧[: max(1, _番茄阅读页缓存上限 // 4)]:
+            _番茄阅读页缓存.pop(键, None)
+    _番茄阅读页缓存[(关键词, 偏移, 每批)] = (time.monotonic(), 数据)
+
+
 def _丢弃番茄阅读游客() -> None:
     """清掉当前循环缓存的游客，下次搜索会重新注册。
 
     服务端按设备维度限流：被拉黑的 device_id 会持续返回 HTTP 200 空响应。
-    缓存不清的话，一次命中就再也搜不出来。
+    缓存不清的话，一次命中就再也搜不出来。设备换了，页缓存也跟着失效。
     """
     try:
         循环 = asyncio.get_running_loop()
@@ -2465,15 +2492,20 @@ def _丢弃番茄阅读游客() -> None:
     if 状态:
         状态["device"] = None
         状态["cooldown"] = 0.0
+    _番茄阅读页缓存.clear()
 
 
 async def 异步获取番茄小说搜索页(
     session: Any, 关键词: str, 偏移: int, 每批: int, 截止时间: float,
     *, 回传参数: str = "", 搜索ID: str = "",
 ) -> dict[str, Any]:
+    缓存命中 = _页缓存取值(关键词, 偏移, 每批)
+    if 缓存命中 is not None:
+        return 缓存命中
+
     设备 = await _取得番茄阅读游客(session, 截止时间)
     try:
-        return await _番茄阅读搜索一次(
+        结果 = await _番茄阅读搜索一次(
             session, 设备, 关键词, 偏移, 每批, 截止时间, 回传参数, 搜索ID,
         )
     except 番茄小说搜索错误 as 异常:
@@ -2485,9 +2517,11 @@ async def 异步获取番茄小说搜索页(
         if 剩余 <= 0:
             raise
         新设备 = await _取得番茄阅读游客(session, 截止时间)
-        return await _番茄阅读搜索一次(
+        结果 = await _番茄阅读搜索一次(
             session, 新设备, 关键词, 偏移, 每批, 截止时间, 回传参数, 搜索ID,
         )
+    _页缓存写入(关键词, 偏移, 每批, 结果)
+    return 结果
 
 
 def make_url(path: str, query: Dict[str, str], *, host: str = API_HOST) -> str:
