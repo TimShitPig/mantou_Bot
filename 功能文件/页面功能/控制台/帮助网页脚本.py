@@ -9788,11 +9788,10 @@
         if (!groupSettingsCurrent(session)) return;
         const {target, settings, members, announces} = session;
         const title = settings?.group_name || session.groupName || session.name;
-        const number = String(session.localRemark?.group_qq ?? settings?.group_qq ?? session.groupQQ ?? '');
         const count = msgKnownGroupMemberCount(settings?.member_num, session.memberCount);
         $('msg-group-settings-name').textContent = session.name;
-        $('msg-group-summary').innerHTML = `<span class="msg-chat-avatar">${avatarHtml(avatarUrl(target.chat_id, 'group', target.appid), title)}</span><div><strong>${esc(title)}</strong><small>${/^\d{5,12}$/.test(number) ? esc(number) : '群号未设置'}</small></div>`;
-        $('msg-group-remark-preview').textContent = (session.localRemark?.remark ?? settings?.remark ?? session.initialRemark) || '填写备注';
+        $('msg-group-summary').innerHTML = `<span class="msg-chat-avatar">${avatarHtml(avatarUrl(target.chat_id, 'group', target.appid), title)}</span><div><strong>${esc(title)}</strong><small title="群 OpenID">${esc(target.chat_id)}</small></div>`;
+        $('msg-group-remark-preview').textContent = (session.localRemark ?? settings?.remark ?? session.initialRemark) || '填写备注';
         $('msg-group-total').textContent = count !== null ? `查看${count}名群成员` : '查看全部成员';
         const preview = members.rows.slice(0, 14).map((member) => {
           const name = esc(groupMemberName(member));
@@ -10045,7 +10044,7 @@
         closeMsgHeadMenu(true); closeGroupSettings();
         const current = msgState.chats.find((chat) => String(chat.chat_id || '') === target.chat_id && chat.chat_type === 'group' && String(chat.appid || '') === target.appid);
         const session = {target, returnFocus:msgFocusReturnTarget(), generation:++groupSettingsState.generation, name:current?.remark || current?.group_name || current?.nickname || target.chat_id, settings:null, profile:{}, profileRevision:0, profileUpdatedAt:0, tab:'', detailRequest:0,
-          groupName:current?.group_name, groupQQ:current?.group_qq, initialRemark:current?.remark, memberCount:msgKnownGroupMemberCount(current?.member_num,current?.group_member_num),
+          groupName:current?.group_name, initialRemark:current?.remark, memberCount:msgKnownGroupMemberCount(current?.member_num,current?.group_member_num),
           announces:groupAnnouncementPage(),
           members:{...groupSettingsPage(),cursors:new Set(),picking:false,keyword:''}, blacklist:{...groupSettingsPage(),cursors:[''],index:0}};
         groupSettingsState.session = session;
@@ -10069,7 +10068,7 @@
           if (!groupSettingsCurrent(session)) return;
           session.settings = data;
           renderGroupSettingsProfile(session, data.group_info || data, session.profileRevision !== profileRevision);
-          session.name = (session.localRemark?.remark ?? data.remark) || data.group_name || session.name;
+          session.name = (session.localRemark ?? data.remark) || data.group_name || session.name;
           renderGroupHome(session);
           if (data.message) groupSettingsMessage('home', data.message);
           groupSettingsControls();
@@ -10398,7 +10397,7 @@
         try {
           const data = await groupSettingsRequest(session, 'message/remarks', {action:'get'});
           if (!groupSettingsCurrent(session) || session.tab !== 'home' || groupSettingsState.mutating || activeMsgModal()) return;
-          session.localRemark = data;
+          session.localRemark = data.remark;
           $('msg-remark-name').value = data.remark || '';
           $('msg-remark-qq').value = data.group_qq || '';
           renderGroupHome(session);
@@ -10426,7 +10425,7 @@
             return;
           }
           if (!groupSettingsCurrent(session)) return;
-          session.localRemark = {remark, group_qq:groupQQ};
+          session.localRemark = remark;
           session.name = remark || session.settings?.group_name || session.groupName || session.target.chat_id;
           renderGroupHome(session);
           setMsgModal('msg-remark-modal', false, false);
