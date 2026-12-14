@@ -216,11 +216,20 @@ def _记录冷却(scope, endpoint, headers):
             _状态["cooldowns"][key] = max(until, _状态["cooldowns"].get(key, 0.0))
 
 
+_好友链接端点 = "POST /v2/generate_url_link"
+
+
+def 好友链接冷却中(appid: str) -> bool:
+    """正式环境生成链接前只读现有冷却，不提前扣额。发送时仍由中间件检查。"""
+    with _状态["lock"]:
+        return _状态["cooldowns"].get(("production", appid, _好友链接端点), 0.0) > time.monotonic()
+
+
 def _记录响应(scope, endpoint, response):
     # 分享链接的 HTTP400 也是已确认拒绝；暂缓后续显式生成，不重放本次 POST。
     # 这是本地防连发保护，不推断未公开业务码或官方恢复时间，也不提前读取响应。
     if response.status == 429 or (
-            response.status == 400 and endpoint == "POST /v2/generate_url_link"):
+            response.status == 400 and endpoint == _好友链接端点):
         _记录冷却(scope, endpoint, response.headers)
     if endpoint != "POST /app/getAppAccessToken" or not callable(getattr(response, "json", None)):
         return

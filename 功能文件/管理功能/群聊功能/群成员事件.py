@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 import time
+from collections import OrderedDict
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -11,6 +14,7 @@ import aiohttp
 
 from 功能文件.管理功能.基础功能.基础指令 import 帮助功能
 from 功能文件.管理功能.基础功能.插件运行 import 权限工具
+from 功能文件.管理功能.基础功能.QQ官方 import QQ官方频率限制
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import (
     获取QQ官方错误码, 获取QQ官方异常说明, 提取QQ官方错误字段,
 )
@@ -264,26 +268,33 @@ def 获取欢迎回调内容(文本: str, 配置: Any = None) -> tuple[str, None
     return _获取使用教程内容(配置), None
 
 
-async def _获取好友邀请链接(event: Any) -> str:
-    """使用当前事件的官方认证生成好友链接；群聊附带来源群。"""
+# 同一进程热重载沿用已校验链接和正在生成的请求。私聊没有 callback_data。
+_好友链接上限 = 4096
+_好友链接缓存 = globals().get("_好友链接缓存", OrderedDict())
+_好友链接在途 = globals().get("_好友链接在途", {})
+_好友链接锁 = globals().get("_好友链接锁", threading.Lock())
+
+
+async def _获取好友邀请链接(event: Any, *, 公开菜单: bool = False) -> str:
+    """按正式环境认证 AppID 和实际 callback_data 复用添加机器人链接。"""
     阶段 = "scope"
+    appid = ""
     HTTP状态 = None
 
     def 记录失败(错误: Any = None) -> None:
+        if (HTTP状态 is None and _读取字段(错误, "request_submitted") is False
+                and _读取字段(错误, "reason") == "rate_limited"):
+            # 本地发前拦截没有 HTTP 响应，不重复报告为 QQ 返回 429。
+            return
         字段 = 提取QQ官方错误字段(错误)
         if 字段["code"] is None and isinstance(错误, dict):
             字段["code"] = 获取QQ官方错误码(错误.get("retcode"))
         if HTTP状态 is not None:
             字段["http_status"] = 获取QQ官方错误码(HTTP状态)
-        分类 = "request_failed"
-        if 字段["http_status"] == "400":
-            分类 = "business_rejected"
-        elif (_读取字段(错误, "request_submitted") is False
-              and _读取字段(错误, "reason") == "rate_limited"):
-            分类 = "local_cooldown"
+        分类 = "business_rejected" if 字段["http_status"] == "400" else "request_failed"
         logger.warning(
-            "QQ官方群欢迎好友链接生成失败：stage=%s, category=%s, http_status=%s, code=%s, err_code=%s, reason=%s",
-            阶段, 分类, 字段["http_status"], 字段["code"], 字段["err_code"],
+            "QQ好友链接生成失败：appid=%s, entry=%s, stage=%s, category=%s, http_status=%s, code=%s, err_code=%s, reason=%s",
+            appid, "help" if 公开菜单 else "welcome", 阶段, 分类, 字段["http_status"], 字段["code"], 字段["err_code"],
             获取QQ官方异常说明(字段, "share_link"),
         )
 
@@ -308,14 +319,20 @@ async def _获取好友邀请链接(event: Any) -> str:
         if not re.fullmatch(r"[0-9]{4,32}", appid):
             return ""
 
+        def 身份一致() -> bool:
+            return (not getattr(http, "is_sandbox", False)
+                    and str(getattr(getattr(http, "_token", None), "app_id", "")) == appid
+                    and _读取字段(_读取字段(_读取字段(event, "bot"), "api"), "_http") is http)
+
         async def 请求链接() -> str:
             nonlocal 阶段, HTTP状态
             阶段 = "auth"
             await http.check_session()
             请求头 = dict(getattr(http, "_headers", {}) or {})
-            认证 = 请求头.get("Authorization", "")
-            if (str(getattr(getattr(http, "_token", None), "app_id", "")) != appid
-                    or not isinstance(认证, str) or not 认证.startswith("QQBot ") or not 认证[6:].strip()):
+            访问令牌 = getattr(getattr(http, "_token", None), "access_token", None)
+            if (not 身份一致() or str(请求头.get("X-Union-Appid", "")) != appid
+                    or not isinstance(访问令牌, str) or not 访问令牌.strip()
+                    or 请求头.get("Authorization") != "QQBot " + 访问令牌):
                 return ""
             阶段 = "generate_url_link"
             # SDK request() 会重放连接中断的 POST；底层会话只提交一次。
@@ -357,13 +374,46 @@ async def _获取好友邀请链接(event: Any) -> str:
                 or "?" in 链接 or "#" in 链接
             ):
                 return ""
-            返回AppID = parse_qs(地址.query).get("robot_appid")
+            返回AppID = parse_qs(地址.query, keep_blank_values=True).get("robot_appid")
             if 返回AppID is not None and 返回AppID != [appid]:
                 return ""
             return 链接
 
-        # 总预算也覆盖 SDK 的认证刷新；官方未声明链接寿命，不缓存链接。
-        return await asyncio.wait_for(请求链接(), timeout=5)
+        键 = (appid, 群号 or "")
+        with _好友链接锁:
+            缓存链接 = _好友链接缓存.get(键)
+            if 缓存链接:
+                _好友链接缓存.move_to_end(键)
+                return 缓存链接
+            结果 = _好友链接在途.get(键)
+            首次 = 结果 is None
+            if 首次:
+                if len(_好友链接在途) >= _好友链接上限 or QQ官方频率限制.好友链接冷却中(appid):
+                    return ""
+                结果 = _好友链接在途[键] = Future()
+        if not 首次:
+            # 等待者取消不影响发起者或其他欢迎消息。
+            try:
+                链接 = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(结果)), timeout=5)
+            except asyncio.TimeoutError:
+                return ""
+            return 链接 if 身份一致() else ""
+
+        有效链接 = ""
+        try:
+            链接 = await asyncio.wait_for(请求链接(), timeout=5)
+            if 链接 and 身份一致():
+                有效链接 = 链接
+            return 有效链接
+        finally:
+            with _好友链接锁:
+                if 有效链接:
+                    _好友链接缓存[键] = 有效链接
+                    if len(_好友链接缓存) > _好友链接上限:
+                        _好友链接缓存.popitem(last=False)
+                _好友链接在途.pop(键, None)
+            # 失败或发起者取消时释放全部等待者，仍可发送无链接菜单。
+            结果.set_result(有效链接)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -474,9 +524,10 @@ async def 处理公开帮助入口(event: Any, 命令文本: str, 配置: Any = 
         if len(_公开帮助已处理) >= 512:
             _公开帮助已处理.pop(next(iter(_公开帮助已处理)))
         _公开帮助已处理[键] = 当前
-    好友邀请链接 = await _获取好友邀请链接(event)
+    好友邀请链接 = await _获取好友邀请链接(event, 公开菜单=True)
+    提示 = "点击下方按钮查看小说列表、下载方法或添加机器人。" if 好友邀请链接 else "点击下方按钮查看小说列表和下载方法。"
     await 帮助功能.发送Markdown键盘消息(
-        event, "点击下方按钮查看小说列表、下载方法或添加机器人。",
+        event, 提示,
         获取欢迎键盘(好友邀请链接, 公开菜单=True),
     )
     return True
