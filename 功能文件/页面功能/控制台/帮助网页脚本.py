@@ -4243,6 +4243,16 @@
         return !msgState.search || msgSearchMatches(chat.chat_id) || msgSearchMatches(chat.nickname) || msgSearchMatches(chat.remark)
           || (type === 'group' && (msgSearchMatches(chat.group_qq) || msgSearchMatches(chat.group_name)));
       };
+      // 这些字段只展示 QQ 返回的授权状态，不参与操作权限判定。
+      const groupBotPermissions = ['remove_member','recall_others_message','at_all_members'];
+      const groupBotDisplay = (source) => {
+        const result = {};
+        if (typeof source.bot_role === 'string') result.bot_role = normalizeMsgMemberRole(source.bot_role);
+        if (typeof source.allow_proactive_msg === 'boolean' || source.allow_proactive_msg === null) result.allow_proactive_msg = source.allow_proactive_msg;
+        if (typeof source.recv_msg_setting === 'string') result.recv_msg_setting = source.recv_msg_setting;
+        if (Array.isArray(source.admin_permissions)) result.admin_permissions = source.admin_permissions.filter((item) => groupBotPermissions.includes(item?.permission) && typeof item.group_authorized === 'boolean');
+        return result;
+      };
       const readMsgGroupState = (source = {}) => {
         const explicit = String(source?.membership_status || '').trim().toLowerCase();
         const inGroup = source?.in_group ?? source?.bot_in_group;
@@ -4254,6 +4264,8 @@
         const dismiss = status === 'removed' && origin === 'GROUP_DEL_ROBOT'
           && typeof source?.membership_dismiss === 'boolean' ? source.membership_dismiss : null;
         return {
+          ...(status === 'removed' ? {bot_role:'', admin_permissions:[], allow_proactive_msg:null, recv_msg_setting:''}
+            : status === 'active' ? groupBotDisplay(source) : {}),
           membership_status:status,
           membership_source:origin,
           membership_dismiss:dismiss,
@@ -4266,7 +4278,9 @@
         const previous = readMsgGroupState(current), next = readMsgGroupState(incoming);
         if (!previous) return next || {membership_status:'unknown', membership_source:'', membership_dismiss:null, membership_checked_at:0, membership_revision:0, in_group:null};
         if (!next || next.membership_revision < previous.membership_revision) return previous;
-        if (next.membership_revision === previous.membership_revision && previous.membership_status !== 'unknown') return previous;
+        if (next.membership_revision === previous.membership_revision && previous.membership_status !== 'unknown') {
+          return previous.membership_status === 'active' && next.membership_status === 'active' ? {...previous, ...groupBotDisplay(next)} : previous;
+        }
         return next;
       };
       const syncMsgGroupState = (chatId, incoming = {}, appid = msgState.selectedAppid, currentGroups = null) => {
@@ -4615,7 +4629,6 @@
         autoScanAdminRunning = true;
         const scanAppid = msgState.selectedAppid;
         try {
-          const localAdmins = getLocalAdminGroups();
           const now = Date.now();
           const groupsToScan = (msgState.chats || []).filter((c) => {
             const id = String(c.chat_id || '');
@@ -4645,34 +4658,16 @@
               const previousMembership = readMsgGroupState(group);
               const membership = syncMsgGroupState(chatId, res, target.appid);
               if ((readMsgGroupState(res)?.membership_revision || 0) < membership.membership_revision) continue;
-              const removed = membership.membership_status === 'removed';
-              if (removed) {
+              const viewing = scanRoleToken === Number(msgState.adminRequestToken || 0) && msgMatchesCurrent('group', chatId, target.appid);
+              const isAdmin = syncMsgGroupRole(chatId, target.appid, membership, group, viewing);
+              if (membership.membership_status === 'removed') {
                 membershipChanged = true;
-                if (msgState.chatId === chatId && msgState.chatType === 'group') {
-                  updateMsgHead({chat_name:group.nickname || chatId, group_info:membership});
-                }
-                msgState.adminByChat.set(chatId, false);
-                localAdmins.delete(chatId);
-                await new Promise((r) => setTimeout(r, 1000));
-                continue;
-              }
-              if (membership.membership_status !== 'active') continue;
-              const role = String(res?.bot_role || '').trim().toLowerCase();
-              if (!['owner', 'admin', 'member'].includes(role)) throw new Error('群角色结果不完整');
-              composerMentionPicker.roles.set(JSON.stringify([chatId, target.appid]), role);
-              if (previousMembership?.membership_status !== 'active') membershipChanged = true;
-              const isAdmin = Boolean(res && res.bot_is_admin);
-              msgState.adminByChat.set(chatId, isAdmin);
-              msgState.adminScanFailures.delete(chatId);
-              group.is_admin = isAdmin;
-              if (isAdmin) localAdmins.add(chatId);
-              else localAdmins.delete(chatId);
-              saveLocalAdminGroups(localAdmins);
-              const btn = document.querySelector(`[data-msg-chat="${CSS.escape(chatId)}"] .msg-chat-top strong`);
-              if (btn) btn.classList.toggle('admin', isAdmin);
-              if (msgState.chatId === chatId && msgState.chatType === 'group' && scanRoleToken === Number(msgState.adminRequestToken || 0)) {
-                msgState.botIsAdmin = isAdmin;
-                updateMsgAdminTag();
+                if (viewing) updateMsgHead({chat_name:group.nickname || chatId, group_info:membership});
+              } else if (membership.membership_status === 'active') {
+                if (isAdmin === null) throw new Error('群角色结果不完整');
+                if (previousMembership?.membership_status !== 'active') membershipChanged = true;
+                const btn = document.querySelector(`[data-msg-chat="${CSS.escape(chatId)}"] .msg-chat-top strong`);
+                if (btn) btn.classList.toggle('admin', isAdmin);
               }
             } catch (_) {
               // 接口短暂失败时保留旧颜色，冷却后允许再次尝试，避免永久停留在黑色。
@@ -8756,22 +8751,44 @@
         }
         if (isNewEvent && followLatest) markMsgRead(chatId, true, chatType, eventAppid);
       };
+      // 状态推送、角色快照和后台扫描共用当前作用域的角色投影，推送不触发额外查询。
+      const syncMsgGroupRole = (chatId, appid, membership, chat, updateCurrent = true) => {
+        if (!appid || appid !== msgState.selectedAppid) return null;
+        const removed = membership.membership_status === 'removed';
+        const role = removed ? '' : membership.bot_role;
+        if (!removed && (membership.membership_status !== 'active' || !['owner','admin','member'].includes(role))) return null;
+        const isAdmin = role === 'owner' || role === 'admin';
+        const key = JSON.stringify([chatId, appid]);
+        if (removed) composerMentionPicker.roles.delete(key);
+        else composerMentionPicker.roles.set(key, role);
+        msgState.adminByChat.set(chatId, isAdmin);
+        msgState.adminScanFailures.delete(chatId);
+        if (chat) chat.is_admin = isAdmin;
+        const localAdmins = getLocalAdminGroups();
+        if (localAdmins.has(chatId) !== isAdmin) {
+          if (isAdmin) localAdmins.add(chatId);
+          else localAdmins.delete(chatId);
+          saveLocalAdminGroups(localAdmins);
+        }
+        if (updateCurrent && msgMatchesCurrent('group', chatId, appid)) {
+          const changed = msgState.botRole !== role || msgState.botIsAdmin !== isAdmin;
+          msgState.botRole = role;
+          msgState.botIsAdmin = isAdmin;
+          updateMsgAdminTag();
+          if (changed) rerenderMsgRoleTags();
+        }
+        return isAdmin;
+      };
       const applyMsgGroupStatus = (payload) => {
         if (!msgInSelectedBot(payload) || (payload.chat_type && payload.chat_type !== 'group')) return;
-        const chatId = String(payload?.chat_id || '').trim();
-        if (!chatId) return;
-        const membership = syncMsgGroupState(chatId, payload, payload.appid);
-        if ((readMsgGroupState(payload)?.membership_revision || 0) < membership.membership_revision) return;
-        const removed = membership.membership_status === 'removed';
-        if (removed) {
-          const localAdmins = getLocalAdminGroups();
-          localAdmins.delete(chatId);
-          saveLocalAdminGroups(localAdmins);
-          msgState.adminByChat.set(chatId, false);
-        }
-        if (msgState.chatId === chatId && msgState.chatType === 'group') {
-          updateMsgHead({chat_name:(msgState.chats.find((chat) => String(chat.chat_id || '') === chatId && chat.chat_type === 'group')?.nickname || chatId), group_info:membership});
-        }
+        const chatId = String(payload.chat_id || '').trim(), appid = String(payload.appid || '').trim();
+        const incoming = readMsgGroupState(payload);
+        if (!chatId || !incoming || (payload.group_openid && String(payload.group_openid) !== chatId)) return;
+        const membership = syncMsgGroupState(chatId, payload, appid);
+        if (incoming.membership_revision < membership.membership_revision || incoming.membership_status !== membership.membership_status) return;
+        const current = msgState.chats.find((chat) => String(chat.chat_id || '') === chatId && chat.chat_type === 'group' && msgInSelectedBot(chat));
+        syncMsgGroupRole(chatId, appid, membership, current);
+        if (msgMatchesCurrent('group', chatId, appid)) updateMsgHead({chat_name:current?.nickname || chatId, group_info:membership});
         renderMsgChats({chats:msgState.chats});
       };
       const applyMsgGroupInfo = (payload) => {
@@ -9224,36 +9241,11 @@
           const previousMembership = msgState.chats.find((chat) => String(chat.chat_id || '') === requestChatId && chat.chat_type === 'group' && String(chat.appid || '') === target.appid)?.membership_status;
           const membership = syncMsgGroupState(requestChatId, data, target.appid);
           if ((readMsgGroupState(data)?.membership_revision || 0) < membership.membership_revision) return;
-          const removed = membership.membership_status === 'removed';
           const current = msgState.chats.find((chat) => String(chat.chat_id || '') === requestChatId
             && chat.chat_type === 'group' && String(chat.appid || '').trim() === target.appid);
+          const isAdmin = syncMsgGroupRole(requestChatId, target.appid, membership, current);
           updateMsgHead({chat_name:current?.nickname || requestChatId, group_info:membership});
-          if (removed) {
-            const roleChanged = msgState.botRole !== '' || msgState.botIsAdmin;
-            msgState.botRole = '';
-            msgState.botIsAdmin = false;
-            msgState.adminByChat.set(requestChatId, false);
-            renderMsgChats({chats:msgState.chats});
-            if (roleChanged) rerenderMsgRoleTags();
-            return;
-          }
-          if (membership.membership_status !== 'active') return;
-          const role = normalizeMsgMemberRole(data.bot_role);
-          if (!role) return;
-          const roleChanged = msgState.botRole !== role || msgState.botIsAdmin !== (role === 'owner' || role === 'admin');
-          msgState.botRole = role;
-          composerMentionPicker.roles.set(JSON.stringify([requestChatId, target.appid]), role);
-          const isAdmin = role === 'owner' || role === 'admin';
-          msgState.adminByChat.set(requestChatId, isAdmin);
-          msgState.adminScanFailures.delete(requestChatId);
-          const localAdmins = getLocalAdminGroups();
-          if (isAdmin) localAdmins.add(requestChatId);
-          else localAdmins.delete(requestChatId);
-          saveLocalAdminGroups(localAdmins);
-          msgState.botIsAdmin = isAdmin;
-          if (current) current.is_admin = isAdmin;
-          updateMsgAdminTag();
-          if (roleChanged) rerenderMsgRoleTags();
+          renderGroupSettingsProfile(groupSettingsState.session, data, true);
           if (previousMembership !== membership.membership_status) renderMsgChats({chats:msgState.chats});
           if (isAdmin) void loadMuteStates();
         });
@@ -9412,7 +9404,17 @@
         return Object.freeze({chat_id:chatId, chat_type:'group', appid});
       };
       const groupSettingsCurrent = (session) => Boolean(session && groupSettingsState.session === session && session.generation === groupSettingsState.generation && msgState.chatType === 'group' && msgState.chatId === session.target.chat_id && (!session.target.appid || captureGroupTarget()?.appid === session.target.appid) && !$('msg-group-settings').hidden);
-      const groupProfileFields = ['group_finger_memo','group_class_text','group_tags'];
+      const groupProfileFields = ['group_finger_memo','group_class_text','group_tags','owner_openid','owner_union_openid'];
+      const renderGroupBotStatus = (state) => {
+        $('msg-group-bot-role').textContent = {owner:'群主',admin:'管理员',member:'普通成员'}[state.bot_role] || '未知';
+        $('msg-group-bot-proactive').textContent = state.allow_proactive_msg === true ? '允许' : state.allow_proactive_msg === false ? '不允许' : '未知';
+        const receive = {all:'全部消息',only_mention:'仅 @机器人',mention_and_context:'@机器人及上下文'};
+        $('msg-group-bot-recv').textContent = Object.hasOwn(receive, state.recv_msg_setting) ? receive[state.recv_msg_setting] : '未知';
+        groupBotPermissions.forEach((permission) => {
+          const authorized = state.admin_permissions?.find((item) => item.permission === permission)?.group_authorized;
+          $(`msg-group-bot-${permission}`).textContent = authorized === true ? '已授权' : authorized === false ? '未授权' : '未知';
+        });
+      };
       const decodeGroupProfileText = (value) => {
         const text = String(value || '');
         if (!text.includes('&')) return text;
@@ -9425,6 +9427,9 @@
       const clearGroupSettingsProfile = () => {
         $('msg-group-profile-memo').textContent = '未设置';
         $('msg-group-profile-class').textContent = '未设置';
+        $('msg-group-profile-owner').textContent = '未知';
+        $('msg-group-profile-owner-union').textContent = '未知';
+        renderGroupBotStatus({});
         const placeholder = document.createElement('span');
         placeholder.className = 'msg-group-profile-empty'; placeholder.textContent = '暂无标签';
         $('msg-group-profile-tags').replaceChildren(placeholder);
@@ -9433,6 +9438,23 @@
         if (!groupSettingsCurrent(session) || !info || typeof info !== 'object') return;
         const chatId = String(info.chat_id || info.group_openid || '');
         if ((chatId && chatId !== session.target.chat_id) || (session.target.appid && info.appid && String(info.appid) !== session.target.appid)) return;
+        const membership = readMsgGroupState(info);
+        const revision = membership?.membership_revision || Number(info.membership_revision || 0);
+        const previous = session.botRevision || 0;
+        if (membership?.membership_status === 'removed' && revision >= previous) {
+          session.botState = {};
+          session.botRevision = revision;
+          session.botRemoved = true;
+          renderGroupBotStatus(session.botState);
+        } else if (revision >= previous && (!session.botRemoved || (revision > previous && membership?.membership_status === 'active'))) {
+          const fields = groupBotDisplay(info);
+          if (Object.keys(fields).length) {
+            session.botState = revision > previous ? fields : {...session.botState, ...fields};
+            session.botRevision = revision;
+            session.botRemoved = false;
+            renderGroupBotStatus(session.botState);
+          }
+        }
         const updatedAt = Number(info.updated_at || info.group_info_updated_at || 0);
         if (updatedAt && session.profileUpdatedAt > updatedAt) return;
         const profile = session.profile || (session.profile = {});
@@ -9451,6 +9473,8 @@
         const category = decodeGroupProfileText(profile.group_class_text);
         $('msg-group-profile-memo').textContent = memo.trim() ? memo : '未设置';
         $('msg-group-profile-class').textContent = category.trim() ? category : '未设置';
+        $('msg-group-profile-owner').textContent = profile.owner_openid?.trim() || '未知';
+        $('msg-group-profile-owner-union').textContent = profile.owner_union_openid?.trim() || '未知';
         const tags = Array.isArray(profile.group_tags) ? profile.group_tags.map(decodeGroupProfileText).filter((tag) => tag.trim()) : [];
         const nodes = tags.map((tag) => {
           const node = document.createElement('span');
@@ -9558,6 +9582,9 @@
         $('msg-group-blacklist-openid').disabled = !manageable || busy;
         $('msg-group-blacklist-add').disabled = !manageable || busy;
         $('msg-group-mutes-refresh').disabled = busy || Boolean(session.muteLoading);
+        $('msg-group-announces-refresh').disabled = busy || session.announces.loading;
+        $('msg-group-announces-more').disabled = busy || session.announces.loading;
+        $('msg-group-announces-more').hidden = !session.announces.nextCursor;
       };
       const closeGroupSettings = (force = false) => {
         if (groupSettingsState.mutating && !force) return;
@@ -9571,6 +9598,9 @@
         $('msg-head-name').setAttribute('aria-expanded','false');
         clearGroupSettingsProfile();
         clearGroupMuteStates();
+        $('msg-group-announces-list').replaceChildren();
+        $('msg-group-announces-more').hidden = true;
+        groupSettingsMessage('announces');
         $('msg-group-member-detail').hidden = true;
         ['members','blacklist'].forEach((kind) => { $(`msg-group-${kind}-list`).innerHTML = ''; });
         if (restoreFocus) {
@@ -9623,21 +9653,78 @@
           if (groupSettingsCurrent(session) && page.request === request) { page.loading = false; groupSettingsControls(); }
         }
       };
+      const groupAnnouncementCard = (item) => {
+        const card = document.createElement('article');
+        card.className = 'msg-group-announce';
+        const addText = (tag, text) => {
+          const node = document.createElement(tag);
+          node.textContent = text; card.append(node);
+          return node;
+        };
+        const instruction = item.type === 'instruction';
+        addText('strong', instruction ? '入群须知' : '群公告');
+        if (!instruction && item.pinned === true) addText('span', '置顶').className = 'msg-group-profile-tag';
+        if (item.content) addText('p', item.content);
+        for (const src of Array.isArray(item.images) ? item.images : []) {
+          if (typeof src !== 'string' || !/^https:\/\/gdynamic\.qpic\.cn\/[^#\\\s]+$/i.test(src)) continue;
+          const image = document.createElement('img');
+          image.alt = '公告图片'; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer';
+          image.src = src; card.append(image);
+        }
+        const publisher = item.publisher_name || item.publisher_openid || '发布人未知';
+        const readCount = !instruction && Number.isSafeInteger(item.read_count) && item.read_count >= 0 ? ` · ${item.read_count} 人已读` : '';
+        addText('small', `${publisher} · ${groupMuteDate(item.publish_time)}${readCount}`);
+        return card;
+      };
+      const loadGroupAnnouncements = async (session, more = false, force = false) => {
+        if (!groupSettingsCurrent(session) || groupSettingsState.mutating || session.announces.loading) return;
+        const page = session.announces;
+        const cursor = more ? page.nextCursor : '';
+        if (more && !cursor) return;
+        page.loading = true;
+        groupSettingsMessage('announces', '正在读取群公告…');
+        groupSettingsControls();
+        try {
+          const data = await groupSettingsRequest(session, 'message/group-announces', {cursor, limit:10, force});
+          if (!groupSettingsCurrent(session)) return;
+          if (data.available === false) throw new Error(data.message || '当前机器人暂未开通群公告权限');
+          if (!msgGroupSnapshotMatches(data, session.target) || !Array.isArray(data.announces) || typeof data.next_cursor !== 'string') throw new Error('群公告返回不完整，请重试');
+          const cards = data.announces.map(groupAnnouncementCard);
+          const list = $('msg-group-announces-list');
+          if (!more) { page.cursors.clear(); list.replaceChildren(); }
+          list.append(...cards);
+          page.loaded = true;
+          page.cursors.add(cursor);
+          const repeated = Boolean(data.next_cursor && page.cursors.has(data.next_cursor));
+          page.nextCursor = repeated ? '' : data.next_cursor;
+          const empty = !list.childElementCount && !page.nextCursor;
+          groupSettingsMessage('announces', repeated ? '分页游标重复，请刷新群公告' : empty ? '暂无群公告或入群须知' : '', repeated);
+        } catch (error) {
+          if (!groupSettingsCurrent(session)) return;
+          if (error.status === 401) showAuthError(error);
+          groupSettingsMessage('announces', error.message || '读取群公告失败，请重试', true);
+        } finally {
+          if (groupSettingsCurrent(session)) { page.loading = false; groupSettingsControls(); }
+        }
+      };
+      const groupSettingsTabs = ['basic','announces','mutes','members','blacklist'];
       const showGroupSettingsTab = (kind) => {
         const session = groupSettingsState.session;
-        if (!groupSettingsCurrent(session) || groupSettingsState.mutating || !['basic','mutes','members','blacklist'].includes(kind)) return;
+        if (!groupSettingsCurrent(session) || groupSettingsState.mutating || !groupSettingsTabs.includes(kind)) return;
+        if (session.tab !== kind) $('msg-group-settings').querySelector('.msg-group-body').scrollTop = 0;
         session.tab = kind;
         $('msg-group-settings-tabs').querySelectorAll('[data-group-tab]').forEach((node) => { const active = node.dataset.groupTab === kind; node.classList.toggle('active', active); node.setAttribute('aria-selected', String(active)); });
-        ['basic','mutes','members','blacklist'].forEach((key) => { $(`msg-group-${key}`).hidden = key !== kind; });
+        groupSettingsTabs.forEach((key) => { $(`msg-group-${key}`).hidden = key !== kind; });
         if (kind === 'mutes') void loadMuteStates(false, session);
+        else if (kind === 'announces') { if (!session.announces.loaded) void loadGroupAnnouncements(session); }
         else if (kind !== 'basic' && !session[kind].loaded && !session[kind].loading) void loadGroupSettingsPage(session, kind);
       };
       const openGroupSettings = async () => {
         const target = captureGroupTarget();
         if (!target || msgState.chatRemoved || groupSettingsState.mutating) return;
         closeGroupSettings();
-        const current = msgState.chats.find((chat) => String(chat.chat_id || '') === target.chat_id && chat.chat_type === 'group');
-        const session = {target, returnFocus:msgFocusReturnTarget(), generation:++groupSettingsState.generation, name:current?.remark || current?.group_name || current?.nickname || target.chat_id, settings:null, profile:{}, profileRevision:0, profileUpdatedAt:0, tab:'basic', detailRequest:0, members:groupSettingsPage(), blacklist:groupSettingsPage()};
+        const current = msgState.chats.find((chat) => String(chat.chat_id || '') === target.chat_id && chat.chat_type === 'group' && String(chat.appid || '') === target.appid);
+        const session = {target, returnFocus:msgFocusReturnTarget(), generation:++groupSettingsState.generation, name:current?.remark || current?.group_name || current?.nickname || target.chat_id, settings:null, profile:{}, profileRevision:0, profileUpdatedAt:0, tab:'', detailRequest:0, announces:{loading:false, loaded:false, cursors:new Set(), nextCursor:''}, members:groupSettingsPage(), blacklist:groupSettingsPage()};
         groupSettingsState.session = session;
         $('msg-group-settings').hidden = false;
         $('msg-group-settings-open').setAttribute('aria-expanded','true');
@@ -9791,6 +9878,8 @@
         });
         ['msg-group-settings-close','msg-group-settings-mask'].forEach((id) => $(id).addEventListener('click', () => closeGroupSettings()));
         $('msg-group-settings-tabs').addEventListener('click', (event) => { const button = event.target.closest('[data-group-tab]'); if (button) showGroupSettingsTab(button.dataset.groupTab); });
+        $('msg-group-announces-refresh').addEventListener('click', () => void loadGroupAnnouncements(groupSettingsState.session, false, true));
+        $('msg-group-announces-more').addEventListener('click', () => void loadGroupAnnouncements(groupSettingsState.session, true));
         $('msg-group-mutes-refresh').addEventListener('click', () => { const session = groupSettingsState.session; if (groupSettingsCurrent(session) && !groupSettingsState.mutating) void loadMuteStates(true, session); });
         $('msg-group-basic-save').addEventListener('click', saveGroupSettingsBasic);
         $('msg-group-ad-enabled').addEventListener('change', saveGroupSettingsAd);

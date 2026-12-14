@@ -5331,7 +5331,7 @@ async def _调用群设置业务(
             错误码 = 结果.get("code")
             if type(错误码) is int:
                 from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方错误说明
-                阶段 = {"获取群成员列表": "group_members", "获取群成员信息": "group_member", "批量移除群成员": "group_remove", "获取群黑名单": "group_blacklist_get", "批量添加群黑名单": "group_blacklist_set", "批量移除群黑名单": "group_blacklist_set"}.get(函数名, "")
+                阶段 = {"获取群公告列表": "group_announces", "获取群成员列表": "group_members", "获取群成员信息": "group_member", "批量移除群成员": "group_remove", "获取群黑名单": "group_blacklist_get", "批量添加群黑名单": "group_blacklist_set", "批量移除群黑名单": "group_blacklist_set"}.get(函数名, "")
                 受控提示 = 获取QQ官方错误说明(错误码, 阶段)
             logger.warning(
                 "帮助控制台群设置操作失败：阶段=%s，群标识=%s，appid=%s，HTTP状态=%s，业务码=%s",
@@ -5356,6 +5356,19 @@ async def _处理群设置(request: web.Request) -> web.Response:
     if 错误 is not None:
         return 错误
     return await _调用群设置业务(数据, "获取群设置", "群设置读取失败，请稍后再试")
+
+
+async def _处理群公告列表(request: web.Request) -> web.Response:
+    数据, 错误 = await _读取群设置请求(request, 要求已知=True)
+    if 错误 is not None:
+        return 错误
+    游标, 条数, 强制刷新 = 数据.get("cursor", ""), 数据.get("limit", 10), 数据.get("force", False)
+    if (not isinstance(游标, str) or len(游标) > 2048
+            or type(条数) is not int or not 1 <= 条数 <= 50 or type(强制刷新) is not bool):
+        return _群设置错误(400, "群公告分页参数无效")
+    return await _调用群设置业务(
+        数据, "获取群公告列表", "群公告读取失败，请稍后再试", cursor=游标, limit=条数, force=强制刷新,
+    )
 
 
 async def _处理群成员列表(request: web.Request) -> web.Response:

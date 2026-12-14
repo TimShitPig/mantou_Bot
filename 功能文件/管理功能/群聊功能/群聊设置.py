@@ -121,7 +121,7 @@ def _受控失败(chat_id, appid, stage, status=None, code=None, error_type="res
         原因, 状态 = "rate_limited", 429
     else:
         原因, 状态 = "upstream_error", 502
-    阶段 = {"members": "group_members", "member": "group_member", "remove": "group_remove",
+    阶段 = {"announces": "group_announces", "members": "group_members", "member": "group_member", "remove": "group_remove",
             "blacklist": "group_blacklist_get", "blacklist_op": "group_blacklist_set"}.get(stage, "")
     文案 = 获取QQ官方错误说明(code, 阶段) if code is not None else 获取QQ官方HTTP说明(status)
     结果 = _错误(原因, 文案, 状态, code)
@@ -156,6 +156,19 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
     # 核心、网页、身份核验及群管在实际发送处共用官方额度。
     请求已提交 = False
     try:
+        if stage == "announces" and method == "GET":
+            from botpy.http import Route
+            if path != f"/v2/groups/{chat_id}/announces":
+                return _错误("invalid_scope", "群公告目标不匹配", 400)
+            路由 = Route("GET", "/v2/groups/{group_openid}/announces", group_openid=chat_id)
+            分页 = (appid, params["cursor"], params["limit"])
+
+            async def 读取公告():
+                return await 消息记录._读取群资料官方响应(http, 路由, 公告分页=分页)
+
+            # 分页锁已按 AppID、群、游标、条数合并，不能再按不含游标的 URL 合并。
+            数据 = await 消息记录._请求群资料GET(http, 路由, 请求实现=读取公告)
+            return {"ok": True, "data": 数据}
         if stage == "member" and method == "GET":
             from botpy.http import Route
             成员标识 = path.rsplit("/", 1)[-1]
@@ -205,7 +218,10 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
     except Exception as exc:
         from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 提取QQ官方错误字段
         字段 = 提取QQ官方错误字段(exc)
-        码 = 字段["err_code"] or 字段["code"]
+        业务码 = (字段["err_code"], 字段["code"])
+        码 = next((值 for 值 in 业务码 if 值 and 值 != "0"), None)
+        if stage == "announces" and "11253" in 业务码:
+            码 = "11253"
         状态 = int(字段["http_status"]) if 字段["http_status"] else None
         结果 = _受控失败(chat_id, appid, stage, 状态, int(码) if 码 is not None else None, error_type=type(exc).__name__)
         if stage == "remove" and 请求已提交:
@@ -221,6 +237,34 @@ def _日期(值):
     except ValueError:
         return ""
     return 值
+
+
+def _公告页(列表, cursor, limit):
+    """只投影公告展示字段。首页的入群须知可能不占普通公告名额。"""
+    结果 = []
+    for 序号, 项 in enumerate(列表):
+        if not isinstance(项, dict) or 项.get("type") not in ("announcement", "instruction"):
+            return None
+        须知 = 项["type"] == "instruction"
+        if (须知 and (cursor or 序号)) or not isinstance(项.get("content"), str):
+            return None
+        图片 = 项.get("images", [])
+        if not isinstance(图片, list):
+            return None
+        安全图片 = [地址 for 地址 in 图片 if isinstance(地址, str) and len(地址) <= 4096
+                and re.fullmatch(r"https://gdynamic[.]qpic[.]cn/[^\s\\#\x00-\x1f\x7f]+", 地址)]
+        已读 = 项.get("read_count")
+        结果.append({
+            "type": 项["type"], "content": 项["content"], "images": 安全图片,
+            "publish_time": _日期(项.get("publish_time")),
+            "pinned": not 须知 and 项.get("pinned") is True,
+            "publisher_name": 项["publisher_name"] if isinstance(项.get("publisher_name"), str) else "",
+            "publisher_openid": 项["publisher_openid"] if _标识有效(项.get("publisher_openid")) else "",
+            "read_count": 已读 if type(已读) is int and 已读 >= 0 else None,
+        })
+    if len(结果) > limit and 结果[0]["type"] != "instruction":
+        return None
+    return 结果
 
 
 def _成员(数据, chat_id, appid, 黑名单=False):
@@ -266,11 +310,13 @@ async def _分页读取(chat_id, appid, stage, path, 字段, cursor, limit, forc
         return 错误
     appid, http = 通道
     key = (appid, chat_id, stage, cursor, limit)
+    # 等锁时若同页已刷新，复用新结果，避免多个控制台依次重复请求。
+    原缓存 = _读取缓存.get(key)
     async with _读取锁.setdefault(key, asyncio.Lock()):
         缓存 = _读取缓存.get(key)
-        if not force and 缓存 and time.monotonic() - 缓存[0] < (30 if 缓存[1].get("ok") else 15):
+        if 缓存 and (not force or 缓存 is not 原缓存) and time.monotonic() - 缓存[0] < (30 if 缓存[1].get("ok") else 15):
             return {**copy.deepcopy(缓存[1]), "cached": True}
-        参数 = {"cursor": cursor} if cursor else {}
+        参数 = {"cursor": cursor} if cursor or stage == "announces" else {}
         if limit:
             参数["limit"] = limit
         代次 = _缓存代次.get((appid, chat_id), 0)
@@ -281,9 +327,16 @@ async def _分页读取(chat_id, appid, stage, path, 字段, cursor, limit, forc
             数据 = 结果["data"]
             列表 = 数据.get(字段)
             下页 = 数据.get("next_cursor")
-            if (not isinstance(列表, list) or len(列表) > (30 if stage == "members" else limit)
+            上限 = 30 if stage == "members" else limit + (1 if stage == "announces" and not cursor else 0)
+            if (not isinstance(列表, list) or len(列表) > 上限
                     or not _游标有效(下页) or (下页 and 下页 == cursor)):
                 结果 = _错误("invalid_response", "群管理分页响应不完整", 502)
+            elif stage == "announces":
+                公告 = _公告页(列表, cursor, limit)
+                if 公告 is None or ("group_openid" in 数据 and 数据["group_openid"] != chat_id):
+                    结果 = _错误("invalid_response", "群公告响应不完整", 502)
+                else:
+                    结果 = {"ok": True, "announces": 公告, "next_cursor": 下页, "has_more": bool(下页), "cached": False}
             else:
                 成员 = [_成员(x, chat_id, appid, stage == "blacklist") for x in 列表]
                 if (any(x is None for x in 成员)
@@ -317,10 +370,21 @@ async def 获取群设置(chat_id, appid="", 上下文=None):
                 "group_finger_memo": 群简介 if isinstance(群简介, str) else "",
                 "group_class_text": 群分类 if isinstance(群分类, str) else "",
                 "group_tags": [标签 for 标签 in 群标签 if isinstance(标签, str)] if isinstance(群标签, list) else [],
+                **{键: 群信息.get(键) for 键 in (
+                    "owner_openid", "owner_union_openid", "bot_role", "bot_is_admin", "admin_permissions",
+                    "allow_proactive_msg", "recv_msg_setting", "membership_status", "membership_revision", "updated_at",
+                )},
                 "member_num": 群信息.get("member_num", 0), "is_admin": 消息记录.群机器人是否管理员(chat_id, appid),
                 "ad_enabled": 群管功能.读取群广告开关(配置, chat_id), "ad_editable": 可保存,
                 "remark_editable": 可保存, "local_settings_editable": 可保存, "message": ""}
     return await asyncio.get_running_loop().run_in_executor(None, 读取本地)
+
+
+async def 获取群公告列表(chat_id, appid="", cursor="", limit=10, force=False, 上下文=None):
+    if type(limit) is not int or not 1 <= limit <= 50:
+        return _错误("invalid_limit", "群公告分页参数无效", 400)
+    return await _分页读取(chat_id, appid, "announces", "/v2/groups/%s/announces" % chat_id,
+                        "announces", cursor, limit, force, 上下文)
 
 
 async def 获取群成员列表(chat_id, appid="", cursor="", force=False, 上下文=None):

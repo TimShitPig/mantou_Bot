@@ -21,6 +21,11 @@ except Exception:
 群成员加入事件标记 = "mantou_group_member_add"
 群成员事件意图位 = 1 << 24
 群机器人退出事件意图位 = 1 << 25
+# 与机器人退群共用 GROUP_AND_C2C_EVENT，无需添加新的订阅位。
+_群机器人变更事件 = (
+    "group_bot_proactive_msg_change", "group_bot_recv_scope_change",
+    "group_member_role_change", "group_bot_permission_change",
+)
 群成员加入桥版本 = 16
 帮助互动桥版本 = 2
 QQ官方语音Silk补丁版本 = 1
@@ -449,6 +454,61 @@ def _安装好友事件回调(客户端类: Any) -> None:
         setattr(客户端类, 方法名, 好友事件回调)
 
 
+def _提取群机器人变更数据(事件: Any) -> dict[str, Any]:
+    """兼容旧解析器字典和 SDK 事件对象，保留 false 与缺失字段的区别。"""
+    数据 = 事件
+    for 包装 in ("raw_data", "data", "d"):
+        内层 = _读取字段(事件, 包装)
+        if _读取字段(内层, "group_openid") is not None:
+            数据 = 内层
+            break
+    结果 = {}
+    for 字段 in (
+        "timestamp", "group_openid", "op_member_openid", "bot_openid", "member_openid",
+        "allow_proactive_msg", "previous_allow_proactive_msg", "recv_msg_setting",
+        "previous_recv_msg_setting", "member_role", "previous_member_role",
+    ):
+        值 = _读取字段(数据, 字段)
+        if 值 is not None:
+            结果[字段] = 值
+    for 字段, 开关 in (("admin_permissions", "group_authorized"), ("changes", "enabled")):
+        列表 = _读取字段(数据, 字段)
+        if isinstance(列表, list):
+            结果[字段] = [
+                {"permission": _读取字段(项, "permission"), 开关: _读取字段(项, 开关)}
+                for 项 in 列表
+            ]
+    编号 = _读取字段(事件, "_mantou_event_id") or _读取字段(事件, "event_id")
+    if isinstance(编号, str) and 编号:
+        结果["_mantou_event_id"] = 编号
+    return 结果
+
+
+def _安装群机器人变更回调(客户端类: Any) -> None:
+    for 事件名 in _群机器人变更事件:
+        方法名 = "on_" + 事件名
+        原回调 = getattr(客户端类, 方法名, None)
+        if getattr(原回调, "_mantou_group_change_version", 0) == 1:
+            continue
+
+        async def 变更回调(self: Any, 事件: Any, _原=原回调, _事件名=事件名) -> Any:
+            try:
+                from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+
+                结果 = 消息记录.处理群机器人变更事件(self, _事件名, _提取群机器人变更数据(事件))
+                if inspect.isawaitable(结果):
+                    await 结果
+            except Exception as 异常:
+                logger.warning("QQ官方群机器人变更处理失败：event=%s, error_type=%s", _事件名, type(异常).__name__)
+            if callable(_原):
+                结果 = _原(self, 事件)
+                return await 结果 if inspect.isawaitable(结果) else 结果
+            return None
+
+        变更回调._mantou_group_change_version = 1
+        setattr(客户端类, 方法名, 变更回调)
+
+
 def _注册机器人退出解析器(连接状态类: Any) -> None:
     """旧 GroupManageEvent 会丢弃 dismiss，解析时保留原事件及 SDK 类型。"""
     当前 = getattr(连接状态类, "parse_group_del_robot", None)
@@ -519,11 +579,12 @@ def _注册群成员加入解析器(适配器模块: Any, 客户端: Any = None)
         setattr(连接状态类, 方法名, 解析官方群聊事件)
 
     _注册好友事件解析器(适配器模块, 客户端)
-    # QQ 官方文档中的事件名，分别覆盖普通成员加入和机器人被加入群聊。
-    安装解析器("group_member_add")
-    安装解析器("group_member_remove")
-    安装解析器("group_add_robot")
-    安装解析器("group_del_robot")
+    事件名列表 = (
+        "group_member_add", "group_member_remove", "group_add_robot", "group_del_robot",
+        *_群机器人变更事件,
+    )
+    for 事件名 in 事件名列表:
+        安装解析器(事件名)
 
     if 客户端 is None:
         return True
@@ -534,12 +595,7 @@ def _注册群成员加入解析器(适配器模块: Any, 客户端: Any = None)
 
     连接状态 = _读取字段(连接容器, "state")
     已同步 = False
-    for 解析器名称 in (
-        "group_member_add",
-        "group_member_remove",
-        "group_add_robot",
-        "group_del_robot",
-    ):
+    for 解析器名称 in 事件名列表:
         解析器 = getattr(连接状态, "parse_" + 解析器名称, None)
         if not callable(解析器):
             解析器 = getattr(连接容器, "parse_" + 解析器名称, None)
@@ -901,7 +957,9 @@ def 安装QQ官方帮助交互(上下文: Any = None) -> bool:
         return False
 
     _安装好友事件回调(客户端类)
-    _注册好友事件解析器(适配器模块)
+    _安装群机器人变更回调(客户端类)
+    # ConnectionState 构造时会复制 parse_* 方法，已有连接另在平台同步时补齐。
+    _注册群成员加入解析器(适配器模块)
     _移除旧群成员欢迎回调(客户端类, 适配器类)
     # 旧版只记录是否安装，热更新时需替换仍会打印翻页日志的回调。
     if getattr(适配器类, "_mantou_帮助互动桥版本", 0) != 帮助互动桥版本:
