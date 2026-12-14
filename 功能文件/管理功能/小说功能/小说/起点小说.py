@@ -1839,6 +1839,7 @@ def 读取起点账号摘要(配置: Any) -> dict[str, Any]:
         "configured": True,
         "account": {
             "uid": 记录["uid"],
+            "yw_guid": str(记录.get("yw_guid") or ""),
             "device": _起点设备标识展示(记录["qimei"]),
             "has_token": bool(记录.get("token")),
             "has_yuewen": bool(记录.get("yw_guid") and 记录.get("yw_key")),
@@ -1919,7 +1920,7 @@ def _解析起点账号资料(数据: Mapping[str, Any]) -> dict[str, Any]:
         "is_member": bool(_整数(会员.get("IsMember"))),
         "member_title": str(会员.get("Title") or "").strip()[:32],
         "member_expire_at": 到期,
-        "member_expire_text": (time.strftime("%Y-%m-%d %H:%M", time.localtime(到期))
+        "member_expire_text": (time.strftime("%Y-%m-%d", time.localtime(到期))
                                if 到期 else ""),
         "free_balance": _整数(余额.get("QdFreeBalance")) + _整数(余额.get("YdFreeBalance")),
         "coupon": _整数(余额.get("Coupon")),
@@ -1997,6 +1998,7 @@ def _解析限免倒计时(数据: Mapping[str, Any]) -> dict[str, Any]:
         "remain_ms": 剩余毫秒,
         "end_time": int(到期 * 1000),
         "end_text": time.strftime("%Y-%m-%d %H:%M", time.localtime(到期)),
+        "end_date": time.strftime("%Y-%m-%d", time.localtime(到期)),
         "source": "welfarecenter",
         "_fetched_at": 现在,
     }

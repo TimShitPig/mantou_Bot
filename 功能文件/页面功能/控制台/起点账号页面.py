@@ -37,8 +37,6 @@
     .qidian-cookie-form { display:grid; gap:10px; margin-top:14px; padding-top:14px; border-top:1px solid var(--line); }
     .qidian-cookie-form .qq-reader-cookie { min-height:96px; }
     .qidian-account .qq-reader-profile { border-bottom:0; }
-    .qq-reader-account-open.is-static { cursor:default; }
-    .qq-reader-account-open.is-static:hover { background:transparent; }
     .qidian-account-meta { padding-top:8px; border-top:1px dashed var(--line); }
     .qidian-account-meta small { color:var(--muted); font-size:12px; }
     .qidian-account .qq-reader-account-vip small { color:var(--muted); }
@@ -74,13 +72,15 @@
           if (account.is_member) {
             return `<span class="is-vip">${esc(account.member_title || '起点会员')}</span><small>到期 ${esc(account.member_expire_text || '—')}</small>`;
           }
-          return `<span>非会员</span><small>${account.member_expire_text ? '到期 ' + esc(account.member_expire_text) : '未开通'}</small>`;
+          // 与 QQ阅读 卡片一致：非会员显示「非VIP / 到期 —」。
+          return `<span>非VIP</span><small>到期 ${esc(account.member_expire_text || '—')}</small>`;
         };
         const 限免行 = (account) => {
           const f = account.limit_free || {};
           if (!f.status && f.status !== 0) return '';
           if (f.active) {
-            return `<span class="is-vip">${esc(f.title || '新人限免中')}</span><small>剩余 ${esc(String(f.days_left ?? 0))} 天${f.valid_text ? ' · ' + esc(f.valid_text) : ''}${f.end_text ? ' · 到期 ' + esc(f.end_text) : ''}</small>`;
+            // 与 QQ阅读「体验会员 / 到期 日期」同样的两行样式。
+            return `<span class="is-vip">${esc(f.title || '新人限免中')}</span><small>到期 ${esc(f.end_date || f.end_text || '—')}${f.days_left !== undefined ? ' · 剩余 ' + esc(String(f.days_left)) + ' 天' : ''}</small>`;
           }
           if (f.status === 2) return `<span>新人限免已过期</span><small>${esc(f.end_text || '')}</small>`;
           if (f.status === 0) return `<span>新人限免未领取</span><small>可在起点 App 内领取</small>`;
@@ -95,12 +95,13 @@
         };
         const card = !account
           ? '<div class="empty qq-reader-empty">还没有保存起点账号。粘贴一份完整 Cookie 即可开始使用起点书源。</div>'
-          : `<article class="qq-reader-account ${auth.configured ? 'is-current' : ''}"><div class="qq-reader-account-top"><span class="tag ${auth.configured ? 'ok' : 'off'}">${auth.configured ? '当前使用' : '未配置'}</span>${account.nickname ? `<button class="outline-button" type="button" id="qidian-refresh" ${editable ? '' : 'disabled'}>刷新资料</button>` : ''}</div><div class="qq-reader-account-open is-static">${头像(account)}<span><strong>${esc(account.nickname || ('UID ' + account.uid))}</strong><small>${account.nickname ? 'UID ' + esc(account.uid) : '设备 ' + esc(account.device)}</small></span></div>${限免行(account) ? `<div class="qq-reader-account-vip">${限免行(account)}</div>` : ''}<div class="qq-reader-account-vip">${会员行(account)}${余额行(account) ? `<small>${esc(余额行(account))}</small>` : ''}</div><div class="qidian-account-meta"><small>${account.has_token ? '含登录令牌' : '仅设备身份'} · ${account.has_yuewen ? '含悦文授权' : '无悦文授权'}${account.level_name ? ' · ' + esc(account.level_name) : ''}${account.updated_at ? ' · 更新 ' + esc(qqReaderDate(account.updated_at)) : ''}</small></div></article>`;
+          : `<article class="qq-reader-account ${auth.configured ? 'is-current' : ''}"><div class="qq-reader-account-top"><span class="tag ${auth.configured ? 'ok' : 'off'}">${auth.configured ? '当前使用' : '未配置'}</span>${account.nickname ? `<button class="outline-button" type="button" id="qidian-refresh" ${editable ? '' : 'disabled'}>刷新资料</button>` : ''}</div><button class="qq-reader-account-open" type="button" id="qidian-open" ${editable ? '' : 'disabled'} aria-label="刷新起点资料">${头像(account)}<span><strong>${esc(account.nickname || ('UID ' + account.uid))}</strong><small>${account.nickname ? esc(account.yw_guid || account.uid) : '设备 ' + esc(account.device)}</small></span><span class="qq-reader-arrow" aria-hidden="true">›</span></button>${限免行(account) ? `<div class="qq-reader-account-vip">${限免行(account)}</div>` : ''}<div class="qq-reader-account-vip">${会员行(account)}</div></article>`;
         host.innerHTML = `<div class="qq-reader-toolbar"><span>${account ? '已保存 1 个起点账号' : '尚未保存起点账号'}</span><div class="qq-auth-actions">${qidianState.editing ? '' : `<button id="qidian-edit" class="outline-button" type="button" ${editable ? '' : 'disabled'}>${account ? '更换 Cookie' : '添加账号'}</button>`}${account ? `<button id="qidian-delete" class="qq-reader-delete" type="button" ${editable ? '' : 'disabled'}>清除账号</button>` : ''}</div></div>${card}`;
         if (auth && auth.editable === false) qidianMessage('数据库未配置，起点账号无法保存。');
         $('qidian-edit')?.addEventListener('click', () => setQidianEditing(true));
         $('qidian-delete')?.addEventListener('click', () => { if (confirm('清除已保存的起点账号？清除后起点书源将不可用。')) void deleteQidianAccount(); });
         $('qidian-refresh')?.addEventListener('click', () => void refreshQidianProfile());
+        $('qidian-open')?.addEventListener('click', () => void refreshQidianProfile());
         if ($('qidian-cookie-form')) $('qidian-cookie-form').hidden = !qidianState.editing;
       };
       const refreshQidianProfile = async () => {
