@@ -2591,8 +2591,61 @@ def 标记群消息撤回(会话标识: str, message_id: str, appid: str) -> boo
         _关闭连接(连接)
 
 
-def 读取群成员最近可撤回候选(会话标识: str, 用户标识: str, appid: str, 截至时间: float, 上限: int = 40) -> list[dict[str, Any]] | None:
-    """先取真实群消息窗口，再验证 ID；保护或已撤回项目仍占据窗口。"""
+def _读取群成员撤回邻域(
+    游标, 查询, 参数, 会话标识, 用户标识, appid, 锚点消息ID, 缓存位置, 接收来源, 每侧,
+):
+    """按本群成员的同一条消息定位，不按页码或浏览器提供的时间划界。"""
+    # 长 ID 可能仍以旧 128 字符形式落库，必须从同一行原文还原后精确核对。
+    标识 = tuple(dict.fromkeys((锚点消息ID, 锚点消息ID[:128])))
+    占位 = ','.join('%s' for _ in 标识)
+    游标.execute(查询 + f" AND message_id IN ({占位}) AND BINARY message_id IN ({占位}) LIMIT 2",
+               (*参数, *标识, *标识))
+    定位行 = list(游标.fetchall() or ())
+    if len(定位行) > 1:
+        return None
+    if 定位行:
+        行 = 定位行[0]
+        旧编号 = _行字段(行, 0, "message_id")
+        完整编号 = 恢复群消息完整编号(旧编号, _行字段(行, 5, "raw_message"), 会话标识, 用户标识, appid)
+        if not 完整编号 or 锚点消息ID not in (旧编号, 完整编号):
+            return None
+        顺序 = int(_行字段(行, 10, "history_order") or 0)
+        同源 = _行字段(行, 9, "history_origin") == 接收来源 and 顺序 > 0
+        位置 = (int(_行字段(行, 1, "ts") or 0), 同源, 顺序 if 同源 else int(_行字段(行, 3, "id")))
+        if 缓存位置 is not None and 位置 != 缓存位置:
+            return None
+    elif 缓存位置 is not None and 缓存位置[1]:
+        # 刚收到的消息可能还在写入队列，采用服务端接收顺序与持久化邻居合并。
+        位置 = 缓存位置
+    else:
+        return None
+    时间, 当前进程, 序号 = 位置
+    if 当前进程:
+        # 同一接收位置若有另一条记录，两侧的严格不等式会漏掉它，不能继续取窗口。
+        游标.execute(查询 + " AND history_origin=%s AND history_order=%s AND ts=%s LIMIT 2",
+                   (*参数, 接收来源, 序号, 时间))
+        同位置 = list(游标.fetchall() or ())
+        if (len(同位置) != len(定位行) or (同位置 and
+                _行字段(同位置[0], 3, "id") != _行字段(定位行[0], 3, "id"))):
+            return None
+    # 与消息记录._历史消息排序键一致。旧进程同秒按主键，本进程按接收顺序。
+    同源条件 = "(BINARY history_origin=BINARY %s AND history_order>0)"
+    排序序号 = f"CASE WHEN {同源条件} THEN history_order ELSE id END"
+    for 比较, 排序 in (("<", "DESC"), (">", "ASC")):
+        游标.execute(
+            查询 + f" AND (ts{比较}%s OR (ts=%s AND ({同源条件}, {排序序号}){比较}(%s,%s)))"
+            f" ORDER BY ts {排序}, {同源条件} {排序}, {排序序号} {排序} LIMIT %s",
+            (*参数, 时间, 时间, 接收来源, 接收来源, int(当前进程), 序号, 接收来源, 接收来源, 每侧),
+        )
+        定位行.extend(游标.fetchall() or ())
+    return 定位行
+
+
+def 读取群成员最近可撤回候选(
+    会话标识: str, 用户标识: str, appid: str, 截至时间: float, 上限: int = 40, *,
+    锚点消息ID: str | None = None, 缓存位置: tuple[int, bool, int] | None = None, 接收来源: str = "",
+) -> list[dict[str, Any]] | None:
+    """先取真实群消息窗口，再验证 ID。保护或已撤回项目仍占据窗口。"""
     if not 会话标识 or not 用户标识 or not re.fullmatch(r"[0-9]{4,32}", appid) or not _MySQL可用():
         return None
     连接 = _打开连接()
@@ -2605,13 +2658,23 @@ def 读取群成员最近可撤回候选(会话标识: str, 用户标识: str, a
                   f"COALESCE(source,'') NOT IN ({来源占位})"]
             参数: list[Any] = [会话标识, 用户标识, appid, 截至时间, *本地系统消息来源]
             for 前缀 in 本地系统消息编号前缀:
-                条件.append("message_id NOT LIKE %s")
+                条件.append("COALESCE(message_id,'') NOT LIKE %s")
                 参数.append(前缀 + "%")
-            参数.append(max(1, min(40, int(上限))))
-            游标.execute(f"SELECT message_id,ts,recalled,id,appid,CASE WHEN OCTET_LENGTH(raw_message)<=65536 THEN raw_message ELSE '' END AS raw_message,"
-                       f"is_self,member_role,source,history_origin,history_order,{_历史作者机器人SQL} AS author_is_bot FROM `{消息记录表名}` WHERE "
-                       + " AND ".join(条件) + " ORDER BY ts DESC,id DESC LIMIT %s", tuple(参数))
-            行列表 = list(游标.fetchall() or ())
+            上限 = max(1, min(40, int(上限)))
+            查询 = (f"SELECT message_id,ts,recalled,id,appid,CASE WHEN OCTET_LENGTH(raw_message)<=65536 THEN raw_message ELSE '' END AS raw_message,"
+                  f"is_self,member_role,source,history_origin,history_order,{_历史作者机器人SQL} AS author_is_bot FROM `{消息记录表名}` "
+                  "WHERE 会话标识=%s AND user_id=%s AND " + " AND ".join(条件))
+            # 普通等值走成员时间索引，同时保留上面的 BINARY 精确身份校验。
+            参数 = [会话标识, 用户标识, *参数]
+            if 锚点消息ID is None:
+                游标.execute(查询 + " ORDER BY ts DESC,id DESC LIMIT %s", (*参数, 上限))
+                行列表 = list(游标.fetchall() or ())
+            else:
+                行列表 = _读取群成员撤回邻域(
+                    游标, 查询, 参数, 会话标识, 用户标识, appid, 锚点消息ID, 缓存位置, 接收来源, 上限 // 2,
+                )
+                if 行列表 is None:
+                    return None
             结果 = []
             已修复 = False
             for 行 in 行列表:
@@ -2632,6 +2695,7 @@ def 读取群成员最近可撤回候选(会话标识: str, 用户标识: str, a
                         if _规范消息ID(_行字段(游标.fetchone(), 0, "message_id")) != 编号:
                             编号 = ""
                 结果.append({"message_id": 编号 or 旧编号, "_recall_id": 编号, "_recall_identity_checked": True,
+                           "_recall_original_id": 旧编号, "_history_db_id": 记录ID,
                            "ts": int(_行字段(行, 1, "ts", 默认值=0) or 0),
                            "recalled": bool(_行字段(行, 2, "recalled", 默认值=False)), "id": 记录ID,
                            "appid": appid, "_session": 会话标识, "chat_type": "group", "user_id": 用户标识,

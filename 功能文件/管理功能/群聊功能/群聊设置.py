@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import aiohttp
 from astrbot.api import logger
 from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+from 功能文件.管理功能.基础功能.消息管理.消息工具 import 是本地系统消息
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方频率限制 import QQ官方限流错误
 from 功能文件.管理功能.群聊功能 import 群管功能
 
@@ -561,14 +562,23 @@ def _失败成员(数据, 字段, 目标):
     return list(dict.fromkeys(列表))
 
 
-async def 批量移除群成员(chat_id, appid="", member_openids=None, add_to_member_blacklist=False, 上下文=None):
+async def 批量移除群成员(
+    chat_id, appid="", member_openids=None, add_to_member_blacklist=False, 上下文=None, *, anchor_message_id=None,
+):
     if not _批量有效(member_openids) or type(add_to_member_blacklist) is not bool:
         return _错误("invalid_batch", "单次请选择 1 至 20 个不同成员", 400)
+    if anchor_message_id is not None and (
+        len(member_openids) != 1 or add_to_member_blacklist or not isinstance(anchor_message_id, str)
+        or not re.fullmatch(r"[!-~]{1,512}", anchor_message_id) or 是本地系统消息(anchor_message_id)
+    ):
+        return _错误("invalid_anchor", "移除关联的消息无效，请重新选择群消息", 400)
     通道, 错误 = _通道(chat_id, appid, 上下文)
     if 错误:
         return 错误
     appid, http = 通道
-    return await _执行批量移除(chat_id, appid, http, member_openids, add_to_member_blacklist)
+    return await _执行批量移除(
+        chat_id, appid, http, member_openids, add_to_member_blacklist, anchor_message_id=anchor_message_id,
+    )
 
 
 async def 批量移除事件群成员(event, member_openids=None):
@@ -618,7 +628,7 @@ def _批量移除昵称快照(chat_id, appid, member_openids):
     return 名单
 
 
-async def _执行批量移除(chat_id, appid, http, member_openids, add_to_member_blacklist):
+async def _执行批量移除(chat_id, appid, http, member_openids, add_to_member_blacklist, *, anchor_message_id=None):
     固定数据库键 = 消息记录._群成员状态上下文()[1]
     请求体 = {"member_openids": list(member_openids)}
     if add_to_member_blacklist:
@@ -707,14 +717,19 @@ async def _执行批量移除(chat_id, appid, http, member_openids, add_to_membe
             文案 += "，加入黑名单结果未确认，请查看黑名单"
         elif 失败:
             文案 += "，部分成员加入黑名单失败"
-        联动结果 = await _移除后撤回消息(chat_id, appid, http, member_openids, 确认时间, 固定数据库键, 权限快照=权限快照)
+        联动结果 = await _移除后撤回消息(
+            chat_id, appid, http, member_openids, 确认时间, 固定数据库键,
+            权限快照=权限快照, anchor_message_id=anchor_message_id,
+        )
         return {"ok": True, "partial": bool(失败) or 黑名单未确认,
                 "member_openids": list(member_openids), "removed_openids": list(member_openids),
                 "add_to_member_blacklist_fail_openids": 失败 or [], "blacklist_unconfirmed": 黑名单未确认,
                 "message": 文案, **联动结果}
 
 
-async def _移除后撤回消息(chat_id, appid, http, member_openids, 确认时间, 固定数据库键=None, *, 权限快照=None):
+async def _移除后撤回消息(
+    chat_id, appid, http, member_openids, 确认时间, 固定数据库键=None, *, 权限快照=None, anchor_message_id=None,
+):
     """仅在移除已确认后处理本群目标成员；撤回失败不撤销移除结果。"""
     汇总 = {"selected": 0, "succeeded": 0, "failed": 0, "skipped": 0}
     资料 = {}
@@ -725,6 +740,7 @@ async def _移除后撤回消息(chat_id, appid, http, member_openids, 确认时
     标记待持久化 = False
     标记保存失败 = False
     查询未完成 = False
+    超时限数 = 0
     固定机器人 = SimpleNamespace(api=SimpleNamespace(_http=http))
     if 固定数据库键 is None:
         固定数据库键 = 消息记录._群成员状态上下文()[1]
@@ -770,7 +786,7 @@ async def _移除后撤回消息(chat_id, appid, http, member_openids, 确认时
             break
         try:
             编号列表 = await 消息记录.获取群成员最近可撤回消息编号(
-                chat_id, 成员, appid=appid, 上限=40, 截至时间=确认时间,
+                chat_id, 成员, appid=appid, 上限=40, 截至时间=确认时间, 锚点消息ID=anchor_message_id,
             )
         except asyncio.CancelledError:
             raise
@@ -788,7 +804,7 @@ async def _移除后撤回消息(chat_id, appid, http, member_openids, 确认时
     待撤回 = list(dict.fromkeys(待撤回))
     汇总["selected"] = len(待撤回)
     async def 撤回一个(编号):
-        nonlocal 标记完成
+        nonlocal 标记完成, 超时限数
         if not 作用域仍有效() or str(getattr(getattr(http, "_token", None), "app_id", "")) != appid:
             汇总["skipped"] += 1
             return
@@ -800,6 +816,9 @@ async def _移除后撤回消息(chat_id, appid, http, member_openids, 确认时
         except Exception as 异常:
             汇总["failed"] += 1
             错误码 = 群管功能.获取QQ官方撤回错误码(异常)
+            if 错误码 == "40064004":
+                超时限数 += 1
+                return
             logger.warning(
                 "群移除联动处理失败：阶段=recall，HTTP状态=%s，业务码=%s，错误类型=%s",
                 getattr(异常, "http_status", "none"), 错误码, type(异常).__name__,
@@ -830,11 +849,13 @@ async def _移除后撤回消息(chat_id, appid, http, member_openids, 确认时
             if not 单项.done():
                 单项.cancel()
         await asyncio.gather(*任务, return_exceptions=True)
+    if 超时限数:
+        logger.info("群移除联动撤回超出时限：业务码=40064004，条数=%s", 超时限数)
     return {
         "member_profiles": 资料 if 作用域仍有效() else {}, "member_state_persisted": 标记完成,
         "member_state_pending": 标记待持久化, "member_state_write_failed": 标记保存失败,
         "member_scope_current": 作用域仍有效(),
-        "recall_summary": 汇总, "recalled_message_ids": 已撤回,
+        "recall_summary": 汇总, "recalled_message_ids": 已撤回, "recall_expired": 超时限数,
         "recall_incomplete": 查询未完成 or not 作用域仍有效() or bool(汇总["failed"] or 汇总["skipped"]),
     }
 

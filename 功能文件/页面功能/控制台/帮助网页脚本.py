@@ -160,7 +160,8 @@
       const msgClearState = {generation:0, previewAbort:null, token:'', target:null, expiresAt:0, expiryTimer:null, previewing:false};
       const msgClearInFlight = new Set();
       const msgHistoryClearBoundaries = new Map();
-      const msgModalIds = ['msg-raw-modal', 'msg-remark-modal', 'msg-mute-modal', 'msg-clear-modal', 'msg-group-announces', 'msg-lightbox'];
+      const msgModalIds = ['msg-raw-modal', 'msg-remark-modal', 'msg-mute-modal', 'msg-clear-modal', 'msg-kick-modal', 'msg-group-announces', 'msg-lightbox'];
+      let resolveMsgKick = null;
       const msgModalFocus = new Map();
       let msgModalOverflow = null;
       const activeMsgModal = () => msgModalIds.map($).findLast((node) => node && !node.hidden);
@@ -232,6 +233,12 @@
           (preferred || node).focus({preventScroll:true});
         } else {
           node.hidden = true;
+          if (id === 'msg-kick-modal') {
+            resolveMsgKick?.(false);
+            resolveMsgKick = null;
+            $('msg-kick-question').textContent = '';
+            $('msg-kick-blacklist').hidden = true;
+          }
           if (id === 'msg-lightbox') $('msg-lightbox-img').removeAttribute('src');
           if (id === 'msg-group-announces') {
             groupSettingsState.announcementSession = null;
@@ -5022,6 +5029,7 @@
         const chatType = String(chat?.chat_type || 'group');
         if (!msgInSelectedBot(chat)) return;
         if (groupSettingsState.mutating && (msgState.chatId !== chatId || msgState.chatType !== chatType)) return toast('正在更新本群设置，请稍候再切换');
+        setMsgModal('msg-kick-modal', false, false);
         if (msgState.chatId !== chatId || msgState.chatType !== chatType) { closeGroupSettings(); setMsgModal('msg-clear-modal', false); }
         cancelMsgQuoteJump(true);
         setMsgMobileChatOpen(true);
@@ -5720,7 +5728,7 @@
         $('msg-composer').hidden = removed;
         syncMsgHeadAction(canOpenGroupInfo);
         $('msg-admin-tag').hidden = !canOpenGroupInfo || !isAdmin;
-        if (removed) closeGroupSettings(true);
+        if (removed) { setMsgModal('msg-kick-modal', false, false); closeGroupSettings(true); }
         updateMsgPanSelector();
         syncGroupRail(false, gNum);
         if (data.group_info && groupSettingsCurrent(groupSettingsState.session)) renderGroupSettingsProfile(groupSettingsState.session, data.group_info);
@@ -5838,20 +5846,49 @@
           && !msgState.optimisticSends.get(row.dataset.msgOptimistic || '')
           && (isSelf || (msgState.botIsAdmin && row.dataset.msgRole === 'member' && row.dataset.msgBot !== '1' && !protectedRole));
       };
+      // 成员列表批量移除使用页内确认，兼容禁用原生 confirm 的 AstrBot 隔离页。
+      const confirmMsgKick = (question, blacklist = false) => {
+        if (activeMsgModal() || resolveMsgKick) return false;
+        $('msg-kick-question').textContent = question;
+        $('msg-kick-blacklist').hidden = !blacklist;
+        return new Promise((resolve) => {
+          resolveMsgKick = resolve;
+          setMsgModal('msg-kick-modal', true);
+        });
+      };
+      $('msg-kick-confirm').addEventListener('click', () => {
+        if (activeMsgModal() !== $('msg-kick-modal')) return;
+        const accept = resolveMsgKick;
+        resolveMsgKick = null;
+        setMsgModal('msg-kick-modal', false);
+        accept?.(true);
+      });
+      $('msg-kick-cancel').addEventListener('click', () => setMsgModal('msg-kick-modal', false));
+      $('msg-kick-modal').addEventListener('click', (event) => {
+        if (event.target === event.currentTarget) setMsgModal('msg-kick-modal', false);
+      });
       const msgKickInFlight = new Set();
+      const msgKickKey = (target, uid) => JSON.stringify([target.appid, target.chat_id, uid]);
       const msgMemberOperationContext = () => ({console:consoleGeneration, scope:msgMemberScopeGeneration});
       const msgKickTargetCurrent = (target, generation) => {
-        return activeView === 'messages' && consoleGeneration === generation?.console
+        return activeView === 'messages' && consoleAppid === target.appid && consoleGeneration === generation?.console
           && msgMemberScopeGeneration === generation?.scope && !msgState.chatRemoved
           && msgMatchesCurrent('group', target.chat_id, target.appid) && msgState.selectedAppid === target.appid;
       };
       const msgRecallResultText = (result) => {
         const summary = result?.recall_summary;
         if (!summary || !['selected','succeeded','failed','skipped'].every((key) => Number.isSafeInteger(summary[key]) && summary[key] >= 0)) {
-          return result?.recall_incomplete === true ? '；近期消息撤回未完成，请刷新确认' : '';
+          return result?.recall_incomplete === true ? '，消息撤回未完成，请刷新确认' : '';
         }
         const incomplete = result.recall_incomplete === true || summary.failed > 0 || summary.skipped > 0;
-        return `；已撤回 ${summary.succeeded} 条${incomplete ? '，部分近期消息未能完成撤回' : ''}`;
+        const expired = Number.isSafeInteger(result.recall_expired) && result.recall_expired > 0
+          && result.recall_expired <= summary.failed ? result.recall_expired : 0;
+        const other = summary.failed - expired + summary.skipped;
+        let text = `，已撤回 ${summary.succeeded} 条`;
+        if (expired) text += `，${expired} 条超过 QQ 的 2 分钟撤回时限`;
+        if (other) text += `，${other} 条未能撤回`;
+        else if (incomplete && !expired) text += '，消息撤回未完成，请刷新确认';
+        return text;
       };
       const applyMsgRemovedMembersResult = (target, generation, result, requested) => {
         if (result?.member_scope_current === false || !msgKickTargetCurrent(target, generation)) return new Set();
@@ -5883,23 +5920,24 @@
         if (row.dataset.msgMemberRemoved === '1' || msgMemberRemoved(
           {user_id:uid, appid:target.appid, chat_id:target.chat_id, chat_type:'group'}, msgState.profiles[uid] || {})) return '';
         const protectedRoles = ['owner', 'admin', 'administrator'];
-        const roles = [row.dataset.msgRole, msgState.profiles[uid]?.role];
+        const roles = [row.dataset.msgRole, msgState.profiles[uid]?.role, msgState.profiles[uid]?.member_role]
+          .map((role) => normalizeMsgMemberRole(role) || String(role || '').trim().toLowerCase());
         if (row.dataset.msgBot === '1' || msgState.profiles[uid]?.is_bot === true
-          || !roles.some((role) => normalizeMsgMemberRole(role) === 'member')
-          || roles.some((role) => protectedRoles.includes(String(role || '').trim().toLowerCase()))) return '';
+          || !roles.includes('member') || roles.some((role) => protectedRoles.includes(role))) return '';
         return /^[A-Za-z0-9_-]{1,128}$/.test(uid) ? uid : '';
       };
-      const kickMsgMember = async (target, row, generation, uid) => {
-        if (!msgKickTargetCurrent(target, generation) || msgKickMemberId(row, target) !== uid) return;
-        const key = JSON.stringify([target.appid, target.chat_id, uid]);
-        if (msgKickInFlight.has(key)) return;
-        const group = $('msg-head-name')?.textContent || target.chat_id;
-        const nickname = row.dataset.msgNick || uid;
-        if (!confirm(`确认将「${nickname}」踢出群聊「${group}」？\n同时自动批量撤回该用户在本群最近 40 条消息。`)) return;
-        if (!msgKickTargetCurrent(target, generation) || msgKickMemberId(row, target) !== uid) return;
+      const kickMsgMember = async (target, row, generation, uid, anchor) => {
+        const key = msgKickKey(target, uid);
+        if (!msgKickTargetCurrent(target, generation)) return;
+        if (groupSettingsState.mutating || msgKickInFlight.has(key)) return toast('正在处理群管理操作，请稍候');
+        if (msgKickMemberId(row, target) !== uid || row.dataset.msgMid !== anchor) {
+          return toast('消息或成员身份已变化，请重新打开菜单');
+        }
         msgKickInFlight.add(key);
         try {
-          const result = await groupSettingsRequest({target}, 'message/group-members/remove', {member_openids:[uid]});
+          const result = await groupSettingsRequest({target}, 'message/group-members/remove', {
+            member_openids:[uid], anchor_message_id:anchor,
+          });
           if (!msgKickTargetCurrent(target, generation)) return;
           const removed = applyMsgRemovedMembersResult(target, generation, result, [uid]);
           if (!removed.has(uid)) {
@@ -5921,8 +5959,9 @@
         const generation = msgMemberOperationContext();
         if (!target || !msgKickTargetCurrent(target, generation)) return null;
         const uid = msgKickMemberId(row, target);
-        if (!uid) return null;
-        return {label:'踢出用户', danger:true, action:() => { void kickMsgMember(target, row, generation, uid); }};
+        const anchor = row?.dataset.msgMid;
+        if (!uid || !anchor) return null;
+        return {label:'踢出用户', danger:true, action:() => { void kickMsgMember(target, row, generation, uid, anchor); }};
       };
       const buildMsgRowContextItems = (row) => {
         if (!row) return [];
@@ -8283,6 +8322,8 @@
           const memberRole = botRole || messageRole;
           const memberTags = msgMemberTagState(m, profile, isSelf, botAuthor, memberRole);
           const kickScope = msgState.chatType === 'group' && m.chat_type === 'group' && m.source === 'qq_official'
+            && typeof m.message_id === 'string' && /^[\x21-\x7e]{1,512}$/.test(m.message_id)
+            && !/^(?:group|friend)-event:/.test(m.message_id)
             && !isSelf && !botAuthor && !memberTags.removed && m.appid === msgState.chatAppid
             && (!m._session || m._session === msgState.chatId) && (!m.chat_id || m.chat_id === msgState.chatId)
             ? msgScopeKey('group', msgState.chatId, msgState.chatAppid) : '';
@@ -9522,6 +9563,7 @@
           setMsgModal('msg-lightbox', false, false);
           setMsgModal('msg-group-announces', false, false);
         }
+        if (groupSettingsState.session) setMsgModal('msg-kick-modal', false, false);
         setMsgModal('msg-remark-modal', false, false);
         const previous = groupSettingsState.session?.returnFocus;
         const restoreFocus = !force && !panel.hidden && panel.contains(document.activeElement);
@@ -10155,7 +10197,16 @@
         const generation = msgMemberOperationContext();
         const addToBlacklist = $('msg-group-remove-blacklist').checked;
         if (ids.length < 1 || ids.length > 20) return groupSettingsMessage('members', '每次请选择 1 至 20 位成员', true);
-        if (!confirm(`确认从「${session.name}」移除选中的 ${ids.length} 位成员？\n同时自动批量撤回每位成功移除成员在本群最近 40 条消息。${addToBlacklist ? '\n同时请求将这些成员加入本群黑名单。' : ''}`)) return;
+        if (!await confirmMsgKick(`确认从「${session.name}」移出选中的 ${ids.length} 位成员吗？`, addToBlacklist)) return;
+        if (!groupSettingsCurrent(session) || !msgKickTargetCurrent(session.target, generation) || session.tab !== 'members') return;
+        groupSettingsControls();
+        if ($('msg-group-members-remove').disabled || $('msg-group-remove-blacklist').checked !== addToBlacklist
+          || session.members.selected.size !== ids.length || ids.some((id) => !session.members.selected.has(id))) {
+          return groupSettingsMessage('members', '成员或移出选项已变化，请重新确认', true);
+        }
+        if (ids.some((id) => msgKickInFlight.has(msgKickKey(session.target, id)))) {
+          return groupSettingsMessage('members', '所选成员正在移出，请稍候刷新成员列表', true);
+        }
         await mutateGroupSettings(session, 'members', async () => {
           const data = await groupSettingsRequest(session, 'message/group-members/remove', {member_openids:ids, add_to_member_blacklist:addToBlacklist});
           if (!groupSettingsCurrent(session)) return;
@@ -11129,7 +11180,7 @@
         msgPollPromise = Promise.allSettled([loadMsgChats(), history, mutes]).finally(() => { msgPollPromise = null; });
       };
       document.addEventListener('visibilitychange', () => { syncMsgNewMessagesDisplay(); if (document.visibilityState === 'visible') { msgLastPollAt = 0; pollLocalMessages(); void loadGroupRoles(true).then(() => loadMuteStates()); void refreshQuarkProfilesSilently(); } else { dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); } });
-      window.addEventListener('pagehide', () => { dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); setMsgModal('msg-clear-modal', false, false); });
+      window.addEventListener('pagehide', () => { dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); setMsgModal('msg-clear-modal', false, false); setMsgModal('msg-kick-modal', false, false); });
       setInterval(() => {
         void refreshQuarkProfilesSilently();
         if (document.visibilityState === 'visible') { void loadBotProfile(); }

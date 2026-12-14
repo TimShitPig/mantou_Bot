@@ -5566,6 +5566,7 @@ async def _调用群设置业务(
                 "approval_readonly": "仅可修改本群独占的审批策略，请刷新后核对",
                 "invalid_approval": "请核对审批策略参数及备注长度（最多 255 字）",
                 "invalid_whitelist": "请提交 1 至 10000 个不重复的 QQ 号码",
+                "invalid_anchor": "移除关联的消息无效，请重新选择群消息",
                 "remove_unconfirmed": "成员移除结果未确认，请刷新成员列表",
                 "operation_unconfirmed": "黑名单操作结果未确认，请刷新黑名单",
                 "identity_unknown": "群成员身份未确认，请刷新资料后重试",
@@ -5675,9 +5676,15 @@ async def _处理群成员批量移除(request: web.Request) -> web.Response:
     同时拉黑 = 数据.get("add_to_member_blacklist", False)
     if not _群设置批量成员有效(成员列表) or not isinstance(同时拉黑, bool):
         return _群设置错误(400, "成员移除参数无效，单次最多选择 20 人")
+    if 数据.keys() - {"chat_id", "chat_type", "appid", "member_openids", "add_to_member_blacklist", "anchor_message_id"}:
+        return _群设置错误(400, "成员移除参数无效")
+    # 显式空值不能退回无锚点的最近消息模式。撤回列表仅由服务端查询生成。
+    if "anchor_message_id" in 数据 and 数据["anchor_message_id"] is None:
+        return _群设置错误(400, "移除关联的消息无效，请重新选择群消息")
     return await _调用群设置业务(
         数据, "批量移除群成员", "群成员移除失败，请稍后再试",
         member_openids=[成员.strip() for 成员 in 成员列表], add_to_member_blacklist=同时拉黑,
+        anchor_message_id=数据.get("anchor_message_id"),
     )
 
 

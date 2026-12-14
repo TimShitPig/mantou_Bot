@@ -5984,10 +5984,24 @@ async def 获取群成员最近消息编号(
     return 结果 if _群成员状态上下文()[1] == 数据库键 else []
 
 
+def _定位群成员撤回锚点(记录列表, 锚点消息ID):
+    候选 = [项 for 项 in 记录列表 if 锚点消息ID in (项.get("_recall_original_id"), 项.get("_recall_id"))]
+    if not 候选:
+        return None
+    if (not 候选[0].get("_recall_id")
+            or len({(项.get("_recall_id"), _历史消息排序键(项)) for 项 in 候选}) != 1):
+        raise RuntimeError("recall_anchor_conflict")
+    return 候选[0]
+
+
 async def 获取群成员最近可撤回消息编号(
     会话标识: str, 用户标识: str, appid: str = "", 上限: int = 40, *, 截至时间: Any = None,
+    锚点消息ID: str | None = None,
 ) -> list[str]:
-    """冻结本群真实消息最近四十条，再过滤不可撤回项；不从更老消息补足。"""
+    """右键移除取所点消息前后各半，其他入口取最近消息。固定窗口后再过滤。"""
+    if 锚点消息ID is not None and (not isinstance(锚点消息ID, str)
+            or not re.fullmatch(r"[!-~]{1,512}", 锚点消息ID) or 是本地系统消息(锚点消息ID)):
+        raise ValueError("invalid_recall_anchor")
     会话标识, 用户标识, appid = (str(值 or "").strip() for 值 in (会话标识, 用户标识, appid))
     if not appid:
         应用 = {str(会话.get("appid") or "").strip() for 标识, 会话 in _遍历作用域会话缓存()
@@ -6001,6 +6015,8 @@ async def 获取群成员最近可撤回消息编号(
         return []
     截止 = 截止版本 / 1_000_000
     数据库快照, 数据库键 = _群成员状态上下文()
+    清理键 = ((appid, "", ""), (appid, "group", 会话标识))
+    清理代次 = tuple(_聊天记录清理代次.get(键, 0) for 键 in 清理键)
     会话 = _读取作用域会话缓存(会话标识, "group", appid)
     缓存 = []
     for 项 in 会话.get("messages") or ():
@@ -6008,42 +6024,57 @@ async def 获取群成员最近可撤回消息编号(
             str(项.get("appid") or "") != appid or str(项.get("chat_type") or "") != "group"
             or str(项.get("_session") or 会话标识) != 会话标识 or str(项.get("user_id") or "") != 用户标识
             or 是本地系统消息(项.get("message_id"), 项.get("source"))
-            or int(项.get("ts") or 0) > 截止
+            or int(项.get("ts") or 0) > 截止 or _聊天记录已清理(项)
         ):
             continue
-        记录 = copy.deepcopy(项)
+        记录 = dict(项)
+        记录["_recall_original_id"] = _规范消息ID(项.get("message_id"))
         记录["_recall_id"] = _消息存储.恢复群消息完整编号(记录.get("message_id"), 记录.get("raw_message"), 会话标识, 用户标识, appid)
         if 记录["_recall_id"]:
             记录["message_id"] = 记录["_recall_id"]
         缓存.append(记录)
     数据库记录 = []
     if _消息数据库已配置():
-        数据库记录 = await _异步执行消息记录同步(
-            _消息存储.执行数据库配置快照操作, 数据库快照,
-            partial(_消息存储.读取群成员最近可撤回候选, 会话标识, 用户标识, appid, 截止, 上限),
-        )
-        if 数据库记录 is None:
+        查询 = partial(_消息存储.读取群成员最近可撤回候选, 会话标识, 用户标识, appid, 截止, 上限)
+        if 锚点消息ID is not None:
+            热点 = _定位群成员撤回锚点(缓存, 锚点消息ID)
+            查询 = partial(查询, 锚点消息ID=热点["_recall_id"] if 热点 else 锚点消息ID,
+                         缓存位置=_历史消息排序键(热点) if 热点 else None, 接收来源=_聊天记录接收来源)
+        数据库记录 = await _异步执行消息记录同步(_消息存储.执行数据库配置快照操作, 数据库快照, 查询)
+        if (数据库记录 is None or _群成员状态上下文()[1] != 数据库键
+                or 清理代次 != tuple(_聊天记录清理代次.get(键, 0) for 键 in 清理键)):
             raise RuntimeError("recent_messages_unavailable")
     # 同一记录的撤回/保护状态取并集，按稳定历史身份或完整 ID 合并缓存与数据库。
     候选: list[dict[str, Any]] = []
     索引: dict[tuple[Any, ...], int] = {}
-    for 项 in [*(数据库记录 or []), *缓存]:
-        if not isinstance(项, dict) or str(项.get("appid") or "") != appid or 项.get("chat_type") != "group" or str(项.get("_session") or 会话标识) != 会话标识 or str(项.get("user_id") or "") != 用户标识:
-            continue
-        if 是本地系统消息(项.get("message_id"), 项.get("source")) or int(项.get("ts") or 0) > 截止:
-            continue
+    全部记录 = [项 for 项 in [*数据库记录, *缓存] if isinstance(项, dict)
+            and 项.get("appid") == appid and 项.get("chat_type") == "group"
+            and (项.get("_session") or 会话标识) == 会话标识 and 项.get("user_id") == 用户标识
+            and not 是本地系统消息(项.get("message_id"), 项.get("source")) and int(项.get("ts") or 0) <= 截止]
+    锚点 = _定位群成员撤回锚点(全部记录, 锚点消息ID) if 锚点消息ID is not None else None
+    if 锚点消息ID is not None and 锚点 is None:
+        raise RuntimeError("recall_anchor_missing")
+    for 项 in 全部记录:
         身份 = []
-        编号 = _规范消息ID(项.get("message_id"))
+        # 相同的损坏或截断编号可能属于不同消息，不能把两个窗口位置合并成一个。
+        编号 = 项.get("_recall_id") if 锚点 is not None else _规范消息ID(项.get("message_id"))
         if 编号:
             身份.append(("message", 编号))
-        if 项.get("history_origin") and type(项.get("history_order")) is int and 项["history_order"] > 0:
-            身份.append(("history", 项["history_origin"], 项["history_order"]))
+        if 锚点 is not None:
+            主键 = _历史数据库序号(项)
+            if 主键:
+                身份.append(("database", 主键))
+        标记 = _历史接收标记(项.get("history_origin"), 项.get("history_order"))
+        if 标记:
+            身份.append(("history", *标记))
         位置 = next((索引[键] for 键 in 身份 if 键 in 索引), None)
         if 位置 is None:
             位置 = len(候选)
             候选.append(dict(项))
         else:
             已有 = 候选[位置]
+            if 锚点 is not None and (not _历史身份兼容(已有, 项) or any(索引.get(键, 位置) != 位置 for 键 in 身份)):
+                raise RuntimeError("recall_identity_conflict")
             已有["recalled"] = bool(已有.get("recalled") or 项.get("recalled"))
             已有["is_self"] = bool(已有.get("is_self") or 项.get("is_self"))
             已有["is_bot"] = bool(已有.get("is_bot") or 项.get("is_bot"))
@@ -6057,7 +6088,17 @@ async def 获取群成员最近可撤回消息编号(
         当前进程 = str(记录.get("history_origin") or "") == _聊天记录接收来源
         顺序 = int(记录.get("history_order") or 0) if 当前进程 else int(记录.get("id") or 0)
         return int(记录.get("ts") or 0), 当前进程, 顺序, _规范消息ID(记录.get("message_id"))
-    窗口 = sorted(候选, key=撤回排序键, reverse=True)[:上限]
+    if 锚点 is None:
+        窗口 = sorted(候选, key=撤回排序键, reverse=True)[:上限]
+    else:
+        # 不把定位消息计入任一侧，不足、已撤回或受保护的位置不能跨侧补取。
+        位置 = _历史消息排序键(锚点)
+        if sum(_历史消息排序键(项) == 位置 for 项 in 候选) != 1:
+            raise RuntimeError("recall_anchor_conflict")
+        每侧 = 上限 // 2
+        之前 = sorted((项 for 项 in 候选 if _历史消息排序键(项) < 位置), key=_历史消息排序键, reverse=True)
+        之后 = sorted((项 for 项 in 候选 if _历史消息排序键(项) > 位置), key=_历史消息排序键)
+        窗口 = 之前[:每侧] + 之后[:每侧]
     结果 = []
     for 记录 in 窗口:
         编号 = 记录.get("_recall_id")
