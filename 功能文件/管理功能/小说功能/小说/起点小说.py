@@ -1694,11 +1694,41 @@ _HTML_UA = ("Mozilla/5.0 (Linux; Android 13; PGBM10) AppleWebKit/537.36 "
 
 
 def 提取分享书号(文本: Any) -> str | None:
-    """从链接里直接取书号；没有则返回 None。"""
+    """从链接里直接取书号；没有则返回 None。
+
+    必须校验域名：话本、QQ阅读等书源的 URL 也带 ``bookId=``（如话本的
+    ``ihuaben.com/...?bookId=15379043``），不校验域名会把它误判成起点书号，
+    请求后返回 ``-1012 作品失联``。只从起点自己的域名 / QQ 阅读短链入口取。
+    """
     if not isinstance(文本, str):
+        return None
+    if _含其它书源链接(文本):
         return None
     匹配 = _书号直取正则.search(文本)
     return 匹配.group(1) if 匹配 else None
+
+
+def _含其它书源链接(文本: str) -> bool:
+    """文本里是否含其它书源的链接（这些链接的 bookId 不属于起点）。
+
+    起点分享链接的域名只有 qidian.com / acts.book.qq.com。话本（ihuaben.com）、
+    QQ阅读（book.qq.com / reader.qq.com / wbook.qq.com）、番茄、七猫等书源的链接
+    虽然也带 ``bookId=``，但那是它们自己的书号，不能交给起点。
+    """
+    起点域名 = ("qidian.com", "acts.book.qq.com")
+    for match in re.finditer(r"https?://[^\s\"'<>]+", str(文本 or "")):
+        try:
+            host = (urlsplit(match.group(0)).hostname or "").lower().strip(".")
+        except ValueError:
+            continue
+        if not host:
+            continue
+        if any(host == d or host.endswith("." + d) for d in 起点域名):
+            continue   # 起点自己的域名
+        # 其它任何域名只要带 bookId=，就是别的书源，起点不认领
+        if re.search(r"[?&](?:bookId|bookid|book_id|bid)=", match.group(0), re.I):
+            return True
+    return False
 
 
 def 提取分享短号(文本: Any) -> str | None:
