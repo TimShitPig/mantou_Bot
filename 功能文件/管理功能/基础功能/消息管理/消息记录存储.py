@@ -3038,6 +3038,60 @@ def 批量读取用户昵称(用户列表: list[dict[str, Any]]) -> dict[tuple[s
         _关闭连接(连接)
 
 
+def 批量读取本群成员昵称(
+    查询: list[tuple[str, str, str]],
+) -> dict[tuple[str, str, str], str]:
+    """按 (AppID, 群 OpenID, 成员 OpenID) 查本人最近有效发言昵称，仅供本群展示。"""
+    结果: dict[tuple[str, str, str], str] = {}
+    if not 查询 or not _MySQL可用():
+        return 结果
+    查询项: dict[tuple[str, str, str], None] = {}
+    for 键 in 查询:
+        if not isinstance(键, tuple) or len(键) != 3:
+            continue
+        if not all(isinstance(值, str) and 值 and 值 == 值.strip() and len(值) <= 上限
+                   for 值, 上限 in zip(键, (64, 128, 128))):
+            continue
+        查询项[键] = None
+        if len(查询项) >= 32:
+            break
+    if not 查询项:
+        return 结果
+    连接 = _打开连接()
+    if 连接 is None:
+        return 结果
+    try:
+        # 普通等值命中成员时间索引，BINARY 再核对身份，避免大小写不同的 OpenID 互串。
+        # 每个身份只返回一行，整批一次往返，不读取正文、原始事件或跨群资料。
+        排除通知 = ''.join(" AND message_id NOT LIKE %s" for _ in 本地系统消息编号前缀)
+        单项 = (
+            f"SELECT appid,会话标识,user_id,nickname FROM `{消息记录表名}` "
+            "WHERE 会话标识=%s AND user_id=%s AND BINARY appid=BINARY %s "
+            "AND BINARY 会话标识=BINARY %s AND BINARY user_id=BINARY %s "
+            "AND 消息类型='group' AND is_self=0 AND source='qq_official' "
+            f"{排除通知} AND {_有效用户昵称SQL('nickname', 'user_id')} IS NOT NULL "
+            "ORDER BY ts DESC,id DESC LIMIT 1"
+        )
+        参数: list[str] = []
+        for 应用, 群, 成员 in 查询项:
+            参数.extend((群, 成员, 应用, 群, 成员))
+            参数.extend(前缀 + "%" for 前缀 in 本地系统消息编号前缀)
+        语句 = 单项 if len(查询项) == 1 else " UNION ALL ".join(f"({单项})" for _ in 查询项)
+        with 连接.cursor() as 游标:
+            游标.execute(语句, tuple(参数))
+            for 行 in 游标.fetchall() or ():
+                键 = (_行字段(行, 0, "appid"), _行字段(行, 1, "会话标识"), _行字段(行, 2, "user_id"))
+                if 键 in 查询项:
+                    昵称 = _有效用户昵称(键[2], _行字段(行, 3, "nickname"))
+                    if 昵称:
+                        结果[键] = 昵称
+    except Exception as 异常:
+        logger.warning("本群成员历史昵称批量读取失败：错误类型=%s", type(异常).__name__)
+    finally:
+        _关闭连接(连接)
+    return 结果
+
+
 def _批量读取历史昵称行(
     连接: Any, appid: str, 用户标识列表: list[str], *, 严格应用: bool = True,
 ) -> list[Any]:

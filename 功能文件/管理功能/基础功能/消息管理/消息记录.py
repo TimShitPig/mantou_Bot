@@ -2505,14 +2505,35 @@ def _恢复群成员移除状态(快照: dict[str, Any]) -> None:
             continue
 
 
+def _批量补查群提及昵称(
+    查询: list[tuple[str, str, str]],
+) -> dict[tuple[str, str, str], str]:
+    """仅供历史和列表工作线程调用。补查失败或数据库切换时保留原提及。"""
+    if not 查询 or not _消息数据库已配置():
+        return {}
+    try:
+        快照, 数据库键 = _群成员状态上下文()
+        if not 数据库键 or _消息存储.获取数据库初始化键() != 数据库键:
+            return {}
+        昵称表 = _消息存储.执行数据库配置快照操作(
+            快照, _消息存储.批量读取本群成员昵称, 查询,
+        )
+        return 昵称表 if _群成员状态上下文()[1] == 数据库键 else {}
+    except Exception as 异常:
+        logger.debug("群提及昵称补查失败：错误类型=%s", type(异常).__name__)
+        return {}
+
+
 def _获取消息相关成员资料(
     会话标识: str,
     消息列表: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None,
+    *, 补查群应用: str = "",
 ) -> dict[str, dict[str, Any]]:
     """只复制当前消息页涉及的成员资料，避免把整群资料推到浏览器。"""
     全部资料 = 成员资料缓存.get(str(会话标识 or "").strip()) or {}
     相关标识: set[str] = set()
     消息提及昵称: dict[str, tuple[str, str]] = {}
+    本群提及: dict[str, None] = {}
     for 消息 in 消息列表 or ():
         if not isinstance(消息, dict):
             continue
@@ -2528,6 +2549,8 @@ def _获取消息相关成员资料(
         正文提及 = list(dict.fromkeys(_提及规则.findall(str(消息.get("content") or ""))))
         相关标识.update(正文提及)
         if 正文提及:
+            if 补查群应用 and _引用作用域匹配(消息, 会话标识, "group", 补查群应用):
+                本群提及.update(dict.fromkeys(正文提及))
             原始消息 = _解析消息结构(消息.get("raw_message"))
             原始提及资料 = _提取消息提及资料(原始消息)
             应用 = str(消息.get("appid") or "").strip()
@@ -2592,6 +2615,17 @@ def _获取消息相关成员资料(
              if isinstance(消息, dict) and str(消息.get("chat_type") or "group") == "group"}
     if len(群应用) == 1:
         应用 = next(iter(群应用))
+        if 本群提及 and 应用 == 补查群应用 and not 私聊应用:
+            待查 = []
+            for 标识 in reversed(本群提及):
+                资料 = 结果.get(标识) or {}
+                if 资料.get("nickname_blank") or _有效用户昵称(资料.get("nickname") or 资料.get("username"), 标识):
+                    continue
+                待查.append((应用, 会话标识, 标识))
+                if len(待查) >= 32:
+                    break
+            for (_, _, 标识), 昵称 in _批量补查群提及昵称(待查).items():
+                结果.setdefault(标识, {}).update(nickname=昵称, appid=应用)
         _, 数据库键 = _群成员状态上下文()
         for 成员标识 in 相关标识:
             资料 = _群成员状态资料(数据库键, str(会话标识), 成员标识, 应用)
@@ -9163,6 +9197,19 @@ def _数据库聚合聊天项(
         总数 = len(聊天项)
         if 每页:
             聊天项 = 聊天项[起点:终点]
+    # 分页后仅补未解析的群提及。原始标签留给前端，以便收到成员资料时更新同一条预览。
+    待查 = {}
+    for 项 in 聊天项:
+        if 项["chat_type"] != "group" or not 项["appid"] or _聊天已移除(项):
+            continue
+        for 标识 in _提及规则.findall(项["last_content"]):
+            待查[(项["appid"], 项["chat_id"], 标识)] = 项
+            if len(待查) >= 32:
+                break
+        if len(待查) >= 32:
+            break
+    for 键, 昵称 in _批量补查群提及昵称(list(待查)).items():
+        待查[键].setdefault("mention_profiles", {})[键[2]] = {"nickname": 昵称, "appid": 键[0]}
     return 聊天项, 总数
 
 
@@ -9306,7 +9353,7 @@ def _数据库历史消息(
             "chat_name": 显示名,
             "group_info": 获取缓存的群信息(会话标识, appid),
             "is_admin": bool(群机器人是否管理员(会话标识, appid)) if 类型 == "group" else False,
-            "member_profiles": _获取消息相关成员资料(会话标识, 返回消息),
+            "member_profiles": _获取消息相关成员资料(会话标识, 返回消息, 补查群应用=appid if 类型 == "group" else ""),
             "references": 引用映射,
             **(获取好友关系状态(会话标识, 轻量会话["appid"]) if 类型 == "user" else {}),
         }
@@ -9500,7 +9547,7 @@ def 获取引用定位历史(
             项["raw_message"] = _序列化原始消息(项["raw_message"], 3000)
         if 项.get("content"):
             项["content"] = _表情标签规则.sub(lambda 匹配: _解码表情文本(匹配.group(0)), str(项["content"]))
-    资料 = _获取消息相关成员资料(会话标识, 返回消息) if 缓存作用域匹配 else {}
+    资料 = _获取消息相关成员资料(会话标识, 返回消息, 补查群应用=appid if 类型 == "group" else "") if 缓存作用域匹配 else {}
     群资料 = 获取缓存的群信息(会话标识, appid) if 类型 == "group" and 缓存作用域匹配 else {}
     游标消息 = (窗口.get("messages") or []) if 仅撤回 else 返回消息
     最旧, 最新 = (游标消息[0], 游标消息[-1]) if 游标消息 else ({}, {})
@@ -9619,7 +9666,7 @@ def 获取消息历史(
         "chat_name": _聊天显示名(会话标识, 会话),
         "group_info": 获取缓存的群信息(会话标识, appid),
         "is_admin": bool(群机器人是否管理员(会话标识, appid)) if 类型 == "group" else False,
-        "member_profiles": _获取消息相关成员资料(会话标识, 返回消息),
+        "member_profiles": _获取消息相关成员资料(会话标识, 返回消息, 补查群应用=appid if 类型 == "group" else ""),
         "references": 引用映射,
         **(获取好友关系状态(会话标识, str(会话.get("appid") or "")) if 类型 == "user" else {}),
     }

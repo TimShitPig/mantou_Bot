@@ -3289,6 +3289,30 @@
           msgState.historyCache.delete(oldest);
         }
       };
+      // 侧栏与抽屉只补充本群提及的展示名，不将整页成员混入消息作者或管理权限资料。
+      const msgRosterMentions = new Map();
+      let msgLatestMentionProfiles = null;
+      const msgKnownMention = (id) => {
+        const member = msgRosterMentions.get(id) || msgLatestMentionProfiles?.[id];
+        return msgGroupProfileMatches(member) ? member : null;
+      };
+      const applyMsgRosterMentions = (target, members) => {
+        if (target?.chat_type !== 'group' || !msgMatchesCurrent('group', target.chat_id, target.appid)) return;
+        let changed = false;
+        for (const member of members) {
+          const id = String(member?.member_openid || '').trim();
+          if (!mentionIdPattern.test(id) || !msgGroupProfileMatches(member)
+            || (member.chat_id && member.chat_id !== target.chat_id) || (member.chat_type && member.chat_type !== 'group')) continue;
+          const name = msgNicknameState(member, id);
+          if (!name || msgRosterMentions.get(id)?.nickname === name.nickname) continue;
+          msgRosterMentions.set(id, {nickname:name.nickname, nickname_blank:name.nickname_blank, appid:target.appid, group_id:target.chat_id});
+          changed = true;
+        }
+        if (!changed) return;
+        syncMsgMentionPreview();
+        msgState.messageRenderSignature = null;
+        rerenderMsgRoleTags();
+      };
       const resolveMentionName = (openid, profiles = msgState.profiles) => {
         const id = String(openid || '').trim();
         const profile = profiles?.[id] || {};
@@ -3296,6 +3320,10 @@
         const nickname = validMsgNickname(profile.nickname || profile.username, id);
         if (nickname) return nickname;
         if (profile.nickname_blank || isBlankMsgNickname(profile.nickname || profile.username)) return '\u00a0';
+        if (profiles === msgState.profiles && msgState.chatType === 'group') {
+          const member = msgKnownMention(id);
+          if (member) return member.nickname_blank ? '\u00a0' : member.nickname;
+        }
         return '用户';
       };
       const replaceMsgMentions = (value, profiles = msgState.profiles) => String(value || '').replace(/@+(?=<@(?:!?[A-Za-z0-9_-]{5,128}|all)>)/gi, '').replace(/<@all>/gi, '@全体成员').replace(/<@!?([A-Za-z0-9_-]{5,128})>/g, (_, openid) => `@${resolveMentionName(openid, profiles)}`);
@@ -3431,8 +3459,53 @@
         }).replace(/<qqbot-at-everyone\s*\/?\s*>/gi, '@全体成员');
         return text.replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim();
       };
-      const chatListPreview = (value) => {
-        const text = plainMsgPreview(String(value || '').slice(0, 512));
+      // 列表保留原始提及标签，只提取摘要里实际出现的 OpenID，不能借用另一个群的资料。
+      const msgPreviewMentionProfiles = (chat, ...sources) => {
+        const profiles = Object.create(null);
+        const {chat_type:type, chat_id:chatId, appid} = chat;
+        const active = msgMatchesCurrent(type, chatId, appid);
+        if (type !== 'group') return active ? msgState.profiles : profiles;
+        const text = String(chat.last_content || '').slice(0, 512);
+        if (!appid || !chatId || !/<@!?[A-Za-z0-9_-]{5,128}>|<qqbot-at-user\b/i.test(text)) return profiles;
+        if (active) sources.unshift(msgState.profiles, msgRosterMentions);
+        sources.push(chat.mention_profiles, msgState.historyCache.get(msgChatKey(chat))?.member_profiles);
+        for (const match of text.matchAll(/<@!?([A-Za-z0-9_-]{5,128})>|<qqbot-at-user\b([^>]*)>/gi)) {
+          const id = match[1] || decodeMsgToken(msgTagAttribute(match[2], 'id'));
+          if (!mentionIdPattern.test(id) || profiles[id]) continue;
+          for (const source of sources) {
+            const profile = source === msgRosterMentions ? source.get(id) : source?.[id];
+            if (!profile || (profile.appid && String(profile.appid).trim() !== appid)
+              || (profile.chat_type && profile.chat_type !== 'group')
+              || [profile.group_id, profile.group_openid, profile.chat_id].some(group => group && group !== chatId)
+              || (profile.member_openid && profile.member_openid !== id)) continue;
+            const name = msgNicknameState(profile, id);
+            if (!name) continue;
+            profiles[id] = {appid, group_id:chatId, nickname:name.nickname, nickname_blank:name.nickname_blank};
+            break;
+          }
+        }
+        return profiles;
+      };
+      const syncMsgMentionPreview = () => {
+        if (msgState.chatType !== 'group' || !msgState.chatId) return;
+        const key = msgScopeKey('group', msgState.chatId, msgState.chatAppid);
+        const chat = msgState.realtimeChats.get(key) || msgState.chats.find(row => msgMatchesCurrent(row.chat_type, row.chat_id, row.appid));
+        if (!chat || !String(chat.last_content || '').includes('<')) return;
+        const profiles = msgPreviewMentionProfiles(chat);
+        const serialized = JSON.stringify(profiles);
+        const changed = serialized !== JSON.stringify(msgLatestMentionProfiles || {});
+        if (changed) {
+          msgLatestMentionProfiles = profiles;
+          msgState.messageRenderSignature = null;
+        }
+        if (serialized !== JSON.stringify(chat.mention_profiles || {})) {
+          chat.mention_profiles = profiles;
+          scheduleMsgChatRender();
+        }
+        return changed;
+      };
+      const chatListPreview = (chat) => {
+        const text = plainMsgPreview(String(chat.last_content || '').slice(0, 512), msgPreviewMentionProfiles(chat));
         return text.length > 120 ? `${text.slice(0, 120)}…` : text;
       };
       const msgRemovedMemberNames = (message) => message?.source === 'group_members_removed' && Array.isArray(message.system_members)
@@ -3936,9 +4009,13 @@
         if (msgSummaryIsNewer(existing, cursor)) return {};
         const preview = msgAnnouncementText(message)
           || (Object.prototype.hasOwnProperty.call(payload, 'last_content') ? String(payload.last_content || '') : msgMessagePreview(message));
+        const summary = {chat_id:payload.chat_id, chat_type:payload.chat_type || message.chat_type || 'group',
+          appid:payload.appid || message.appid, last_content:preview};
         return {
           ...cursor,
-          last_content:replaceMsgMentions(preview),
+          last_content:preview,
+          ...(summary.chat_type === 'group' ? {mention_profiles:msgPreviewMentionProfiles(summary,
+            payload.mention_profiles, payload.member_profiles, existing.mention_profiles)} : {}),
           last_time:String(payload.last_time || (Number(message.ts || 0) === eventTs ? message.timestamp : '') || new Date(eventTs * 1000).toISOString()),
           last_message_id:String(payload.last_message_id || message.message_id || ''),
         };
@@ -3985,6 +4062,7 @@
         if (msgState.chatRenderTimer) { clearTimeout(msgState.chatRenderTimer); msgState.chatRenderTimer = null; }
         if (msgState.chatListScrollTimer) { clearTimeout(msgState.chatListScrollTimer); msgState.chatListScrollTimer = null; }
         closeGroupSettings(true); closeGroupRail();
+        msgRosterMentions.clear(); msgLatestMentionProfiles = null;
         msgModalIds.forEach((id) => setMsgModal(id, false));
         hideMsgCtx();
         if (msgState.multi) exitMultiMode();
@@ -4441,6 +4519,16 @@
             ? (contactState.nickname_blank ? '\u00a0' : contactState.nickname) : '';
           const contactAvatar = isPrivate ? String(current.avatar || overlay.avatar || '') : '';
           const serverNewer = msgSummaryIsNewer(current, overlay);
+          // 同一条摘要补齐昵称时，不让先到的实时占位覆盖服务器结果。
+          const sameSummary = current.last_message_id || overlay.last_message_id
+            ? current.last_message_id === overlay.last_message_id
+            : (msgHasHistoryOrder(current) && msgHasHistoryOrder(overlay) && current.history_origin === overlay.history_origin
+              && current.history_order === overlay.history_order) || (current.last_record_id > 0 && current.last_record_id === overlay.last_record_id);
+          if (serverSnapshot && !isPrivate && sameSummary
+            && (current.mention_profiles || /<@!?[A-Za-z0-9_-]{5,128}>|<qqbot-at-user\b/i.test(overlay.last_content || ''))) {
+            if (current.last_content) overlay.last_content = current.last_content;
+            overlay.mention_profiles = msgPreviewMentionProfiles(current, current.mention_profiles, overlay.mention_profiles);
+          }
           if (serverNewer && Number(current.group_info_updated_at || 0) >= Number(overlay.group_info_updated_at || 0)
             && (isPrivate || msgKnownGroupMemberCount(current.member_num, current.group_member_num) !== null
               || msgKnownGroupMemberCount(overlay.member_num, overlay.group_member_num) === null)) {
@@ -4564,6 +4652,8 @@
       const msgGroupSnapshotScope = (target) => JSON.stringify([target?.chat_id || '', target?.chat_type || '', target?.appid || '']);
       const msgGroupSnapshotVisible = () => !$('page-messages')?.hidden && document.visibilityState !== 'hidden';
       const stopMsgGroupSnapshots = () => {
+        msgMentionLookup?.abort();
+        msgMentionLookup = null;
         Object.keys(msgGroupSnapshotTasks).forEach((kind) => {
           const task = msgGroupSnapshotTasks[kind];
           msgGroupSnapshotTasks[kind] = null;
@@ -4740,7 +4830,7 @@
         const unread = viewingAtBottom ? 0 : Number(chat.unread || 0);
         if (viewingAtBottom && Number(chat.unread || 0) > 0) queueMicrotask(() => markMsgRead(chat.chat_id, false, chat.chat_type, chat.appid));
         const removedText = removed ? msgChatRemovedText(chat) : '';
-        let preview = removed ? removedText : (chatListPreview(chat.last_content) || '（无文本内容）');
+        let preview = removed ? removedText : (chatListPreview(chat) || '（无文本内容）');
         if (msgState.search) {
           if (msgSearchMatches(chat.chat_id)) preview = `${chat.chat_type === 'group' ? '群 ID' : '用户 ID'}：${chat.chat_id}`;
           else if (chat.chat_type === 'group' && msgSearchMatches(chat.group_qq)) preview = `群号：${chat.group_qq}`;
@@ -4830,6 +4920,7 @@
         if (localAdmins.size !== previousAdminCount) saveLocalAdminGroups(localAdmins);
         msgState.chats = chats;
         if (msgState.chatId) updateMsgHead({});
+        if (syncMsgMentionPreview()) rerenderMsgRoleTags();
         const knownChatIds = new Set(chats.map((chat) => String(chat.chat_id || '')).filter(Boolean));
         [msgState.adminByChat, msgState.adminScanAttempted, msgState.adminScanFailures, msgState.adminCheckedAt]
           .forEach((map) => map.forEach((_value, key) => { if (!knownChatIds.has(String(key))) map.delete(key); }));
@@ -5079,6 +5170,7 @@
         msgState.botIsAdmin = cachedAdmin;
         msgState.botRole = '';
         msgState.profiles = {};
+        msgRosterMentions.clear(); msgLatestMentionProfiles = null;
         msgState.historyData = null;
         clearMsgQuote();
         msgState.messages = [];
@@ -5393,7 +5485,7 @@
           msgState.messages = msgState.messages.filter((message) => !msgIsKnownCleared(message, msgState.chatType, msgState.chatId, msgState.chatAppid));
           const hasLocalNewMessages = msgState.messages.length > 0 || msgState.chats.some((chat) => affects(chat.chat_type, chat.chat_id, chat.appid));
           if (scope === 'chat' && payload.conversation_removed === true && Number(payload.remaining_count) === 0 && !hasLocalNewMessages) {
-            stopMsgGroupSnapshots(); closeComposerMentionPicker(); closeGroupRail();
+            stopMsgGroupSnapshots(); closeComposerMentionPicker(); closeGroupRail(); msgRosterMentions.clear(); msgLatestMentionProfiles = null;
             Object.assign(msgState, {chatId:'', chatType:'group', chatAppid:msgState.selectedAppid, chatRemoved:false, recalledOnly:false,
               messages:[], profiles:{}, historyData:null, historyWindow:null, historyActiveScope:'', renderedChatId:'',
               messageRenderSignature:null, initialScrollChatId:'', botIsAdmin:false, botRole:'',
@@ -8176,6 +8268,8 @@
           msgs,
         );
         msgState.profiles = profiles;
+        syncMsgMentionPreview();
+        void lookupMsgReplyMention();
         renderMsgQuotePreview();
         const referenceIndex = buildMsgReferenceIndex(msgs, data.references, profiles);
         const renderSignature = JSON.stringify({
@@ -8693,6 +8787,7 @@
         };
         msgState.realtimeChats.set(chatKey, overlay);
         if (friendChanged || contactNameChanged || isNewEvent || overlay.last_content !== existing.last_content || overlay.last_ts !== existing.last_ts
+          || JSON.stringify(overlay.mention_profiles) !== JSON.stringify(existing.mention_profiles)
           || !msgState.chats.some((chat) => chat.chat_type === chatType && String(chat.chat_id || '') === chatId && msgInSelectedBot(chat))) {
           scheduleMsgChatRender();
         }
@@ -9711,6 +9806,59 @@
         await rail[kind]?.pending;
         return groupRailCurrent(rail) ? getGroupRailPage(target, kind) : null;
       };
+      // 只补当前群最新一条机器人回复开头的提及。优先等已发起的侧栏请求，不让历史页触发批量查询。
+      let msgMentionLookup = null;
+      const msgMentionCooldown = new Map();
+      const missingMsgReplyMention = (target) => {
+        if (!msgGroupSnapshotVisible() || msgState.historyWindow || msgState.recalledOnly || msgState.chatRemoved
+          || (compactMessageViewport.matches && !document.body.classList.contains('msg-mobile-chat-view'))) return '';
+        for (let i = msgState.messages.length - 1; i >= 0; i--) {
+          const m = msgState.messages[i];
+          if (!String(m.source || '').startsWith('bot_') || m.appid !== target.appid || m.chat_type !== 'group'
+            || (m.chat_id && m.chat_id !== target.chat_id) || (m._session && m._session !== target.chat_id)
+            || m.optimistic_id || m.send_status === 'failed' || msgIsRecalled(m)) continue;
+          const id = String(m.content || '').match(/^\s*@*<@!?([A-Za-z0-9_-]{5,128})>/)?.[1];
+          if (!id || msgKnownMention(id) || msgNicknameState(msgState.profiles[id], id)
+            || msgMemberRemoved({...target, user_id:id}, msgState.profiles[id])) return '';
+          return id;
+        }
+        return '';
+      };
+      const lookupMsgReplyMention = async () => {
+        const target = captureGroupTarget();
+        if (!target || msgMentionLookup || activeView !== 'messages') return;
+        const id = missingMsgReplyMention(target);
+        if (!id) return;
+        const key = JSON.stringify([target.appid, target.chat_id, id]);
+        if (msgMentionCooldown.get(key) > Date.now()) return;
+        const generation = msgMemberOperationContext();
+        const controller = msgMentionLookup = new AbortController();
+        const current = () => !controller.signal.aborted && msgKickTargetCurrent(target, generation)
+          && missingMsgReplyMention(target) === id;
+        let timeout;
+        try {
+          await groupRailFor(target)?.members?.pending;
+          if (!current()) return;
+          msgMentionCooldown.delete(key);
+          msgMentionCooldown.set(key, Date.now() + 60000);
+          if (msgMentionCooldown.size > 256) msgMentionCooldown.delete(msgMentionCooldown.keys().next().value);
+          timeout = setTimeout(() => controller.abort(), 10000);
+          const data = await api('message/group-member/info', {method:'POST', signal:controller.signal,
+            body:JSON.stringify({...target, member_openid:id})});
+          if (current() && msgGroupSnapshotMatches(data, target) && data.member?.member_openid === id) {
+            applyMsgRosterMentions(target, [data.member]);
+          }
+        } catch (error) {
+          if (error.status === 401 && current()) showAuthError(error);
+        } finally {
+          clearTimeout(timeout);
+          if (msgMentionLookup === controller) {
+            msgMentionLookup = null;
+            // 在途期间若已出现新的回复，只检查当前最新一条，跳过中间消息。
+            if (msgKickTargetCurrent(target, generation) && missingMsgReplyMention(target) !== id) void lookupMsgReplyMention();
+          }
+        }
+      };
       const renderGroupRail = (rail, kind) => {
         if (!groupRailCurrent(rail)) return;
         const page = rail[kind];
@@ -9754,6 +9902,7 @@
           let rows = cursor ? page.rows.concat(data[kind]) : data[kind];
           if (kind === 'members') rows = [...new Map(rows.filter((m) => typeof m?.member_openid === 'string' && m.member_openid.trim()).map((m) => [m.member_openid, m])).values()];
           Object.assign(page, {rows, cursors, nextCursor:data.next_cursor, loaded:true, available:data.editable !== false});
+          if (kind === 'members') applyMsgRosterMentions(rail.target, data.members);
         }).catch((error) => {
           if (!isCurrent()) return;
           if (error.status === 401) showAuthError(error);
@@ -9888,6 +10037,7 @@
               page.cursors = seen;
               page.rows = [...new Map(page.rows.map((member) => [member.member_openid,member])).values()];
               updateGroupRailPage(session.target, kind, page.rows, page.nextCursor, seen, page.available);
+              applyMsgRosterMentions(session.target, validRows);
             }
           }
           groupSettingsMessage(kind, !page.available || session.settings?.can_manage === false ? '当前权限仅允许查看' : members ? '' : '每次最多选择 20 人，翻页会清空选择');
@@ -10180,6 +10330,7 @@
           if (!groupSettingsCurrent(session) || session.detailRequest !== request) return;
           const member = data.member;
           if (!msgGroupSnapshotMatches(data, session.target) || !member || member.member_openid !== id) throw new Error('成员资料返回不完整，请重试');
+          applyMsgRosterMentions(session.target, [member]);
           const role = normalizeMsgMemberRole(member.member_role ?? member.role);
           const fields = [['身份', ({owner:'群主',admin:'管理员',member:'成员'}[role] || '未知') + (member.bot === true ? ' · 机器人' : '')],['OpenID', id],['加入时间', member.joined_at ? groupMuteDate(member.joined_at) : '未提供']];
           content.innerHTML = `<div class="msg-group-detail-head"><span class="msg-avatar">${groupMemberAvatar(member, session)}</span><strong>${esc(groupMemberName(member))}</strong></div>`
