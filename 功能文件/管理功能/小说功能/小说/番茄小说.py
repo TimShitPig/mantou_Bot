@@ -1904,6 +1904,9 @@ _番茄阅读TT盐 = base64.b64decode(
     "TdTC5rgxYgkOUrPHpnM7pByyRiuCmrWKGWs521cXdST0m69/COjWjSanLjfBqVovHwWlGJKu8pSXMrYqOKrdWA=="
 )
 _番茄阅读搜索状态 = globals().get("_番茄阅读搜索状态", {})
+# klink_egdi 是设备侧的会话令牌，服务端把它计入签名 query。缺这一项时搜索接口
+# 会返回 HTTP 200 空响应而不是报错，因此必须随参数一起发送。
+_番茄阅读KLINK = "AALCP8nqsXRa_lBZzlLq4q9v878cJUWR8PWmIFJ1CkiXhQLR8-e01J_J"
 
 
 class 番茄小说搜索错误(RuntimeError):
@@ -2091,7 +2094,19 @@ def _番茄阅读搜索请求头(url: str) -> dict[str, str]:
     随机 = secrets.token_bytes(4)
     密钥 = hashlib.md5(随机 + b"1967").hexdigest().encode("ascii")
     return {
-        "User-Agent": "com.dragon.read", "Accept": "*/*", "Accept-Encoding": "gzip",
+        # App 侧的完整头集合。只发签名头时服务端同样返回 HTTP 200 空响应，
+        # 因此这些静态头必须一起带上。
+        "User-Agent": (
+            f"com.dragon.read/{_番茄阅读版本} (Linux; U; Android 15; "
+            "zh_CN_#Hans; NCO-AL00; Build/V417IR;tt-ok/3.12.13.20)"
+        ),
+        "Accept": "application/json; charset=utf-8,application/x-protobuf",
+        "Accept-Encoding": "gzip",
+        "Authorization": "Bearer", "lc": "101", "sdk-version": "2",
+        "passport-sdk-version": "5051452",
+        "x-tt-store-region": "cn-gd", "x-tt-store-region-src": "did",
+        "X-Xs-From-Web": "0",
+        "x-vc-bdturing-sdk-version": "4.0.3.cn",
         "x-argus": _番茄阅读Argus(urllib.parse.urlsplit(url).query, 时间戳),
         "x-ladon": b64(随机 + _番茄阅读_speck_encrypt(
             密钥, f"{时间戳}-1611921764-1967".encode("ascii"),
@@ -2354,6 +2369,61 @@ def _解析番茄阅读搜索页(
     }}
 
 
+def _番茄阅读搜索参数(
+    设备: dict[str, str], 关键词: str, 偏移: int, 每批: int,
+) -> dict[str, str]:
+    """构造 App 综合页搜索的完整参数表。
+
+    服务端按完整 query 校验签名：参数缺一项或顺序变动都会返回 HTTP 200 空响应
+    （不是报错）。早期版本只发 22 个参数，服务端收紧了要求后全部空响应；
+    这里补齐 App 实际发送的 81 个字段。顺序与抓包一致，device_* 取自当前游客。
+    """
+    参数: dict[str, str] = {
+        "query": 关键词, "last_search_page_query": 关键词,
+        "bookshelf_search_plan": "4", "live_room_id": "0", "user_is_login": "0",
+        "bookstore_tab": "2", "biz_config_ctx_infos": "",
+        "clicked_content": "page_search_button", "report_info": "",
+        "use_lynx": "false", "tab_type": "1", "last_book_consume_time": "0",
+        "product_id": "0", "line_words_num": "0", "tab_name": "store",
+        "last_consume_interval": "0", "pad_column_cover": "0",
+        "only_feed": "false", "from_rs": "false", "only_large_card": "false",
+        "count": str(每批), "search_source": "1", "search_source_id": "clks###",
+        "use_correct": "false", "last_search_page_interval": "3642",
+        "seed_product_id": "0", "from_half_screen": "false",
+        "is_first_enter_search": "false", "device_platform": "android",
+        "os": "android", "ssmix": "a", "channel": _番茄阅读渠道,
+        "aid": "1967", "app_name": "novelapp",
+        "version_code": _番茄阅读版本, "version_name": _番茄阅读版本名,
+        "manifest_version_code": _番茄阅读版本,
+        "update_version_code": _番茄阅读版本,
+        "resolution": "1920*1080", "dpi": "280",
+        "device_type": 设备["device_model"], "device_brand": 设备["device_brand"],
+        "language": "zh", "os_api": 设备["os_api"], "os_version": 设备["os_version"],
+        "ac": "wifi", "normal_session_cnt_in_day": "0", "gender": "2",
+        "cold_start_session_cnt_in_day": "0", "host_abi": "arm64-v8a",
+        "dragon_device_type": "phone", "sys_mini_window": "0",
+        "pv_player": _番茄阅读版本, "app_mini_window": "0",
+        "compliance_status": "0", "har_status": "0",
+        "cold_start_session_cnt_in_life": "2", "charging": "1",
+        "normal_session_cnt_in_life": "4", "is_power_save_mode": "0",
+        "app_dark_mode": "1", "screen_brightness": "21", "battery_pct": "87",
+        "down_speed": "60000", "sys_dark_mode": "1",
+        "need_personal_recommend": "1", "player_so_load": "1",
+        "font_scale": "100", "is_android_pad_screen": "1", "network_type": "4",
+        "rom_version": "V417IR+release-keys", "current_volume": "100",
+        "iid": 设备["install_id"], "device_id": 设备["device_id"],
+        "cdid": 设备["cdid"],
+        "klink_egdi": _番茄阅读KLINK,
+        "client_ab_info": '{"middle_style_from_video":false,'
+                          '"result_style_from_video":false}',
+        "offset": str(偏移),
+    }
+    # 会话标识每次注册后随机生成，保持同一游客在一轮搜索内稳定即可。
+    参数["normal_session_id"] = 设备.get("session_id") or _番茄阅读UUID() + "#1"
+    参数["cold_start_session_id"] = 设备.get("cold_session_id") or _番茄阅读UUID()
+    return 参数
+
+
 async def 异步获取番茄小说搜索页(
     session: Any, 关键词: str, 偏移: int, 每批: int, 截止时间: float,
     *, 回传参数: str = "", 搜索ID: str = "",
@@ -2361,19 +2431,7 @@ async def 异步获取番茄小说搜索页(
     设备 = await _取得番茄阅读游客(session, 截止时间)
     循环 = asyncio.get_running_loop()
     搜索锁 = _番茄阅读搜索状态[循环].setdefault("search_lock", asyncio.Lock())
-    参数 = {
-        "iid": 设备["install_id"], "device_id": 设备["device_id"], "cdid": 设备["cdid"],
-        "ac": "wifi", "channel": _番茄阅读渠道, "aid": "1967", "app_name": "novelapp",
-        "version_code": _番茄阅读版本, "version_name": _番茄阅读版本名,
-        "device_platform": "android", "os": "android", "ssmix": "a",
-        "os_version": 设备["os_version"], "device_type": 设备["device_model"],
-        "device_brand": 设备["device_brand"],
-        "update_version_code": _番茄阅读版本, "manifest_version_code": _番茄阅读版本,
-        "pv_player": _番茄阅读版本, "query": 关键词, "offset": str(偏移),
-        "count": str(每批), "tab_type": "1", "search_source": "1",
-        "bookshelf_search_plan": "4", "bookstore_tab": "2", "tab_name": "store",
-        "user_is_login": "0", "use_correct": "false", "selected_items": "",
-    }
+    参数 = _番茄阅读搜索参数(设备, 关键词, 偏移, 每批)
     if 偏移 and 回传参数:
         参数["passback"] = 回传参数
     if 偏移 and 搜索ID:
