@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 
 from astrbot.api import logger
 
+from 功能文件.管理功能.小说功能.功能.文本处理 import 小说分享协议, 提取小说分享链接
+
 # reload 复用模块字典：保留输入和状态，不把关闭的生成器当作可续传任务。
 _运行中的小说任务: set[asyncio.Task[Any]] = globals().get("_运行中的小说任务", set())
 _小说任务记录: dict[tuple[Any, ...], dict[str, Any]] = globals().get("_小说任务记录", {})
@@ -232,11 +234,7 @@ async def _创建恢复回复流(记录: dict[str, Any]) -> Any:
     return getattr(模块, 工厂["name"])(*工厂["args"], **工厂["kwargs"])
 
 
-_协议 = r"(?:https?|qb)://"
-_网址字符 = r"[^\s'\"<>`，。；、！？：《》【】（）“”‘’\u200b\u3400-\u9fff]"
-# 允许两个地址直接相连。查询串和片段里的回跳地址仍属于原链接。
-_分享链接 = re.compile(rf"{_协议}(?:(?!{_协议}|[?#]){_网址字符})+(?:[?#]{_网址字符}*)?", re.I)
-_嵌套地址参数 = re.compile(rf"([?&#][^?&#=]*=){_协议}[^&#]*", re.I)
+_嵌套地址参数 = re.compile(rf"([?&#][^?&#=]*=){小说分享协议}[^&#]*", re.I)
 # 部分单书解析器也接受分享文案里的书号或域名片段，批量入口须先核对独立网址的主机。
 _分享域名 = {
     "起点": ("qidian.com", "acts.book.qq.com"),
@@ -265,16 +263,14 @@ async def 识别多链接(
     event: Any, 命令文本: str, 配置: Any, 平台入口: tuple[tuple[str, Callable], ...],
 ) -> list[tuple[str, dict[str, Any]]] | None:
     """只拆本条文字。单链接、卡片和指令返回 None，保留原有整条消息识别。"""
-    文本 = 命令文本.replace(r"\/", "/")
-    if 文本.startswith(("{", "[{")):
+    if 命令文本.startswith(("{", "[{")):
         return None
-    匹配项 = list(_分享链接.finditer(文本))
-    if len(匹配项) < 2:
+    链接列表 = list(提取小说分享链接(命令文本))
+    if len(链接列表) < 2:
         return None
     结果 = []
     已见: set[str] = set()
-    for 匹配 in 匹配项:
-        链接 = 匹配.group().rstrip(")]},.;!").replace("&amp;", "&")
+    for 链接 in 链接列表:
         if 链接 in 已见:
             continue
         已见.add(链接)

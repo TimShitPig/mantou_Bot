@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，控制台集成在 AstrBot 工作台插件页中，并提供 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.693-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.694-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.693 |
+| 版本 | v6.1.694 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -68,6 +68,8 @@ Token、素材准备/完成、`gateway/bot` 及频道私信基础QPS没有查到
 书旗 XML 目录仅在返回有效非负 `TotalCount` 时核对条目数量；缺失计数不作数量不一致告警。接口未提供任何有效章节时仍停止下载，不生成空文件。
 
 番茄正文补拉按分组和章节保存成功结果，缺章或正文格式异常仅追加一轮失败章节补拉；每轮请求的超时、连接异常和408/指定5xx最多额外尝试一次，明确业务拒绝、403、429不自动重放。日志分别显示已处理、成功和失败数量，并记录受控失败阶段与数字状态。最终仍缺章时停止整本交付，不生成缺章占位文件。
+
+**起点链接识别** 直接下载只接受起点书籍链接、H5 分享链接和 `acts.book.qq.com/s/ct/` 分享短链。裸书号和「起点 书号」等文字不再触发下载。仍可用「起点找书名 仙逆」搜索后按结果编号选书。
 
 **起点并发下载** 在同一进程内按起点账号排队。同一数据库、机器人和账号下，同时请求同一本书只读取一次，各会话仍独立上传和发送。遇到 `-190021` 或 HTTP 429 后停止后续请求，已取得的章节照常交付。该账号的下载至少暂停 60 秒，服务端指定更长等待时间时以其为准。冷却期间的请求直接结束，期满后需重新发起。
 

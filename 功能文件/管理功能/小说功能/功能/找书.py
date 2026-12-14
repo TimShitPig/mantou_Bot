@@ -3705,7 +3705,7 @@ async def 获取找书下载回复流(
             return "下载失败 请重试"
         return 梧桐小说.生成梧桐下载回复流(event, 书籍编号, 配置)
     if 平台 == "起点" and 起点小说 is not None:
-        if not 起点小说.是否起点书号指令(f"起点 {书籍编号}"):
+        if not re.fullmatch(r"[1-9][0-9]{4,11}", 书籍编号):
             return "下载失败 请重试"
         return 起点小说.生成起点下载回复流(event, 书籍编号, 配置)
     if 平台 == "书耽" and 书耽小说 is not None:

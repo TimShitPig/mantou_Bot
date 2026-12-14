@@ -32,7 +32,7 @@ from dataclasses import asdict, dataclass, field
 from email.utils import parsedate_to_datetime
 from weakref import WeakValueDictionary
 from typing import Any, AsyncIterator, Callable, Mapping, Sequence
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import SplitResult, parse_qsl, quote, urlencode, urljoin, urlsplit
 
 try:
     from astrbot.api import logger
@@ -48,7 +48,7 @@ except ImportError as exc:  # pragma: no cover
 from 功能文件.管理功能.小说功能.小说 import 疯狂追书小说
 from 功能文件.管理功能.小说功能.小说 import 番茄小说
 from 功能文件.管理功能.网盘功能 import 交付计时
-from 功能文件.管理功能.小说功能.功能.文本处理 import 格式化小说字数
+from 功能文件.管理功能.小说功能.功能.文本处理 import 提取小说分享链接, 格式化小说字数
 from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
     安全整数,
     已配置运行状态数据库,
@@ -1368,86 +1368,6 @@ def _收集卡片书籍(node: Any, depth: int = 0) -> list[dict[str, Any]]:
 # 与馒头Bot 的对接层
 # --------------------------------------------------------------------------
 
-_下载命令正则 = re.compile(
-    r"(?:起点|起点中文网|起点读书|起点小说)[\s：:]+(\d{5,12})", re.I
-)
-# 链接形态：起点域名或 QQ 阅读短链，允许前面带“起点”前缀
-_分享链接正则 = re.compile(
-    r"(?:起点|起点中文网|起点读书|起点小说)?\s*"
-    r"(https?://[^\s]*(?:qidian\.com|acts\.book\.qq\.com|book\.qq\.com)[^\s]*)", re.I
-)
-
-
-def 是否起点书号指令(命令文本: Any) -> bool:
-    """快速判断一条消息是否是起点书号下载指令。"""
-    return isinstance(命令文本, str) and bool(_下载命令正则.fullmatch(命令文本.strip()))
-
-
-def 提取起点来源(event: Any, 命令文本: Any = "") -> str | None:
-    """从命令文本或消息文本中取出起点书号。
-
-    支持三种形态：
-    * ``起点 <书号>``（也接受 起点中文网 / 起点读书 / 起点小说 前缀）
-    * 裸书号（找书结果分发时的用法）
-    * 起点分享链接；短链需要异步换号，此处只处理带 bookId 的那类，
-      短链由 ``获取起点小说回复流`` 先调 ``解析分享链接`` 补齐。
-    """
-    消息文本 = (event.get("message_str") if isinstance(event, Mapping)
-                else getattr(event, "message_str", ""))
-    for 文本 in (命令文本, 消息文本):
-        if not isinstance(文本, str):
-            continue
-        简洁 = 文本.strip()
-        匹配 = _下载命令正则.fullmatch(简洁)
-        if 匹配:
-            return 匹配.group(1)
-        if re.fullmatch(r"[1-9][0-9]{4,11}", 简洁):
-            return 简洁
-        直取 = 提取分享书号(简洁)
-        if 直取 and not _是QQ阅读页面链接(简洁):
-            return 直取
-    return None
-
-
-def _是QQ阅读页面链接(文本: str) -> bool:
-    """QQ 阅读自己的页面（book.qq.com/book-detail 等）不归起点管。
-
-    acts.book.qq.com 是起点的短链跳转入口（302 到起点分享页），不算 QQ
-    阅读页面；其余 book.qq.com / reader.qq.com / wbook.qq.com 均为 QQ 阅读。
-    """
-    for match in re.finditer(r"https?://[^\s\"'<>]+", str(文本 or "")):
-        try:
-            host = (urlsplit(match.group(0)).hostname or "").lower().strip(".")
-        except ValueError:
-            continue
-        if not host or host == "acts.book.qq.com" or host.endswith(".acts.book.qq.com"):
-            continue
-        if (host == "book.qq.com" or host.endswith(".book.qq.com")
-                or host == "reader.qq.com" or host.endswith(".reader.qq.com")
-                or host == "wbook.qq.com" or host.endswith(".wbook.qq.com")):
-            return True
-    return False
-
-
-def 提取起点短链(event: Any, 命令文本: Any = "") -> str | None:
-    """取出消息里的起点分享链接（含只有 shareId 的短链）。
-
-    QQ 阅读自己的页面（book.qq.com/book-detail 等）不在这里认领，
-    由 QQ 阅读书源处理；起点只管 acts.book.qq.com 短链和 qidian.com。
-    """
-    消息文本 = (event.get("message_str") if isinstance(event, Mapping)
-                else getattr(event, "message_str", ""))
-    for 文本 in (命令文本, 消息文本):
-        if not isinstance(文本, str):
-            continue
-        if _是QQ阅读页面链接(文本):
-            continue
-        匹配 = _分享链接正则.search(文本.strip())
-        if 匹配:
-            return 匹配.group(1)
-    return None
-
-
 def 规范化起点书籍信息(书籍编号: str, 详情: Mapping[str, Any]) -> dict[str, Any]:
     标题 = str(详情.get("title") or "").strip()
     return {
@@ -1556,65 +1476,60 @@ async def 搜索起点小说(关键词: str, *, 最大页数: int = 1,
 _SHARE_RESOLVE_PATH = "/argus/api/v1/bookdetail/getshareshortinfo"
 _SHARE_HOST = "https://h5.if.qidian.com"
 
-_书号直取正则 = re.compile(
-    r"(?:[?&](?:bookId|bookid|bid)=|/book/)([1-9][0-9]{5,11})", re.I
-)
-_分享ID正则 = re.compile(r"[?&](?:id|shortParam)=([0-9]{10,20})", re.I)
-# 分享链接可能落在多个域名下：起点自有 + QQ 阅读的短链跳转入口。
-# 注意排除 QQ 阅读自己的页面（book.qq.com/book-detail 等）——那是 QQ 阅读书源的
-# 链接；起点只认 acts.book.qq.com 短链和 qidian.com 域名。
-_分享域名正则 = re.compile(
-    r"(?:https?://[^\s]*(?:qidian\.com|acts\.book\.qq\.com|book\.qq\.com)[^\s]*)", re.I
-)
-_QQ阅读页面域名正则 = re.compile(r"^(?:[a-z0-9-]+\.)*(?:reader\.qq\.com|book\.qq\.com)$", re.I)
 _HTML_UA = ("Mozilla/5.0 (Linux; Android 13; PGBM10) AppleWebKit/537.36 "
             "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
 
 
-def 提取分享书号(文本: Any) -> str | None:
-    """从链接里直接取书号；没有则返回 None。
+@dataclass(frozen=True)
+class _起点分享:
+    链接: str
+    书号: str | None = None
+    短号: str | None = None
 
-    必须校验域名：话本、QQ阅读等书源的 URL 也带 ``bookId=``（如话本的
-    ``ihuaben.com/...?bookId=15379043``），不校验域名会把它误判成起点书号，
-    请求后返回 ``-1012 作品失联``。只从起点自己的域名 / QQ 阅读短链入口取。
-    """
-    if not isinstance(文本, str):
+
+def _起点分享地址(链接: str) -> SplitResult | None:
+    """入口和每次跳转都按实际主机判断，不能用文案或参数中的域名放行。"""
+    try:
+        地址 = urlsplit(链接)
+        if 地址.scheme not in ("http", "https") or 地址.username is not None:
+            return None
+        if 地址.port not in (None, 80, 443):
+            return None
+        主机 = (地址.hostname or "").rstrip(".")
+    except ValueError:
         return None
-    if _含其它书源链接(文本):
+    if 主机 == "qidian.com" or 主机.endswith(".qidian.com") or 主机 == "acts.book.qq.com":
+        return 地址
+    return None
+
+
+def _解析起点分享(链接: str) -> _起点分享 | None:
+    地址 = _起点分享地址(链接)
+    if 地址 is None:
         return None
-    匹配 = _书号直取正则.search(文本)
-    return 匹配.group(1) if 匹配 else None
+    if (地址.hostname or "").rstrip(".") == "acts.book.qq.com":
+        # QQ 阅读的其余页面不属于起点，只认官方分享跳转入口。
+        return _起点分享(链接) if re.fullmatch(r"/s/ct/[^/]+/?", 地址.path) else None
+    路径书号 = re.fullmatch(r"/book/([1-9][0-9]{5,11})/?", 地址.path, re.I)
+    if 路径书号:
+        return _起点分享(链接, 书号=路径书号[1])
+    分享页 = 地址.path.rstrip("/").lower().endswith("/share-link")
+    短号 = None
+    for 名称, 值 in parse_qsl(地址.query):
+        if 名称.lower() in ("bookid", "bid") and re.fullmatch(r"[1-9][0-9]{5,11}", 值):
+            return _起点分享(链接, 书号=值)
+        if 分享页 and 名称.lower() in ("id", "shortparam") and re.fullmatch(r"[0-9]{10,20}", 值):
+            短号 = 值
+    return _起点分享(链接, 短号=短号) if 短号 else None
 
 
-def _含其它书源链接(文本: str) -> bool:
-    """文本里是否含其它书源的链接（这些链接的 bookId 不属于起点）。
-
-    起点分享链接的域名只有 qidian.com / acts.book.qq.com。话本（ihuaben.com）、
-    QQ阅读（book.qq.com / reader.qq.com / wbook.qq.com）、番茄、七猫等书源的链接
-    虽然也带 ``bookId=``，但那是它们自己的书号，不能交给起点。
-    """
-    起点域名 = ("qidian.com", "acts.book.qq.com")
-    for match in re.finditer(r"https?://[^\s\"'<>]+", str(文本 or "")):
-        try:
-            host = (urlsplit(match.group(0)).hostname or "").lower().strip(".")
-        except ValueError:
-            continue
-        if not host:
-            continue
-        if any(host == d or host.endswith("." + d) for d in 起点域名):
-            continue   # 起点自己的域名
-        # 其它任何域名只要带 bookId=，就是别的书源，起点不认领
-        if re.search(r"[?&](?:bookId|bookid|book_id|bid)=", match.group(0), re.I):
-            return True
-    return False
-
-
-def 提取分享短号(文本: Any) -> str | None:
-    """取出短链里的 shareId。"""
-    if not isinstance(文本, str):
-        return None
-    匹配 = _分享ID正则.search(文本)
-    return 匹配.group(1) if 匹配 else None
+def _提取起点分享(文本: Any) -> _起点分享 | None:
+    if isinstance(文本, str):
+        for 链接 in 提取小说分享链接(文本):
+            分享 = _解析起点分享(链接)
+            if 分享 is not None:
+                return 分享
+    return None
 
 
 async def 解析分享链接(链接: str, 配置: Any = None) -> dict[str, Any]:
@@ -1625,16 +1540,18 @@ async def 解析分享链接(链接: str, 配置: Any = None) -> dict[str, Any]:
     2. 跟随 HTTP 跳转（acts.book.qq.com 这类 QQ 短链会 302 到带 bookId 的分享页）
     3. 只有 shareId 时调 getshareshortinfo 换原始长链
     """
-    直取 = 提取分享书号(链接)
-    if 直取:
-        return {"book_id": 直取, "title": "", "source": "url"}
+    分享 = _解析起点分享(链接)
+    if 分享 is None:
+        raise 起点接口错误("unsupported_share_link")
+    if 分享.书号:
+        return {"book_id": 分享.书号, "title": "", "source": "url"}
 
     # QQ 阅读短链等会直接 302 到带 bookId 的地址，跟随一次即可
     跳转书号 = await _跟随跳转取书号(链接)
     if 跳转书号:
         return {"book_id": 跳转书号, "title": "", "source": "redirect"}
 
-    短号 = 提取分享短号(链接)
+    短号 = 分享.短号
     if not 短号:
         raise 起点接口错误("unsupported_share_link")
 
@@ -1669,10 +1586,10 @@ async def 解析分享链接(链接: str, 配置: Any = None) -> dict[str, Any]:
 
     数据 = 载荷.get("Data") or {}
     原文 = str(数据.get("OriginText") or "")
-    书号 = 提取分享书号(原文)
-    if not 书号:
+    原分享 = _提取起点分享(原文)
+    if not 原分享 or not 原分享.书号:
         raise 起点接口错误("share_no_book_id")
-    return {"book_id": 书号, "title": "", "source": "share_api"}
+    return {"book_id": 原分享.书号, "title": "", "source": "share_api"}
 
 
 async def _跟随跳转取书号(链接: str, 最大跳转: int = 5) -> str | None:
@@ -1696,13 +1613,12 @@ async def _跟随跳转取书号(链接: str, 最大跳转: int = 5) -> str | No
                     下一个 = 响应.headers.get("Location")
                     if not 下一个:
                         break
-                    if 下一个.startswith("/"):
-                        from urllib.parse import urljoin
-                        下一个 = urljoin(cur, 下一个)
-                    书号 = 提取分享书号(下一个)
-                    if 书号:
-                        return 书号
-                    cur = 下一个
+                    cur = urljoin(cur, 下一个)
+                    if _起点分享地址(cur) is None:
+                        break
+                    分享 = _解析起点分享(cur)
+                    if 分享 and 分享.书号:
+                        return 分享.书号
     except asyncio.TimeoutError:
         return None
     except Exception:
@@ -2436,11 +2352,15 @@ def 生成起点文本文件(
 
 
 def 获取起点小说回复流(event: Any, 命令文本: str, 配置: Any = None) -> AsyncIterator[Any] | None:
-    来源 = 提取起点来源(event, 命令文本)
-    短链 = None if 来源 else 提取起点短链(event, 命令文本)
-    if not 来源 and not 短链:
+    分享 = _提取起点分享(命令文本)
+    if 分享 is None:
+        消息文本 = (event.get("message_str") if isinstance(event, Mapping)
+                    else getattr(event, "message_str", ""))
+        if 消息文本 != 命令文本:
+            分享 = _提取起点分享(消息文本)
+    if 分享 is None:
         return None
-    return 生成起点分享回复流(event, 来源, 短链, 配置)
+    return 生成起点分享回复流(event, 分享.书号, None if 分享.书号 else 分享.链接, 配置)
 
 
 async def 生成起点分享回复流(

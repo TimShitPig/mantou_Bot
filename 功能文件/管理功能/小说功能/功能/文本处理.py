@@ -1,9 +1,24 @@
-"""小说正文写入 TXT 前的通用文本处理。"""
+"""小说分享链接与正文的通用文本处理。"""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from decimal import Decimal, InvalidOperation
+
+
+小说分享协议 = r"(?:https?|qb)://"
+_网址字符 = r"[^\s'\"<>`，。；、！？：《》【】（）“”‘’\u200b\u3400-\u9fff]"
+# 允许两个地址直接相连。查询串和片段里的回跳地址仍属于原链接。
+_分享链接 = re.compile(rf"{小说分享协议}(?:(?!{小说分享协议}|[?#]){_网址字符})+(?:[?#]{_网址字符}*)?", re.I)
+
+
+def 提取小说分享链接(文本: str) -> Iterator[str]:
+    """按消息中的出现顺序拆出独立链接，保留查询串内的跳转地址。"""
+    if r"\/" in 文本:
+        文本 = re.sub(r"\\+/", "/", 文本)
+    for 匹配 in _分享链接.finditer(文本):
+        yield 匹配.group().rstrip(")]},.;!\\").replace("&amp;", "&")
 
 
 def 去除章节正文重复标题(标题: object, 正文: object) -> str:
