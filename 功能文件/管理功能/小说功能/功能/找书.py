@@ -1492,6 +1492,8 @@ def 提取番茄搜索书(row: Any, *, 原词推荐: str = "", 平台: str = "�
     author = 清理文本(book.get("author") or row.get("author") or "未知") or "未知"
     if not book_id or not book_id.isdigit() or not title:
         return None
+    if 番茄小说.是否番茄非文字作品(book_id, book):
+        return None
     阅读量 = max(
         _安全整数热度(book.get("read_count")),
         _安全整数热度(book.get("play_num")),
@@ -1672,11 +1674,12 @@ async def 搜索番茄畅听(
 
 
 async def 预检番茄目录(客户端: Any, 书籍编号: str) -> bool | None:
-    """仅明确没有章节时返回 False，网络异常保留待核验的候选。"""
+    """仅明确没有章节或属于非文字作品时返回 False，网络异常保留候选。"""
     状态: bool | None = None
     try:
-        目录 = await 番茄小说.异步解析番茄目录(客户端, 书籍编号)
-        状态 = bool(目录)
+        响应 = {}
+        目录 = await 番茄小说.异步解析番茄目录(客户端, 书籍编号, 目录响应容器=响应)
+        状态 = bool(目录) and not 番茄小说.番茄目录为非文字作品(书籍编号, 响应)
     except Exception as 异常:
         错误文本 = str(异常)
         # 目录接口正常返回、但没有章节，是已下线候选的稳定特征；其余
@@ -3280,7 +3283,7 @@ async def 聚合搜索(
         return []
     缓存键 = (
         缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v51-kujiang-deadline", 书耽账号,
+        tuple(_拆分查询词(关键词)), "search-v52-fanqie-non-text", 书耽账号,
         指定平台,
     )
 

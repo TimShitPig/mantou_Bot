@@ -3179,6 +3179,20 @@ def _番茄关联资料为文字书(资料: Any) -> bool:
     return 类型 == "0" or (not 类型 and str(资料.get("is_ebook")) == "1")
 
 
+def 是否番茄非文字作品(书籍编号: str, 资料: Any) -> bool:
+    """只识别已核实的 901 非电子书。普通畅听副本也可能标为零字数。"""
+    return (
+        isinstance(资料, dict)
+        and bool(书籍编号)
+        and _番茄有效书籍编号(资料.get("book_id")) == 书籍编号
+        and _番茄阅读数字(资料.get("genre_type")) == 901
+        and _番茄阅读数字(资料.get("genre")) == 901
+        and _番茄阅读数字(资料.get("is_ebook")) == 0
+        and _番茄阅读数字(资料.get("word_number")) == 0
+        and not _番茄详情字数(资料)
+    )
+
+
 def _番茄目录展示资料(
     书籍编号: str, 详情: Dict[str, Any], 响应: Any
 ) -> tuple[Dict[str, Any], Dict[str, Any]]:
@@ -3196,6 +3210,11 @@ def _番茄目录展示资料(
         return {}, {}
     额外 = 数据.get("page_extra_info")
     return 自身, 额外 if isinstance(额外, dict) else {}
+
+
+def 番茄目录为非文字作品(书籍编号: str, 响应: Any) -> bool:
+    自身, _ = _番茄目录展示资料(书籍编号, {}, 响应)
+    return 是否番茄非文字作品(书籍编号, 自身)
 
 
 def _番茄目录缺少展示资料(响应: Any, 书籍编号: str) -> bool:
@@ -3220,6 +3239,9 @@ def _合并番茄自身展示元数据(详情: Dict[str, Any], 自身: Dict[str,
         结果["creation_status"] = 自身["creation_status"]
     if not _番茄详情字数(结果) and _番茄详情字数(自身):
         结果["word_number"] = _番茄详情字数(自身)
+    elif 结果.get("word_number") in (None, "") and _番茄阅读数字(自身.get("word_number")) == 0:
+        # 详情缺失时保留同书目录明确给出的零值，不能把缺失字数当成零。
+        结果["word_number"] = 0
     if 提取番茄末章状态标签(结果) == "未知" and 提取番茄末章状态标签(自身) != "未知":
         结果["last_chapter_title"] = 自身["last_chapter_title"]
     return 结果
@@ -3296,7 +3318,7 @@ def 补全番茄书籍展示元数据(
     书籍编号 = str(book_id or "").strip()
     结果 = dict(详情) if isinstance(详情, dict) else {}
     结果["_番茄展示补查完成"] = False
-    if _番茄展示元数据已完整(结果):
+    if _番茄展示元数据已完整(结果) or 是否番茄非文字作品(书籍编号, 结果):
         结果["_番茄展示补查完成"] = True
         return 结果
     if not _番茄有效书籍编号(书籍编号):
@@ -3316,7 +3338,7 @@ def 补全番茄书籍展示元数据(
         except Exception as 异常:
             logger.debug("番茄目录展示资料兼容读取失败：错误类型=%s", type(异常).__name__)
     结果 = _合并番茄自身展示元数据(结果, 自身)
-    if not 自身:
+    if not 自身 or 是否番茄非文字作品(书籍编号, 结果):
         return 结果
     关联编号, 关联资料 = _番茄关联小说资料(书籍编号, 结果, 自身, 额外)
     if 关联编号 and not _番茄展示元数据已完整(结果):
@@ -3342,7 +3364,7 @@ async def 异步补全番茄书籍展示元数据(
     书籍编号 = str(book_id or "").strip()
     结果 = dict(详情) if isinstance(详情, dict) else {}
     结果["_番茄展示补查完成"] = False
-    if _番茄展示元数据已完整(结果):
+    if _番茄展示元数据已完整(结果) or 是否番茄非文字作品(书籍编号, 结果):
         结果["_番茄展示补查完成"] = True
         return 结果
     if not _番茄有效书籍编号(书籍编号):
@@ -3366,7 +3388,7 @@ async def 异步补全番茄书籍展示元数据(
             except Exception as 异常:
                 logger.debug("番茄目录展示资料兼容读取失败：错误类型=%s", type(异常).__name__)
         结果 = _合并番茄自身展示元数据(结果, 自身)
-        if not 自身:
+        if not 自身 or 是否番茄非文字作品(书籍编号, 结果):
             return 结果
         关联编号, 关联资料 = _番茄关联小说资料(书籍编号, 结果, 自身, 额外)
         if 关联编号 and not _番茄展示元数据已完整(结果):
@@ -5224,6 +5246,9 @@ async def 生成番茄下载回复流(
             else:
                 准备结果 = await 异步准备番茄下载数据(HTTP客户端, 书籍编号, 找书候选)
             书籍编号 = str(准备结果.get("book_id") or 书籍编号 or "")
+            if 准备结果.get("reason") == "non_text":
+                yield "该作品暂无可下载的小说正文，请发送番茄小说文字版链接"
+                return
             书籍信息 = 准备结果.get("book_info") or 默认番茄书籍信息(书籍编号)
             目录 = 准备结果.get("chapters") or []
             if not 目录:
@@ -5318,6 +5343,8 @@ def 准备番茄下载数据同步(
     if not 详情 and 直接正文书籍元数据:
         详情 = 直接正文书籍元数据
     详情 = 补全番茄书籍展示元数据(书籍编号, 详情, 目录响应)
+    if 是否番茄非文字作品(str(书籍编号), 详情):
+        return {"book_id": str(书籍编号), "chapters": [], "reason": "non_text"}
 
     目录元数据 = 读取番茄目录元数据(书籍编号, item_ids)
     目录 = [
@@ -5449,6 +5476,8 @@ async def 异步准备番茄下载数据(
     if not detail and reader_metadata:
         detail = reader_metadata
     detail = await 异步补全番茄书籍展示元数据(client, str(书籍编号), detail, directory_response)
+    if 是否番茄非文字作品(str(书籍编号), detail):
+        return {"book_id": str(书籍编号), "chapters": [], "reason": "non_text"}
     if (
         not detail
         or not (detail.get("book_name") or detail.get("title"))
