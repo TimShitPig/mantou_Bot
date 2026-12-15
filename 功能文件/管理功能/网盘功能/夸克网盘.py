@@ -13,6 +13,7 @@ import weakref
 import xml.etree.ElementTree as ET
 from email.utils import formatdate, parsedate_to_datetime
 from pathlib import Path
+from contextlib import nullcontext
 from typing import Any, AsyncIterator, BinaryIO
 from urllib.parse import urlsplit
 
@@ -43,6 +44,13 @@ PDS_ID = "ccp-sz3-zjk-1609940055"
 查询失败重试次数 = 3
 OSS分片上传尝试次数 = 3
 OSS读取块字节 = 1024 * 1024
+OSS默认分片字节 = 8 * 1024 * 1024
+OSS分片字节下限 = 1024 * 1024
+OSS分片字节上限 = 512 * 1024 * 1024
+OSS最大分片数 = 10000
+OSS默认分片并发 = 4
+OSS最大分片并发 = 8
+OSS账号分片并发 = 8
 上传鉴权尝试次数 = 3
 上传鉴权超时秒数 = 45
 上传鉴权可重试状态 = frozenset({408, 429, 500, 502, 503, 504})
@@ -82,6 +90,9 @@ if not isinstance(_夸克目录缓存, dict):
 _夸克连接池表 = globals().get("_夸克连接池表")
 if not isinstance(_夸克连接池表, dict):
     _夸克连接池表 = {}
+_夸克分片额度表 = globals().get("_夸克分片额度表")
+if not isinstance(_夸克分片额度表, weakref.WeakValueDictionary):
+    _夸克分片额度表 = weakref.WeakValueDictionary()
 浏览器请求头 = {
     "accept": "application/json, text/plain, */*",
     "content-type": "application/json",
@@ -528,10 +539,33 @@ class 夸克网盘客户端:
                     raise 夸克网盘请求错误("/file/update/hash", 原因="upload_file_id_missing")
             return 文件ID or await self.等待文件可见(文件名, 父目录ID, 文件大小)
 
-        with 交付计时.阶段("OSS分片含授权"):
-            ETag = await self.上传OSS单分片(路径, MD5, 上传参数, 文件状态)
-        with 交付计时.阶段("OSS合并含授权"):
-            await self.完成OSS单分片(ETag, 上传参数)
+        分片字节, 分片并发 = 解析OSS分片参数(预上传数据, 上传参数, 文件大小)
+        if 分片字节:
+            分片数 = (文件大小 + 分片字节 - 1) // 分片字节
+            ETags: list[str] | None = None
+            try:
+                with 交付计时.阶段("OSS分片含授权"):
+                    ETags = await self.上传OSS多分片(
+                        路径, 上传参数, 文件状态, 分片字节, 分片并发, 分片数)
+            except Exception as 异常:
+                # 分片不被服务端接受时退回已实测的单分片流程；不重放预上传。
+                logger.warning(
+                    "夸克OSS多分片上传失败，回退单分片：parts=%s, error=%s",
+                    分片数, type(异常).__name__,
+                )
+            if ETags is None:
+                with 交付计时.阶段("OSS分片含授权"):
+                    ETag = await self.上传OSS单分片(路径, MD5, 上传参数, 文件状态)
+                with 交付计时.阶段("OSS合并含授权"):
+                    await self.完成OSS单分片(ETag, 上传参数)
+            else:
+                with 交付计时.阶段("OSS合并含授权"):
+                    await self.完成OSS多分片(ETags, 上传参数)
+        else:
+            with 交付计时.阶段("OSS分片含授权"):
+                ETag = await self.上传OSS单分片(路径, MD5, 上传参数, 文件状态)
+            with 交付计时.阶段("OSS合并含授权"):
+                await self.完成OSS单分片(ETag, 上传参数)
         with 交付计时.阶段("夸克完成确认"):
             完成数据 = await self.请求JSON(
                 "POST",
@@ -667,13 +701,59 @@ class 夸克网盘客户端:
     async def 上传OSS单分片(
         self, 路径: Path, MD5: str, 上传参数: dict[str, Any], 文件状态: os.stat_result,
     ) -> str:
+        交付计时.记录OSS准备(文件状态.st_size, 1)
+        ETag = await self.上传OSS分片(
+            路径, 上传参数, 文件状态, 1, 0, 文件状态.st_size, 回退ETag=MD5, 计时=True)
+        交付计时.确认OSS传输()
+        return ETag
+
+    async def 上传OSS多分片(
+        self, 路径: Path, 上传参数: dict[str, Any], 文件状态: os.stat_result,
+        分片字节: int, 分片并发: int, 分片数: int,
+    ) -> list[str]:
+        分片并发 = max(1, min(分片并发, OSS最大分片并发, 分片数))
+        账号额度 = 获取夸克分片额度(self.cookie)
+        交付计时.记录OSS准备(文件状态.st_size, 分片数)
+
+        async def 传一片(序号: int) -> str:
+            async with 账号额度:
+                return await self.上传OSS分片(
+                    路径, 上传参数, 文件状态, 序号,
+                    (序号 - 1) * 分片字节,
+                    min(分片字节, 文件状态.st_size - (序号 - 1) * 分片字节),
+                )
+
+        # 分片并发受账号总额度约束；失败只重试同一分片，不重放预上传/合并/完成。
+        额度 = asyncio.Semaphore(分片并发)
+
+        async def 受限传一片(序号: int) -> str:
+            async with 额度:
+                return await 传一片(序号)
+
+        任务 = [asyncio.create_task(受限传一片(序号)) for 序号 in range(1, 分片数 + 1)]
+        try:
+            with 交付计时.阶段("OSS分片PUT"):
+                结果 = await asyncio.gather(*任务)
+        except BaseException:
+            for 单任务 in 任务:
+                if not 单任务.done():
+                    单任务.cancel()
+            await asyncio.gather(*任务, return_exceptions=True)
+            raise
+        交付计时.确认OSS传输()
+        return 结果
+
+    async def 上传OSS分片(
+        self, 路径: Path, 上传参数: dict[str, Any], 文件状态: os.stat_result,
+        分片号: int, 起始偏移: int, 分片大小: int, *, 回退ETag: str = "", 计时: bool = False,
+    ) -> str:
         存储桶 = str(上传参数.get("bucket") or "")
         对象键 = str(上传参数.get("obj_key") or "")
         上传ID = str(上传参数.get("upload_id") or "")
         PDS编号 = str(上传参数.get("pds_id") or PDS_ID)
         OSS用户代理 = "aliyun-sdk-js/1.0.0 Chrome 150.0.0.0 on Windows 10 64-bit"
         内容类型 = mimetypes.guess_type(路径.name)[0] or "application/octet-stream"
-        地址 = f"https://{存储桶}.pds.quark.cn/{对象键}?partNumber=1&uploadId={上传ID}"
+        地址 = f"https://{存储桶}.pds.quark.cn/{对象键}?partNumber={分片号}&uploadId={上传ID}"
         已校准时间 = False
         失败次数 = 0
         会话 = self.获取OSS会话()
@@ -686,41 +766,46 @@ class 夸克网盘客户端:
                 f"PUT\n\n{内容类型}\n{当前时间}\n"
                 f"x-oss-date:{当前时间}\n"
                 f"x-oss-user-agent:{OSS用户代理}\n"
-                f"/{PDS编号}/{存储桶}/{对象键}?partNumber=1&uploadId={上传ID}"
+                f"/{PDS编号}/{存储桶}/{对象键}?partNumber={分片号}&uploadId={上传ID}"
             )
             with 交付计时.阶段("OSS分片授权"):
                 鉴权键 = await self.获取上传鉴权(上传参数, 鉴权元数据)
             请求头 = {
                 "authorization": 鉴权键,
-                "content-length": str(文件状态.st_size),
+                "content-length": str(分片大小),
                 "x-oss-date": 当前时间,
                 "x-oss-user-agent": OSS用户代理,
                 "content-type": 内容类型,
             }
+            阶段 = 交付计时.阶段("OSS分片PUT") if 计时 else nullcontext()
             try:
                 # UploadPart以uploadId+partNumber覆盖同一分片；每次重开文件，禁止重放预上传/合并/分享。
-                with 路径.open("rb") as 文件, 交付计时.阶段("OSS分片PUT"):
+                with 路径.open("rb") as 文件:
                     _核对上传文件(文件状态, os.fstat(文件.fileno()))
-                    交付计时.记录OSS传输(文件状态.st_size)
-                    async with 会话.put(
-                        地址, data=_读取OSS文件块(文件, 文件状态.st_size),
-                        headers=请求头, allow_redirects=False,
-                    ) as 响应:
-                        if 响应.status in (200, 201):
-                            _核对上传文件(文件状态, os.fstat(文件.fileno()))
-                            _核对上传文件(文件状态, 路径.stat())
-                            交付计时.确认OSS传输()
-                            return 提取ETag(响应.headers) or MD5
-                        OSS码 = await 读取OSS错误码(响应)
-                        if not 已校准时间 and 响应.status == 403 and OSS码 == "RequestTimeTooSkewed":
-                            self.同步服务器时间(响应.headers)
-                            已校准时间 = True
-                            continue
-                        错误 = 夸克OSS请求错误(
-                            "oss_part_upload", HTTP状态=响应.status, OSS码=OSS码,
-                        )
-                        if 响应.status not in OSS可重试状态:
-                            raise 错误
+                    文件.seek(起始偏移)
+                    交付计时.记录OSS分片尝试()
+                    with 阶段:
+                        async with 会话.put(
+                            地址, data=_读取OSS文件块(文件, 分片大小),
+                            headers=请求头, allow_redirects=False,
+                        ) as 响应:
+                            if 响应.status in (200, 201):
+                                _核对上传文件(文件状态, os.fstat(文件.fileno()))
+                                _核对上传文件(文件状态, 路径.stat())
+                                ETag = 提取ETag(响应.headers) or 回退ETag
+                                if not ETag:
+                                    raise 夸克OSS请求错误("oss_part_upload", 原因="invalid_etag")
+                                return ETag
+                            OSS码 = await 读取OSS错误码(响应)
+                            if not 已校准时间 and 响应.status == 403 and OSS码 == "RequestTimeTooSkewed":
+                                self.同步服务器时间(响应.headers)
+                                已校准时间 = True
+                                continue
+                            错误 = 夸克OSS请求错误(
+                                "oss_part_upload", HTTP状态=响应.status, OSS码=OSS码,
+                            )
+                            if 响应.status not in OSS可重试状态:
+                                raise 错误
             except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, asyncio.TimeoutError) as 异常:
                 错误 = 夸克OSS请求错误(
                     "oss_part_upload", 原因="timeout" if isinstance(异常, asyncio.TimeoutError) else "network_error",
@@ -737,6 +822,12 @@ class 夸克网盘客户端:
                 await asyncio.sleep((3.0 if 错误.HTTP状态 == 429 else 1.0) * 2 ** (失败次数 - 1))
 
     async def 完成OSS单分片(self, ETag: str, 上传参数: dict[str, Any]) -> None:
+        await self.完成OSS分片([ETag], 上传参数)
+
+    async def 完成OSS多分片(self, ETags: list[str], 上传参数: dict[str, Any]) -> None:
+        await self.完成OSS分片(ETags, 上传参数)
+
+    async def 完成OSS分片(self, ETags: list[str], 上传参数: dict[str, Any]) -> None:
         存储桶 = str(上传参数.get("bucket") or "")
         对象键 = str(上传参数.get("obj_key") or "")
         上传ID = str(上传参数.get("upload_id") or "")
@@ -744,17 +835,25 @@ class 夸克网盘客户端:
         OSS用户代理 = "aliyun-sdk-js/1.0.0 Chrome 150.0.0.0 on Windows 10 64-bit"
         回调文本 = 规范化回调文本(上传参数.get("callback"))
         回调编码 = base64.b64encode(回调文本.encode("utf-8")).decode("ascii")
-        规范ETag = str(ETag or "").strip().strip('"')
-        if re.fullmatch(r"[0-9a-fA-F]{32}", 规范ETag):
+        if not ETags:
+            raise 夸克OSS请求错误("oss_complete", 原因="invalid_etag")
+        分片XML = []
+        for 序号, ETag in enumerate(ETags, 1):
+            规范ETag = str(ETag or "").strip().strip('"')
+            if not re.fullmatch(r"[0-9a-fA-F]{32}", 规范ETag):
+                raise 夸克OSS请求错误("oss_complete", 原因="invalid_etag")
             规范ETag = 规范ETag.upper()
+            分片XML.append(
+                "<Part>\n"
+                f"<PartNumber>{序号}</PartNumber>\n"
+                f'<ETag>"{规范ETag}"</ETag>\n'
+                "</Part>\n"
+            )
         XML正文 = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             "<CompleteMultipartUpload>\n"
-            "<Part>\n"
-            "<PartNumber>1</PartNumber>\n"
-            f'<ETag>"{规范ETag}"</ETag>\n'
-            "</Part>\n"
-            "</CompleteMultipartUpload>"
+            + "".join(分片XML)
+            + "</CompleteMultipartUpload>"
         )
         XML字节 = XML正文.encode("utf-8")
         内容MD5 = base64.b64encode(hashlib.md5(XML字节).digest()).decode("ascii")
@@ -1232,6 +1331,33 @@ async def _准备上传文件(路径: Path) -> tuple[os.stat_result, str, str]:
     return 状态, MD5, SHA1
 
 
+def 解析OSS分片参数(
+    预上传数据: dict[str, Any], 上传参数: dict[str, Any], 文件大小: int,
+) -> tuple[int, int]:
+    """按预上传返回的元数据决定远端分片；未返回分片大小时沿用单分片。"""
+    元数据: dict[str, Any] | None = None
+    数据体 = 预上传数据.get("data") if isinstance(预上传数据, dict) else None
+    for 来源 in (
+        预上传数据.get("metadata") if isinstance(预上传数据, dict) else None,
+        数据体.get("metadata") if isinstance(数据体, dict) else None,
+        上传参数.get("metadata"),
+    ):
+        if isinstance(来源, dict):
+            元数据 = 来源
+            break
+    if not isinstance(元数据, dict):
+        return 0, 1
+    分片字节 = 安全整数(元数据.get("part_size"), 0)
+    if not (OSS分片字节下限 <= 分片字节 <= OSS分片字节上限) or 文件大小 <= 分片字节:
+        return 0, 1
+    if (文件大小 + 分片字节 - 1) // 分片字节 > OSS最大分片数:
+        raise 夸克网盘请求错误("/file/upload/pre", 原因="invalid_part_size")
+    分片并发 = 安全整数(元数据.get("part_thread"), 0)
+    if not 1 <= 分片并发 <= OSS最大分片并发:
+        分片并发 = OSS默认分片并发
+    return 分片字节, 分片并发
+
+
 async def _读取OSS文件块(文件: BinaryIO, 文件大小: int) -> AsyncIterator[bytes]:
     # 只放大本地读块，遵守写端背压，远端仍是一次定长 UploadPart。
     剩余 = 文件大小
@@ -1324,6 +1450,17 @@ def 获取夸克账号操作锁(cookie: str) -> asyncio.Semaphore:
             额度._bound_value = 账号上传最大并发数
             for _ in range(账号上传最大并发数 - 旧容量):
                 额度.release()
+    return 额度
+
+
+def 获取夸克分片额度(cookie: str) -> asyncio.Semaphore:
+    """同账号共享总 PUT 并发，单文件多分片与多文件上传不会叠加超过既有上限。"""
+    循环 = asyncio.get_running_loop()
+    键 = (循环, 获取夸克账号摘要(cookie))
+    额度 = _夸克分片额度表.get(键)
+    if 额度 is None:
+        额度 = asyncio.Semaphore(OSS账号分片并发)
+        _夸克分片额度表[键] = 额度
     return 额度
 
 

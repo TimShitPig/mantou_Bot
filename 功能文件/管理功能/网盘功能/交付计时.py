@@ -14,6 +14,7 @@ class 交付记录:
     网盘: str = "未确定"
     耗时: dict[str, float] = field(default_factory=dict)
     OSS文件字节: int = 0
+    OSS分片数: int = 0
     OSS尝试次数: int = 0
     OSS传输成功: bool = False
 
@@ -22,7 +23,11 @@ class 交付记录:
         字段 = [f"{名称}={self.耗时[名称]:.3f}s" for 名称 in 主步骤 if 名称 in self.耗时]
         明细 = [f"{名称}={值:.3f}s" for 名称, 值 in self.耗时.items() if 名称 not in 主步骤]
         if self.OSS尝试次数:
-            明细.extend((f"OSS文件字节={self.OSS文件字节}", f"PUT次数={self.OSS尝试次数}"))
+            明细.extend((
+                f"OSS文件字节={self.OSS文件字节}",
+                f"OSS分片数={getattr(self, 'OSS分片数', 0) or 1}",
+                f"PUT次数={self.OSS尝试次数}",
+            ))
             传输耗时 = self.耗时.get("OSS分片PUT", 0.0)
             if self.OSS传输成功 and 传输耗时 > 0:
                 # 按成功交付的一份原文件计算，包含失败 PUT 花费的时间。
@@ -78,6 +83,21 @@ def 记录OSS传输(文件大小: int) -> None:
         记录.OSS文件字节 = 文件大小
         记录.OSS尝试次数 = getattr(记录, "OSS尝试次数", 0) + 1
         记录.OSS传输成功 = False
+
+
+def 记录OSS准备(文件大小: int, 分片数: int = 1) -> None:
+    记录 = _当前记录.get()
+    if 记录 is not None:
+        记录.OSS文件字节 = 文件大小
+        记录.OSS分片数 = max(1, int(分片数))
+        记录.OSS尝试次数 = 0
+        记录.OSS传输成功 = False
+
+
+def 记录OSS分片尝试() -> None:
+    记录 = _当前记录.get()
+    if 记录 is not None:
+        记录.OSS尝试次数 = getattr(记录, "OSS尝试次数", 0) + 1
 
 
 def 确认OSS传输() -> None:
