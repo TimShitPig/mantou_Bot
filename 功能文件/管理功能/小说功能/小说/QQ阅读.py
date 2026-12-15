@@ -3358,6 +3358,9 @@ QQ阅读网页域名 = ("m.wbook.qq.com", "wbook.qq.com")
 # 解析（见 起点小说.解析分享链接）。它是 book.qq.com 的子域名，若按「子域名也算
 # QQ 阅读域名」的规则抢走，用户发的起点分享会被判 book_id_missing 回复「下载失败」。
 起点短链域名 = "acts.book.qq.com"
+QQ阅读百科域名 = ("ubook.reader.qq.com", "book.qq.com")
+QQ阅读百科路径正则 = re.compile(r"/baike/([A-Za-z0-9_-]{6,128})/?")
+QQ阅读百科字段正则 = re.compile(r'([\w$]+):("(?:[^"\\]|\\.)*"|[\w$]+)(?:,|(?=\}))')
 QQ阅读KOL短链路径正则 = re.compile(r"^/kol-rec/[A-Za-z0-9_-]{6,128}/?$", re.I)
 QQ阅读KOL短链书籍编号正则 = re.compile(
     r"(?:\bbookData|\"bookData\")\s*:\s*\{[^{}]{0,2048}?"
@@ -3781,6 +3784,9 @@ def 解析书籍编号(来源: Any) -> str:
     link = 提取QQ阅读链接(来源) or str(来源 or "").strip()
     try:
         parsed = urlsplit(link)
+        # 百科路径携带词条 eid，不能将数字词条、分类编号或分享参数当作书号。
+        if parsed.path.lower().startswith("/baike/"):
+            return ""
         if (parsed.hostname or "").lower().strip(".") in QQ阅读网页域名:
             match = re.fullmatch(
                 r"/(?:chapter|detail)/([1-9][0-9]{0,19})/?"
@@ -3811,6 +3817,52 @@ def 解析书籍编号(来源: Any) -> str:
     return ""
 
 
+def _解析QQ阅读百科书号(页面: str, 词条: str) -> str:
+    """只读 Nuxt 首条百科及其 bookInfo 的标量字段，不执行网页脚本或扫描推荐列表。"""
+    开头 = re.search(
+        r'<script>\s*window\.__NUXT__=\(function\(([\w$,]{1,1024})\)\{return '
+        r'\{layout:"default",data:\[\{(?:article:\{)?', 页面,
+    )
+    if not 开头:
+        return ""
+    脚本, 结束, _ = 页面[开头.end():].partition("</script>")
+    主体, 分隔, 实参 = 脚本.strip().rpartition("}(")
+    if not 结束 or not 分隔 or not 实参.endswith("));"):
+        return ""
+    # 相同字符串常被压缩为函数形参，位置随词条变化。只接受 JSON 实参。
+    形参 = 开头[1].split(",")
+    try:
+        值 = json.loads("[" + 实参[:-3] + "]")
+        if len(形参) != len(值) or len(set(形参)) != len(形参):
+            return ""
+        绑定 = dict(zip(形参, 值))
+        位置 = 0
+        词条字段: dict[str, Any] = {}
+        书籍字段: dict[str, Any] = {}
+        for 字段 in (词条字段, 书籍字段):
+            if 字段 is 书籍字段:
+                if not 主体.startswith("bookInfo:{", 位置):
+                    return ""
+                位置 += len("bookInfo:{")
+            while 匹配 := QQ阅读百科字段正则.match(主体, 位置, 4096):
+                名, 原值 = 匹配.groups()
+                if 名 in 字段:
+                    return ""
+                字段[名] = 绑定[原值] if 原值 in 绑定 else json.loads(原值)
+                位置 = 匹配.end()
+                if 字段 is 书籍字段 and 名 == "csbid":
+                    break
+    except (ValueError, RecursionError):
+        return ""
+    书号 = str(书籍字段.get("csbid", ""))
+    if 词条字段.get("eid") != 词条 or not re.fullmatch(r"[1-9][0-9]{0,19}", 书号):
+        return ""
+    # 移动页用 bookId，桌面页用 article.csbid，两者均需与书籍资料一致。
+    if str(词条字段.get("bookId", 词条字段.get("csbid"))) != 书号:
+        return ""
+    return 书号
+
+
 async def 解析QQ阅读分享页书籍编号(
     来源: Any,
     session: aiohttp.ClientSession,
@@ -3820,8 +3872,24 @@ async def 解析QQ阅读分享页书籍编号(
         return ""
     try:
         parsed = urlsplit(link)
+        百科 = QQ阅读百科路径正则.fullmatch(parsed.path)
+        if 百科 and (parsed.scheme != "https" or parsed.hostname not in QQ阅读百科域名
+                   or parsed.username is not None or parsed.password is not None or parsed.port not in (None, 443)):
+            return ""
     except ValueError:
         return ""
+    if 百科:
+        词条 = 百科[1]
+        地址 = f"https://{parsed.hostname}/baike/{词条}"
+        async with session.get(地址, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=10)) as response:
+            if response.status != 200:
+                return ""
+            内容 = bytearray()
+            async for 块 in response.content.iter_chunked(65536):
+                if len(内容) + len(块) > 1024 * 1024:
+                    return ""
+                内容.extend(块)
+        return _解析QQ阅读百科书号(内容.decode("utf-8", errors="replace"), 词条)
     if (
         (parsed.hostname or "").lower() != "book.qq.com"
         or not QQ阅读KOL短链路径正则.fullmatch(parsed.path)
