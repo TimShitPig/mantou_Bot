@@ -55,11 +55,11 @@
 - 所有运行缓存统一写入项目内 `功能文件/文件缓存/`。旧外部 `mantou_bot_file_cache/`、`mantou_bot_download_cache/`、`mantou_bot_media/` 和插件内旧 `下载缓存/` 仅兼容读取和迁移，不再创建外部缓存；活动文件保持原路径，小说续传元数据迁移时更新缓存路径和索引。重新安装前须等待上传完成，避免插件目录替换导致未完成任务丢失。
 - UC、夸克和百度配置的上传目录作为总目录，上传时在总目录下按服务器本地日期建立 `YYYY年M月D日` 子目录；并发首次创建同一日期目录须复用，续传按实际上传日期归档。远端旧小说清理仅处理UC和百度，夸克不自动清理远端文件或目录，不为清理读取夸克账号或创建客户端。UC和百度在本地时间零点清理前两天及更早的 `.txt` 小说，保留今天和昨天；兼容总目录旧 TXT，清理日期目录后必须完整复查，仅删除已确认空的过期日期子目录，不删除总目录、非日期目录或包含其他文件/子目录的目录。无法确认远端时间的文件跳过，UC和百度所有已配置账号都要检查，清理失败只记录受控后端日志。本地缓存清理与上传占用保护保持原规则。共享网盘清理工具必须先于三种网盘模块热重载。
 
-- 夸克业务与账号权益使用固定 App 网关 `https://drive-m.quark.cn`，保留 `pr=ucpro&fr=pc` 的已验证 Cookie 兼容鉴权；扫码换票独立保留，不保存模拟器中的 ST/kps/sign，不声称已还原 Android SecurityGuard。API 仅接受相对路径、HTTP200并禁止跳转。小于等于2 MiB走 App `std/single_part`：pre携带Base64原始MD5和十六进制SHA1，签名PUT使用无Cookie会话，仅允许官方PDS主机，finish保留ETag双引号；瞬时失败只对原task_id/upload_id/part_number刷新 `/file/upload/getUploadUrls`，预上传、完成和分享不自动重放。较大文件保留已实测兼容OSS分支，不猜测未实现的SHA1中间态分片。App多文件为逐文件队列，`getUploadUrls`、`batch_id`和`parallel_upload`不得描述为多文件单请求上传；保持8路文件并发、账号隔离与不清理夸克远端文件。
+- 夸克业务与账号权益使用固定 App 网关 `https://drive-m.quark.cn`，保留 `pr=ucpro&fr=pc` 的已验证 Cookie 兼容鉴权；扫码换票独立保留，不保存模拟器中的 ST/kps/sign，不声称已还原 Android SecurityGuard。API 仅接受相对路径、HTTP200并禁止跳转。小于等于2 MiB走 App `std/single_part`：pre携带Base64原始MD5和十六进制SHA1，签名PUT使用无Cookie会话，仅允许官方PDS主机，finish保留ETag双引号；瞬时失败只对原task_id/upload_id/part_number刷新 `/file/upload/getUploadUrls`，预上传、完成和分享不自动重放。较大文件保留已实测兼容OSS分支：预上传返回 metadata.part_size 时按该大小分片、按 metadata.part_thread（上限8）并发，缺省沿用已实测的单分片；同账号分片PUT共享8路额度，合并按分片号顺序提交全部ETag，多分片失败退回单分片，不猜测未实现的SHA1中间态分片。App多文件为逐文件队列，`getUploadUrls`、`batch_id`和`parallel_upload`不得描述为多文件单请求上传；保持8路文件并发、账号隔离与不清理夸克远端文件。
 
 - 夸克上传授权 `/file/upload/auth` 仅为同一 task_id/auth_info/auth_meta 取得签名，分片和合并前共用最多三次重试，单次总时限45秒；只恢复连接/断流/载荷超时及 HTTP408/429/500/502/503/504，递增退避。认证、业务、无效签名响应和TLS错误不重试，取消须传播并关闭在途请求；只记录受控 upload_auth 阶段、数字状态码及固定分类，不输出URL、响应原文或票据。不得连带重放预上传、哈希更新、合并、完成或创建分享，保持原TXT续传保护。
 
-- 夸克上传目录解析和原文件哈希可在同名锁与账号额度内并行。大文件按 1 MiB 读取，仍使用原文件长度和单个 OSS UploadPart，每次重试重新打开并核对文件。交付速率只按已确认成功的原文件字节及累计 PUT 用时计算，目录与哈希的并行耗时不累加。不得把本地读块视为远端多分片，也不得将秒传计为实际上传测速。
+- 夸克上传目录解析和原文件哈希可在同名锁与账号额度内并行。大文件按 1 MiB 读取，按预上传分片参数使用定长 OSS UploadPart（缺省单分片），每次重试重新打开并核对文件。交付速率只按已确认成功的原文件字节及累计 PUT 用时计算，目录与哈希的并行耗时不累加。不得把本地读块视为远端多分片，也不得将秒传计为实际上传测速。
 
 - 夸克 OSS UploadPart 只在同一 uploadId、对象键和 partNumber 下恢复瞬时失败：HTTP 408/429/500/502/503/504、网络断流或超时最多尝试三次，递增退避，每次重开文件和刷新签名；关闭可用的 aiohttp `_retry_connection` 隐式文件流重放。标准 RequestTimeTooSkewed 额外校准至多一次，其他权限/签名拒绝不循环重试。预上传、合并分片、完成上传与创建分享不随 PUT 自动重放；203 CallbackFailed 保留原完成确认流程。OSS 错误响应至多16 KiB且十秒内完整读取，只解析 Error/Code 白名单，日志与异常不保留响应原文、RequestId、地址或签名。持续失败继续由原有 TXT 待续传元数据保护文件与机器人/账号绑定。
 

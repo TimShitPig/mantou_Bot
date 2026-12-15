@@ -1351,7 +1351,7 @@ def 解析OSS分片参数(
     if not (OSS分片字节下限 <= 分片字节 <= OSS分片字节上限) or 文件大小 <= 分片字节:
         return 0, 1
     if (文件大小 + 分片字节 - 1) // 分片字节 > OSS最大分片数:
-        raise 夸克网盘请求错误("/file/upload/pre", 原因="invalid_part_size")
+        return 0, 1
     分片并发 = 安全整数(元数据.get("part_thread"), 0)
     if not 1 <= 分片并发 <= OSS最大分片并发:
         分片并发 = OSS默认分片并发
