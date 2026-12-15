@@ -3417,7 +3417,7 @@ async def _处理起点账号保存(request: web.Request) -> web.Response:
     except ValueError as exc:
         if isinstance(exc, 起点小说.起点账号已变化):
             return _控制台错误(409, "起点账号已变化，请刷新列表后重试")
-        return _控制台错误(400, "Cookie 里解析不出设备标识或账号 UID，请确认复制完整")
+        return _控制台错误(400, "Cookie 里解析不出账号 UID，请确认复制完整")
     except Exception as exc:
         logger.warning("帮助控制台 起点账号保存失败：错误类型=%s", type(exc).__name__)
         return _控制台错误(409, "起点账号保存失败")
@@ -3542,8 +3542,7 @@ async def _运行起点扫码(scan_id: str) -> None:
         状态["updated_at"] = time.time()
         阶段 = "save_account"
         记录 = await asyncio.wait_for(
-            起点小说.异步解析扫码账号(凭据["yw_guid"], 凭据["yw_key"],
-                                     状态.get("qimei")), timeout=25)
+            起点小说.异步解析扫码账号(凭据["yw_guid"], 凭据["yw_key"]), timeout=25)
         if not _起点扫码仍有效(状态):
             状态["status"] = "cancelled"
             return
@@ -3604,12 +3603,11 @@ async def _处理起点扫码开始(request: web.Request) -> web.Response:
         状态["account_revision"] = await _控制台线程执行(起点小说.读取起点账号版本, 状态["config"])
         if not _起点扫码仍有效(状态):
             return _控制台错误(409, "扫码会话已更新")
-        标识 = secrets.token_hex(16)
-        客户端 = 起点小说.起点扫码登录客户端(imei=标识, qimei=标识, qimei36=标识)
+        客户端 = 起点小说.起点扫码登录客户端()
         图片 = await 客户端.获取登录二维码()
         if not _起点扫码仍有效(状态):
             return _控制台错误(409, "扫码会话已更新")
-        状态.update(client=客户端, qimei=标识, updated_at=time.time(), expires_at=time.time() + 300)
+        状态.update(client=客户端, updated_at=time.time(), expires_at=time.time() + 300)
         scan_id = secrets.token_urlsafe(24)
         响应 = _QQ阅读JSON({
             **_起点扫码响应(scan_id, 状态),
