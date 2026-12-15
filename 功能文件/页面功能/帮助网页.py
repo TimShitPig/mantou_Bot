@@ -121,6 +121,7 @@ def _注册路由(app: web.Application) -> None:
         ("get", "/api/qq-reader-auth", 后端._处理QQ阅读登录态),
         ("get", "/api/qidian-auth", 后端._处理起点账号),
         ("post", "/api/qidian-auth", 后端._处理起点账号保存),
+        ("post", "/api/qidian-auth/device", 后端._处理起点设备保存),
         ("delete", "/api/qidian-auth", 后端._处理起点账号删除),
         ("post", "/api/qidian-auth/refresh", 后端._处理起点账号刷新),
         ("post", "/api/qidian-auth/scan", 后端._处理起点扫码开始),

@@ -115,9 +115,9 @@ _MAX_TRAILER_FIELDS = 64
 # 上限直接判 response_too_large、整批丢章。放到 256MB 覆盖 2 万章级整本。
 _MAX_CACHE_BYTES = 256 * 1024 * 1024
 
-# 后端固定的起点设备（真实 36 位 qimei）。设备标识是下载身份位（QDInfo 第 14/18 段、
-# Cookie qid/qidth、android_id 参数）的唯一来源，其余设备字段固定即可。
-# 账号只保存 uid/token/yw_guid/yw_key，不再保存或读取设备标识。
+# 起点设备默认标识（真实 36 位 qimei）。账号可在控制台单独填写自己的设备标识，
+# 留空时使用默认设备。设备标识是下载身份位（QDInfo 第 14/18 段、Cookie qid/qidth、
+# android_id 参数）的来源，其余设备字段固定。
 固定设备标识 = "1008510d9406d13f7714391610001811ac0f"
 固定设备参数 = {
     "model": "SM-G9900",
@@ -130,6 +130,16 @@ _MAX_CACHE_BYTES = 256 * 1024 * 1024
     "width": 1080,
     "height": 1920,
 }
+
+
+def 规范化起点设备(value: Any) -> str | None:
+    """校验并规范化设备标识；空值返回默认设备，格式无效返回 None。"""
+    text = str(value or "").strip()
+    if not text:
+        return 固定设备标识
+    if not re.fullmatch(r"[0-9a-fA-F]{16,64}", text):
+        return None
+    return text.lower()
 
 # 协议固定密钥：与 App 7.9.484 观测值一致，用于 QDInfo / QDSign 的 3DES。
 _信息KEY = b"0821CAAD409B84020821CAAD"
@@ -501,22 +511,19 @@ def 解qd(raw: bytes, *, uid: str, qid: str, cid: str, keypool: str | None) -> d
 
 @dataclass(frozen=True, slots=True)
 class 起点设备:
-    """起点账号凭据；设备参数由后端固定。
+    """起点账号凭据与设备标识；其余设备字段由后端固定。
 
-    下载身份位（QDInfo 第 14/18 段、Cookie qid/qidth、android_id 参数）必须是
-    真实 36 位 qimei，统一取后端常量 ``固定设备标识``；账号记录只保存凭据。
+    下载身份位（QDInfo 第 14/18 段、Cookie qid/qidth、android_id 参数）取
+    该账号自己的 ``qimei``（真实 36 位设备标识），未设置时使用默认设备。
     游客请求使用 ``uid="0"`` 且不带 token/yw。
     """
 
     uid: str
+    qimei: str = 固定设备标识
     token: str = ""
     yw_guid: str = ""
     yw_key: str = ""
     cert_md5: str = _证书MD5
-
-    @property
-    def qimei(self) -> str:
-        return 固定设备标识
 
     @property
     def imei(self) -> str:
@@ -598,11 +605,14 @@ class 起点扫码登录客户端:
     ``UserBasicInfo.UserId``（实测可行，见 ``_解析扫码账号()``）。
     """
 
-    def __init__(self) -> None:
-        # 扫码登录与下载共用后端固定设备，不再由控制台生成随机标识。
-        self._imei = 固定设备标识
-        self._qimei = 固定设备标识
-        self._qimei36 = 固定设备标识
+    def __init__(self, *, 设备: Any = None) -> None:
+        # 扫码登录使用该账号设置的设备标识，留空时使用默认设备。
+        设备标识 = 规范化起点设备(设备)
+        if 设备标识 is None:
+            raise 起点错误("invalid_login_identity", field="device")
+        self._imei = 设备标识
+        self._qimei = 设备标识
+        self._qimei36 = 设备标识
         self._session: Any = None
         self._session_key = ""
         self._closed = False
@@ -1766,13 +1776,18 @@ _起点账号代次: dict[tuple[str, str], int] = globals().get("_起点账号�
 
 
 def _整理起点账号(uid: Any, token: Any = "", yw_guid: Any = "",
-                    yw_key: Any = "", updated_at: Any = None) -> dict[str, Any] | None:
-    """只保留账号凭据；设备标识固定由后端提供，不落库也不读取。"""
+                    yw_key: Any = "", updated_at: Any = None,
+                    qimei: Any = None) -> dict[str, Any] | None:
+    """只保留账号凭据与该账号的设备标识；设备留空时使用默认设备。"""
     uid = str(uid or "").strip()
     if not re.fullmatch(r"[1-9][0-9]*", uid):
         return None
+    设备标识 = 规范化起点设备(qimei)
+    if 设备标识 is None:
+        return None
     return {
         "uid": uid,
+        "qimei": 设备标识,
         "token": str(token or "").strip(),
         "yw_guid": str(yw_guid or "").strip(),
         "yw_key": str(yw_key or "").strip(),
@@ -1780,10 +1795,11 @@ def _整理起点账号(uid: Any, token: Any = "", yw_guid: Any = "",
     }
 
 
-def _起点账号信息(cookie: Any) -> dict[str, Any] | None:
+def _起点账号信息(cookie: Any, 设备: Any = None) -> dict[str, Any] | None:
     """从完整 Cookie 里取出账号凭据并整理成可入库的记录。
 
-    Cookie 里的 QDInfo 只用来取账号 UID；设备标识一律用后端固定值。
+    设备标识优先取显式传入的值；未传入时取 Cookie 里的 QDInfo 设备标识，
+    再没有就使用默认设备。
     """
     cookie = str(cookie or "").strip()
     if not cookie or "=" not in cookie or len(cookie) > 8192:
@@ -1791,8 +1807,12 @@ def _起点账号信息(cookie: Any) -> dict[str, Any] | None:
     if any(ord(ch) < 32 for ch in cookie):
         return None
     解析 = 解析起点Cookie(cookie)
+    设备标识 = 规范化起点设备(设备) if str(设备 or "").strip() else None
+    if 设备标识 is None:
+        设备标识 = 规范化起点设备(解析.get("qimei")) or 固定设备标识
     return _整理起点账号(解析.get("uid"), 解析.get("token"),
-                         解析.get("yw_guid"), 解析.get("yw_key"))
+                         解析.get("yw_guid"), 解析.get("yw_key"),
+                         qimei=设备标识)
 
 
 def _旧配置Cookie(配置: Any) -> str:
@@ -1879,9 +1899,11 @@ def _读取起点账号记录(配置: Any) -> dict[str, Any] | None:
     if not 记录 or 记录.get("deleted") is True:
         return None
     if 记录.get("uid"):
-        # 旧记录里的 qimei/cookie 不再使用，只读取账号凭据。
+        # 旧记录保留的 qimei 继续作为该账号设备；缺失或无效时用默认设备。
+        设备标识 = 规范化起点设备(记录.get("qimei")) or 固定设备标识
         信息 = _整理起点账号(记录.get("uid"), 记录.get("token"),
-                             记录.get("yw_guid"), 记录.get("yw_key"), 记录.get("updated_at"))
+                             记录.get("yw_guid"), 记录.get("yw_key"),
+                             记录.get("updated_at"), qimei=设备标识)
     else:
         信息 = _起点账号信息(记录.get("cookie"))
     if 信息:
@@ -1909,7 +1931,8 @@ def 读取起点账号摘要(配置: Any) -> dict[str, Any]:
             "uid": 记录["uid"],
             "revision": 记录["revision"],
             "yw_guid": str(记录.get("yw_guid") or ""),
-            "device": _起点设备标识展示(固定设备标识),
+            "device": _起点设备标识展示(记录.get("qimei") or 固定设备标识),
+            "device_value": str(记录.get("qimei") or 固定设备标识),
             "has_token": bool(记录.get("token")),
             "has_yuewen": bool(记录.get("yw_guid") and 记录.get("yw_key")),
             "updated_at": int(记录.get("updated_at") or 0),
@@ -2112,16 +2135,40 @@ async def _查询起点限免(设备: 起点设备) -> dict[str, Any]:
         await 客户端.close()
 
 
-def 保存起点账号(配置: Any, cookie: Any, 期望版本: str) -> dict[str, Any]:
+def 保存起点账号(配置: Any, cookie: Any, 期望版本: str, 设备: Any = None) -> dict[str, Any]:
     """校验并保存一份完整 Cookie，返回最新摘要。
 
+    ``设备`` 为空时使用 Cookie 里的设备标识或默认设备。
     Cookie 无效时抛 ``ValueError``，由控制台转成可读提示。
     """
     if not 已配置运行状态数据库(配置):
         raise ValueError("数据库未配置")
-    信息 = _起点账号信息(cookie)
+    设备标识 = None
+    if str(设备 or "").strip():
+        设备标识 = 规范化起点设备(设备)
+        if 设备标识 is None:
+            raise ValueError("起点设备标识无效")
+    信息 = _起点账号信息(cookie, 设备标识)
     if not 信息:
         raise ValueError("起点 Cookie 无效")
+    _按版本写入起点状态(配置, 期望版本, 信息)
+    return 读取起点账号摘要(配置)
+
+
+def 保存起点设备(配置: Any, 设备标识: Any, 期望版本: str) -> dict[str, Any]:
+    """只修改当前账号的设备标识，保留已保存的账号凭据；空值恢复默认设备。"""
+    if not 已配置运行状态数据库(配置):
+        raise ValueError("数据库未配置")
+    设备 = 规范化起点设备(设备标识)
+    if 设备 is None:
+        raise ValueError("起点设备标识无效")
+    记录 = _读取起点账号记录(配置)
+    if not 记录:
+        raise ValueError("起点账号不存在")
+    信息 = _整理起点账号(记录["uid"], 记录.get("token"), 记录.get("yw_guid"),
+                         记录.get("yw_key"), 记录.get("updated_at"), qimei=设备)
+    if not 信息:
+        raise ValueError("起点账号 UID 无效")
     _按版本写入起点状态(配置, 期望版本, 信息)
     return 读取起点账号摘要(配置)
 
@@ -2151,7 +2198,7 @@ def 删除起点账号(配置: Any, 期望版本: str) -> dict[str, Any]:
     return {"configured": False, "account": None}
 
 
-async def 异步解析扫码账号(yw_guid: str, yw_key: str) -> dict[str, Any]:
+async def 异步解析扫码账号(yw_guid: str, yw_key: str, 设备: Any = None) -> dict[str, Any]:
     """把扫码得到的 ``ywguid`` / ``ywkey`` 换成可保存的账号记录。
 
     **关键点**：扫码返回的 ``ywGuid`` 与起点 ``UserId`` 是两套编号，不能互相当。
@@ -2162,8 +2209,8 @@ async def 异步解析扫码账号(yw_guid: str, yw_key: str) -> dict[str, Any]:
     2. 再用这个真实 UID 作为 QDInfo 第 11 段请求一次，确认账号自洽；
     3. 保存时只留 ``ywguid/ywkey``（无 cmfuToken 也能正常下载）。
 
-    返回的账号记录形如 ``{"uid","yw_guid","yw_key","token"}``，
-    可直接交给 ``保存起点账号记录()`` 落库；设备由后端固定。
+    返回的账号记录形如 ``{"uid","qimei","yw_guid","yw_key","token"}``，
+    可直接交给 ``保存起点账号记录()`` 落库；设备标识取传入值或默认设备。
     """
     guid = str(yw_guid or "").strip()
     key = str(yw_key or "").strip()
@@ -2171,7 +2218,10 @@ async def 异步解析扫码账号(yw_guid: str, yw_key: str) -> dict[str, Any]:
         raise 起点接口错误("invalid_yw_guid")
     if not key or any(c in key for c in ";| \r\n"):
         raise 起点接口错误("invalid_yw_key")
-    探测 = 起点设备(uid="0", yw_guid=guid, yw_key=key)
+    设备标识 = 规范化起点设备(设备)
+    if 设备标识 is None:
+        raise 起点接口错误("invalid_device")
+    探测 = 起点设备(uid="0", qimei=设备标识, yw_guid=guid, yw_key=key)
     客户端 = 异步起点客户端(设备=探测, timeout=20)
     try:
         载荷 = await 客户端._get("/argus/api/v3/user/getaccountpage", [])
@@ -2189,6 +2239,7 @@ async def 异步解析扫码账号(yw_guid: str, yw_key: str) -> dict[str, Any]:
         raise 起点接口错误("qr_uid_missing")
     return {
         "uid": 真实,
+        "qimei": 设备标识,
         "token": "",
         "yw_guid": guid,
         "yw_key": key,
@@ -2206,7 +2257,8 @@ def 保存起点账号记录(配置: Any, 记录: Mapping[str, Any], 期望版�
     if not 已配置运行状态数据库(配置):
         raise ValueError("数据库未配置")
     信息 = _整理起点账号(记录.get("uid"), 记录.get("token"), 记录.get("yw_guid"),
-                         记录.get("yw_key"), 记录.get("updated_at"))
+                         记录.get("yw_key"), 记录.get("updated_at"),
+                         qimei=记录.get("qimei"))
     if not 信息:
         raise ValueError("起点账号 UID 无效")
     _按版本写入起点状态(配置, 期望版本, 信息)
@@ -2214,10 +2266,10 @@ def 保存起点账号记录(配置: Any, 记录: Mapping[str, Any], 期望版�
 
 
 def 解析起点Cookie(cookie: str) -> dict[str, str]:
-    """从完整 Cookie 里解出账号凭据。
+    """从完整 Cookie 里解出账号凭据与设备标识。
 
-    QDInfo 是 20 段 ``|`` 分隔明文经 3DES-CBC 加密后 Base64，段 11 是 uid；
-    令牌与阅文 cookie 都是明文项。设备标识不从这里读取，统一用后端固定值。
+    QDInfo 是 20 段 ``|`` 分隔明文经 3DES-CBC 加密后 Base64，段 0 是设备标识、
+    段 11 是 uid；令牌与阅文 cookie 都是明文项。设备标识可在控制台按账号覆盖。
     """
     片段: dict[str, str] = {}
     for part in str(cookie or "").split(";"):
@@ -2233,9 +2285,12 @@ def 解析起点Cookie(cookie: str) -> dict[str, str]:
             明文 = unpad(DES3.new(_信息KEY, DES3.MODE_CBC, iv=bytes(8)).decrypt(原文), 8)
             段 = 明文.decode("utf-8").split("|")
             if len(段) >= 20:
+                结果["qimei"] = 段[0].strip()
                 结果["uid"] = 段[11].strip()
         except (ValueError, binascii.Error, UnicodeError):
             pass
+    if not 结果.get("qimei") and 片段.get("qid"):
+        结果["qimei"] = 片段["qid"]
     for 键, 目标 in (("cmfuToken", "token"), ("ywguid", "yw_guid"), ("ywkey", "yw_key")):
         if 片段.get(键):
             结果[目标] = 片段[键]
@@ -2245,8 +2300,8 @@ def 解析起点Cookie(cookie: str) -> dict[str, str]:
 def 从配置构造设备(配置: Any) -> 起点设备 | None:
     """按控制台保存的账号凭据构造客户端身份。
 
-    账号只来自运行状态数据库（与 QQ阅读一致，保存即生效）；设备参数由
-    后端固定，不接受记录或旧 Cookie 里的设备标识。
+    账号只来自运行状态数据库（与 QQ阅读一致，保存即生效）；设备标识取
+    该账号保存的值，缺失时使用默认设备，其余设备参数由后端固定。
     """
     if 配置 is None:
         return None
@@ -2255,6 +2310,7 @@ def 从配置构造设备(配置: Any) -> 起点设备 | None:
         return None
     return 起点设备(
         uid=记录["uid"],
+        qimei=记录.get("qimei") or 固定设备标识,
         token=记录.get("token", ""),
         yw_guid=记录.get("yw_guid", ""),
         yw_key=记录.get("yw_key", ""),
