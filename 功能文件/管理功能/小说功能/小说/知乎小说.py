@@ -7975,6 +7975,15 @@ def _会员仍有效(绑定: dict, raw: str | None, client) -> bool:
     except Exception:
         return False
 
+def _知乎账号版本(绑定: dict, state: dict) -> str:
+    # 将确认操作绑定到数据库、机器人和登录代次，不向页面返回登录凭据。
+    account = state.get("account")
+    if not account:
+        return ""
+    identity = [绑定["key"], state["generation"], account["uid"], state.get("updated_at")]
+    return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+
+
 def _摘要(绑定: dict | None, state: dict, raw: str | None) -> dict:
     fields = state.get("account")
     account = AccountSession(**fields) if isinstance(fields, dict) else None
@@ -7987,6 +7996,7 @@ def _摘要(绑定: dict | None, state: dict, raw: str | None) -> dict:
     stamp = fields.get("received_at") if isinstance(fields, dict) else None
     lifetime = fields.get("expires_in") if isinstance(fields, dict) else None
     return {"configured": account is not None, "logged_in": account is not None and expired is not True,
+            "revision": _知乎账号版本(绑定, state) if 绑定 else "",
             "enabled": account is not None and state.get("enabled", True) is True,
             "user_id": account.user_id if account else None, "uid": account.uid if account else "",
             "name": state.get("name", ""), "username": state.get("name", ""),
@@ -8237,12 +8247,18 @@ async def 刷新知乎账号(配置: Any, 授权校验=None) -> dict:
 
 
 @_账号操作
-async def 删除知乎账号(配置: Any, 授权校验=None) -> dict:
-    bound = _作用域(配置); _校验授权(授权校验); token = _新操作(bound)
-    _清短会话(bound); _会员缓存.pop(bound["key"], None)
+async def 删除知乎账号(配置: Any, *, 期望版本: str, 授权校验=None) -> dict:
+    bound = _作用域(配置)
+    _校验授权(授权校验)
     async with _锁(bound):
-        _要求有效(配置, bound, token, 授权校验)
-        raw, _ = await _读状态(bound)
+        raw, old = await _读状态(bound)
+        _校验授权(授权校验)
+        if not _同作用域(配置, bound) or not 期望版本 or 期望版本 != _知乎账号版本(bound, old):
+            raise 知乎账号错误("save_conflict")
+        token = _新操作(bound)
+        _使用代次[bound["key"]] = object()
+        _失效会员核验(bound)
+        _清短会话(bound)
         state = {"version": 1, "generation": uuid.uuid4().hex, "account": None, "name": "", "avatar_url": "", "profile_display": {}, "enabled": True, "updated_at": int(time.time())}
         new = await _提交(配置, bound, token, 授权校验, raw, state)
         return _摘要(bound, state, new)

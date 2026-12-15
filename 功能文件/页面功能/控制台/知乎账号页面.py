@@ -146,7 +146,11 @@
         detail.innerHTML = `<div class="qq-reader-detail-head">${zhihuAvatarHtml(auth)}<div class="qq-reader-detail-copy"><strong>${esc(auth.username || '知乎账号')}</strong><small>账号 ${esc(auth.user_id || auth.uid || '待确认')}</small></div><button id="zhihu-profile-refresh" class="outline-button" type="button" ${editable ? '' : 'disabled'}>${zhihuState.pending ? '正在更新…' : '刷新资料'}</button></div><dl class="qq-reader-profile"><div><dt>账号开关</dt><dd>${zhihuEnabled(auth) ? '已启用' : '已停用'}</dd></div><div><dt>登录状态</dt><dd>${esc(zhihuLoginLabel(auth))}</dd></div><div><dt>会员状态</dt><dd>${esc(zhihuVipLabel(auth))}</dd></div><div><dt>会员类型</dt><dd>${esc(profile.typeLabel)}</dd></div><div><dt>会员到期</dt><dd>${esc(profile.expires || '未返回')}</dd></div><div><dt>当前通道</dt><dd>${esc(zhihuChannelLabel(auth))}</dd></div><div><dt>资料时间</dt><dd>${esc(profile.checkedAt ? qqReaderDate(profile.checkedAt) : '未查询')}</dd></div></dl><p class="qq-reader-field-hint">${esc(zhihuProfileHint(profile))}</p><p id="zhihu-profile-status" class="config-message" role="status" aria-live="polite">${esc(zhihuState.detailMessage)}</p><div class="qq-auth-actions"><button id="zhihu-profile-login" class="primary-button" type="button" ${editable ? '' : 'disabled'}>重新登录</button><button id="zhihu-account-delete" class="qq-reader-delete" type="button" ${editable ? '' : 'disabled'}>删除账号</button></div>`;
         $('zhihu-profile-refresh')?.addEventListener('click', () => void mutateZhihu('refresh'));
         $('zhihu-profile-login')?.addEventListener('click', () => openZhihuLogin(true, $('zhihu-account-open')));
-        $('zhihu-account-delete')?.addEventListener('click', () => { if (confirm('删除本插件保存的知乎账号？后续下载继续使用原有流程。')) void mutateZhihu('delete'); });
+        $('zhihu-account-delete')?.addEventListener('click', async () => {
+          if (!await confirmAccountDelete('知乎', '将清除当前机器人保存的知乎登录信息和资料，不会注销知乎账号。')) return;
+          if (!$('zhihu-account-dialog')?.open || auth !== zhihuState.auth) return;
+          await mutateZhihu('delete');
+        });
         if (focusedId && $('zhihu-account-dialog')?.open && !$(focusedId)?.disabled) $(focusedId)?.focus({preventScroll:true});
       };
       const openZhihuDetail = (button) => {
@@ -363,12 +367,31 @@
         ++zhihuState.request;
         zhihuState.detailMessage = ''; $('zhihu-account-status').textContent = ''; updateZhihuBusy(true);
         try {
-          const data = await api(action === 'refresh' ? 'zhihu-auth/refresh' : 'zhihu-auth', {method:action === 'delete' ? 'DELETE' : action === 'enable' ? 'PATCH' : 'POST',body:JSON.stringify(action === 'enable' ? {enabled} : {}),botAppid:appid});
+          const body = action === 'delete' ? {revision:zhihuState.auth.revision} : action === 'enable' ? {enabled} : {};
+          const data = await api(action === 'refresh' ? 'zhihu-auth/refresh' : 'zhihu-auth', {method:action === 'delete' ? 'DELETE' : action === 'enable' ? 'PATCH' : 'POST',body:JSON.stringify(body),botAppid:appid});
           if (!zhihuCurrent(appid,scope,generation)) return;
           zhihuState.auth = data; renderZhihuAccount(data);
           toast(action === 'delete' ? '知乎账号已删除' : action === 'enable' ? enabled ? '账号已启用' : '账号已停用' : '账号资料和会员状态已更新');
         }
-        catch (_) { if (zhihuCurrent(appid,scope,generation)) { zhihuState.detailMessage = '账号操作未完成，请稍后重新查询。'; $('zhihu-account-status').textContent = zhihuState.detailMessage; } }
+        catch (error) {
+          if (!zhihuCurrent(appid,scope,generation) || error.name === 'AbortError') return;
+          if (error.status === 401) { showAuthError(error); return; }
+          const reason = error.data?.reason;
+          let message = error.data?.error || (action === 'delete' ? '未能确认删除结果，请重新打开知乎分区核对。' : '账号操作未完成，请重新查询。');
+          if (action === 'delete' && (reason === 'save_conflict' || !error.status || error.status >= 500)) {
+            // 只读取当前账号。响应丢失时不得重复发送删除请求。
+            zhihuState.loadedAppid = '';
+            try {
+              const latest = await api('zhihu-auth', {botAppid:appid});
+              if (!zhihuCurrent(appid,scope,generation)) return;
+              zhihuState.auth = latest; zhihuState.loadedAppid = appid;
+              message = !zhihuHasAccount(latest) ? '当前机器人已没有知乎账号。'
+                : reason === 'save_conflict' ? '账号已变化，请核对当前账号后重新确认。' : '当前仍有知乎账号，请核对后再操作。';
+            } catch (_) { message = '暂时无法核对删除结果，请重新打开知乎分区查看。'; }
+          }
+          if (!zhihuCurrent(appid,scope,generation)) return;
+          zhihuState.detailMessage = message; $('zhihu-account-status').textContent = message;
+        }
         finally {
           if (zhihuCurrent(appid,scope,generation)) {
             updateZhihuBusy(false);

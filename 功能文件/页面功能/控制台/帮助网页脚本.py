@@ -279,6 +279,31 @@
         node.textContent = message; node.classList.add('show'); clearTimeout(toastTimer);
         toastTimer = setTimeout(() => { node.classList.remove('show'); if (node.parentElement !== document.body) document.body.appendChild(node); }, 2200);
       };
+      // AstrBot 的内嵌页面可能禁用 window.confirm，使用页面自身的顶层对话框。
+      const confirmAccountDelete = (platform, message) => new Promise((resolve) => {
+        if ($('account-delete-dialog') || !consoleAppid) return resolve(false);
+        const appid = consoleAppid, generation = consoleGeneration, view = activeView;
+        const dialog = document.createElement('dialog');
+        dialog.id = 'account-delete-dialog'; dialog.className = 'qq-reader-modal';
+        dialog.setAttribute('aria-labelledby', 'account-delete-title');
+        dialog.setAttribute('aria-describedby', 'account-delete-message');
+        dialog.innerHTML = `<header class="qq-reader-modal-head"><h3 id="account-delete-title">删除${esc(platform)}账号？</h3></header>
+          <div class="qq-reader-modal-body qq-reader-detail"><div id="account-delete-message">${esc(message)}</div>
+            <div class="qq-auth-actions"><button type="button" class="outline-button" id="account-delete-cancel" autofocus>取消</button>
+              <button type="button" class="qq-reader-delete" id="account-delete-confirm">确认删除</button></div></div>`;
+        document.body.append(dialog);
+        const finish = (confirmed) => {
+          dialog.onclose = null;
+          dialog.close(); dialog.remove();
+          resolve(confirmed && appid === consoleAppid && generation === consoleGeneration && view === activeView);
+        };
+        $('account-delete-cancel').onclick = () => finish(false);
+        $('account-delete-confirm').onclick = () => finish(true);
+        dialog.oncancel = (event) => { event.preventDefault(); finish(false); };
+        dialog.onclose = () => finish(false);
+        dialog.showModal();
+      });
+      window.addEventListener('pagehide', () => $('account-delete-dialog')?.close());
       const api = async (path, options = {}) => {
         let requestStarted = false;
         const markRequestState = (error, started) => {
@@ -968,7 +993,7 @@
                  <button class="config-secret-toggle" type="button" data-pan-cookie-toggle data-index="${esc(index)}" data-credential-ref="${esc(account.credential_ref)}" data-config-secret-label="${cookieLabel}" aria-label="显示${cookieLabel}" aria-controls="${cookieInputId}" aria-pressed="false">显示</button>
                </div>
              </section>` : '';
-           return `<div class="pan-object-account-detail">${avatar}<div class="pan-object-account-copy"><span class="pan-section-kicker">账号信息</span><h3>${esc(profileName)}</h3>${accountMetadata}</div><span class="tag ${enabled ? 'ok' : 'off'}">${enabled ? '运行中' : '已停用'}</span></div><div class="pan-object-detail-actions"><span>账号状态</span><button class="switch pan-account-switch ${enabled ? 'on' : ''}" type="button" data-pan-account-enable="${esc(item.key)}" data-index="${esc(index)}" data-enabled="${enabled}" ${pansEditable ? '' : 'disabled'} aria-label="${enabled ? '停用' : '启用'}${esc(item.name)}账号${esc(index)}" aria-pressed="${enabled}"><span></span></button>${isDefault ? '<span class="tag ok pan-account-default-tag">默认账号</span>' : enabled ? `<button class="pan-account-default" type="button" data-pan-account-default="${esc(item.key)}" data-index="${esc(index)}" ${pansEditable ? '' : 'disabled'}>设为默认</button>` : ''}<button class="pan-account-delete" type="button" data-pan-delete="${esc(item.key)}" data-index="${esc(index)}" ${pansEditable ? '' : 'disabled'}>删除账号</button></div>${cookieField}<section class="pan-detail-section"><div class="pan-detail-section-head"><div><span class="pan-section-kicker">上传</span><h3>上传目录</h3></div></div><div class="pan-directory"><input id="pan-dir-${esc(item.key)}" type="text" data-pan-dir="${esc(item.key)}" data-pan-dir-field="${esc(directoryField)}" value="${esc(item.directory || '')}" placeholder="/小说机器人" ${configEditable ? '' : 'disabled'} aria-label="${esc(item.name)}上传目录"><button class="outline-button" type="button" data-pan-dir-save="${esc(item.key)}" ${configEditable ? '' : 'disabled'}>保存目录</button></div></section>`;
+           return `<div class="pan-object-account-detail">${avatar}<div class="pan-object-account-copy"><span class="pan-section-kicker">账号信息</span><h3>${esc(profileName)}</h3>${accountMetadata}</div><span class="tag ${enabled ? 'ok' : 'off'}">${enabled ? '运行中' : '已停用'}</span></div><div class="pan-object-detail-actions"><span>账号状态</span><button class="switch pan-account-switch ${enabled ? 'on' : ''}" type="button" data-pan-account-enable="${esc(item.key)}" data-index="${esc(index)}" data-enabled="${enabled}" ${pansEditable ? '' : 'disabled'} aria-label="${enabled ? '停用' : '启用'}${esc(item.name)}账号${esc(index)}" aria-pressed="${enabled}"><span></span></button>${isDefault ? '<span class="tag ok pan-account-default-tag">默认账号</span>' : enabled ? `<button class="pan-account-default" type="button" data-pan-account-default="${esc(item.key)}" data-index="${esc(index)}" ${pansEditable ? '' : 'disabled'}>设为默认</button>` : ''}<button class="pan-account-delete" type="button" data-pan-delete="${esc(item.key)}" data-index="${esc(index)}" data-credential-ref="${esc(account.credential_ref || '')}" ${pansEditable && account.credential_ref ? '' : 'disabled'}>删除账号</button></div>${cookieField}<section class="pan-detail-section"><div class="pan-detail-section-head"><div><span class="pan-section-kicker">上传</span><h3>上传目录</h3></div></div><div class="pan-directory"><input id="pan-dir-${esc(item.key)}" type="text" data-pan-dir="${esc(item.key)}" data-pan-dir-field="${esc(directoryField)}" value="${esc(item.directory || '')}" placeholder="/小说机器人" ${configEditable ? '' : 'disabled'} aria-label="${esc(item.name)}上传目录"><button class="outline-button" type="button" data-pan-dir-save="${esc(item.key)}" ${configEditable ? '' : 'disabled'}>保存目录</button></div></section>`;
          }
          if (type === 'add') {
            const isQuark = item.key === '夸克';
@@ -1244,7 +1269,12 @@
       const mutateZLibrary = async (action,ids,extra={}) => {
         const s=zlibraryAccountState;if(s.mutating)return;
         if(action!=='import'&&(!ids.length||ids.length>100))return toast('每次请选择 1～100 个账号');
-        if(action==='delete'&&!confirm(`仅移除已选 ${ids.length} 个本地账号，不注销站点账号。确定继续？`))return;
+        if (action === 'delete') {
+          const request = s.request, modal = s.modal;
+          if (!await confirmAccountDelete('ZLibrary', `将从当前机器人移除所选的 ${ids.length} 个账号和本地备注，不会注销站点账号。`)) return;
+          if (s.mutating || s.request !== request || s.modal !== modal || s.appid !== consoleAppid) return;
+          if (!ids.every(id => s.data?.accounts?.some(row => row.id === id) && (modal || s.selected.has(id)))) return;
+        }
         if(action==='refresh'){const queue=[...ids],request=s.request,appid=s.appid;await Promise.all([0,1].map(async()=>{while(queue.length&&request===s.request&&appid===s.appid)await refreshZLibraryRow(queue.shift(),true);}));return;}
         s.request+=1;s.abort?.abort();s.abort=new AbortController();s.busy.clear();
         const request=s.request,appid=s.appid,generation=consoleGeneration,modal=s.modal?.node;s.mutating=true;renderZLibraryAccount();modal?.querySelectorAll('button,input,textarea').forEach(n=>{n.disabled=true;});
@@ -1565,6 +1595,7 @@
       };
       const qqReaderModalFocusable = () => [...($('qq-reader-account-dialog')?.querySelectorAll('button,input,select,textarea,a[href],iframe,[tabindex]') || [])].filter((node) => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length);
       const qqReaderModalKeydown = (event) => {
+        if ($('account-delete-dialog')?.open) return;
         const modal = $('qq-reader-account-dialog');
         if (!modal?.open) return;
         if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); backQQReaderList(); return; }
@@ -1794,15 +1825,29 @@
         }
       };
       const deleteQQReaderAccount = async (id, button) => {
-        if (!confirm('确定删除此QQ阅读账号吗？')) return;
-        if (qqReader.mutation) return;
+        if (qqReader.mutation || !qqReaderEditable()) return;
+        const scope = consoleGeneration;
+        if (!await confirmAccountDelete('QQ 阅读', '将从当前机器人移除此账号及其登录信息，不会注销 QQ 阅读账号。')) return;
+        if (qqReader.mutation || !$('qq-reader-account-dialog')?.open || qqReaderAccount()?.id !== id || !button.isConnected) return;
         qqReader.mutation = true;
         qqReader.request += 1;
         if (button) button.disabled = true;
         hideQQReaderKey();
-        try { await api('qq-reader-auth', {method:'DELETE', body:JSON.stringify({account_id:id})}); qqReader.detailId = ''; await loadQQReaderAccounts(); toast('账号已删除'); }
-        catch (error) { if (error.status === 401) showAuthError(error); else toast(error.message); }
-        finally { qqReader.mutation = false; if (qqReader.auth) renderQQAuthEditor(qqReader.auth); }
+        try {
+          await api('qq-reader-auth', {method:'DELETE', body:JSON.stringify({account_id:id})});
+          if (scope !== consoleGeneration) return;
+          qqReader.detailId = '';
+          await loadQQReaderAccounts();
+          if (scope === consoleGeneration) toast('账号已删除');
+        } catch (error) {
+          if (scope !== consoleGeneration || error.name === 'AbortError') return;
+          if (error.status === 401) showAuthError(error); else toast(error.message);
+        } finally {
+          if (scope === consoleGeneration) {
+            qqReader.mutation = false;
+            if (qqReader.auth) renderQQAuthEditor(qqReader.auth);
+          }
+        }
       };
       const startQQReaderScan = async () => {
         if (!qqReaderEditable()) return;
@@ -1931,6 +1976,7 @@
       };
       const jinjiangModalFocusable = () => [...($('jinjiang-account-dialog')?.querySelectorAll('button,input,textarea,a[href],[tabindex]') || [])].filter((node) => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length);
       const jinjiangModalKeydown = (event) => {
+        if ($('account-delete-dialog')?.open) return;
         const modal = $('jinjiang-account-dialog'); if (!modal?.open) return;
         if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); leaveJinjiang(true); return; }
         if (event.key !== 'Tab') return;
@@ -2022,7 +2068,10 @@
           detail.innerHTML = `<div class="qq-reader-detail-head"><span class="qq-reader-avatar" aria-hidden="true">晋</span><div class="qq-reader-detail-copy"><strong>${esc(account.nickname || '晋江读者')}</strong><small>读者 ${esc(account.readerId || '待查询')}</small></div><button class="outline-button" id="jinjiang-profile-refresh" type="button" ${editable ? '' : 'disabled'}>刷新资料</button></div><dl class="qq-reader-profile"><div><dt>登录状态</dt><dd>${esc(jinjiangLoginLabel(account))}</dd></div><div><dt>账号状态</dt><dd>${account.enabled === false ? '已停用' : '已启用'}</dd></div><div><dt>最近验证</dt><dd>${esc(['valid','invalid'].includes(account.auth_status) && Number(account.profile_updated_at) > 0 ? qqReaderDate(account.profile_updated_at) : '未验证')}</dd></div><div><dt>资料更新</dt><dd>${esc(qqReaderDate(account.profile_updated_at))}</dd></div></dl><div class="qq-auth-actions"><button class="outline-button" id="jinjiang-select" type="button" ${editable && account.enabled !== false && !account.selected ? '' : 'disabled'}>${account.selected ? '当前使用账号' : '切换到此账号'}</button><button class="qq-reader-delete" id="jinjiang-delete" type="button" ${editable ? '' : 'disabled'}>删除账号</button></div>`;
           $('jinjiang-profile-refresh').addEventListener('click', () => void mutateJinjiangAccount('refresh', account.id));
           $('jinjiang-select').addEventListener('click', () => void mutateJinjiangAccount('select', account.id));
-          $('jinjiang-delete').addEventListener('click', () => { if (confirm('确定删除此晋江账号吗？')) void mutateJinjiangAccount('delete', account.id); });
+          $('jinjiang-delete').addEventListener('click', async () => {
+            if (!await confirmAccountDelete('晋江', '将从当前机器人移除此账号及其登录信息，不会注销晋江账号。')) return;
+            if ($('jinjiang-account-dialog')?.open && jinjiangAccount() === account) await mutateJinjiangAccount('delete', account.id);
+          });
         } else detail.replaceChildren();
         $('jinjiang-add-panel').hidden = !jinjiang.adding; setJinjiangMethod(jinjiang.method); updateJinjiangScan(); syncJinjiangModal();
         if (focused && $('jinjiang-account-dialog')?.open) $(focused)?.focus({preventScroll:true});
@@ -2318,6 +2367,7 @@
         renderSTVReading(auth); renderSTVSavedDetails(auth);
       };
       const stvModalKeydown = (event) => {
+        if ($('account-delete-dialog')?.open) return;
         const account = $('stv-account-dialog'); if (!account?.open) return;
         const item = $('stv-item-dialog'), modal = item?.open ? item : account;
         if (event.key === 'Escape') {
@@ -2547,7 +2597,13 @@
       });
       $('stv-login-form')?.addEventListener('submit', (event) => { event.preventDefault(); submitSTV(false); });
       $('stv-register')?.addEventListener('click', () => submitSTV(true));
-      $('stv-delete')?.addEventListener('click', () => { if (confirm('退出当前 STV 账号并停止挂时长？')) void mutateSTV('delete'); });
+      $('stv-delete')?.addEventListener('click', async () => {
+        const revision = stv.auth?.revision, modal = stv.modalGeneration;
+        if (!await confirmAccountDelete('STV', '将退出当前机器人的 STV 账号，停止挂时长，并清除本地资料和阅读进度。')) return;
+        if (modal !== stv.modalGeneration || !$('stv-account-dialog')?.open) return;
+        if (!revision || revision !== stv.auth?.revision) return toast('账号已变化，请刷新后重新确认');
+        await mutateSTV('delete', {revision});
+      });
       $('stv-refresh')?.addEventListener('click', () => { if (stv.auth?.logged_in && stv.auth?.editable) void mutateSTV('refresh'); else void loadSTV(); });
       for (const name of ['online','rewards']) $(`stv-${name}`)?.addEventListener('click', () => void mutateSTV(name, {enabled:stv.auth?.[`${name}_enabled`] !== true}));
       for (const action of ['cultivation','inventory']) $(`stv-${action}`)?.addEventListener('click', () => void mutateSTV(action));
@@ -2641,7 +2697,19 @@
            if (error.status === 401) showAuthError(error); else toast(error.message);
          }
        };
-       const deletePanAccount = async (platform, index, button) => { if (!confirm(`确定删除${platform}账号吗？`)) return; if (button) button.disabled = true; try { await api(`pan-accounts/${encodeURIComponent(platform)}`, {method:'DELETE', body:JSON.stringify({index:Number(index)})}); toast('账号已删除'); await load(); } catch (error) { if (error.status === 401) showAuthError(error); else toast(error.message); } finally { if (button) button.disabled = false; } };
+       const deletePanAccount = async (platform, index, button) => {
+         const credential = button.dataset.credentialRef;
+         if (!await confirmAccountDelete(platform + '网盘', `将移除当前机器人保存的${platform}网盘账号 ${index}，网盘中的文件会保留。`)) return;
+         if (!button.isConnected || !credential || button.dataset.credentialRef !== credential) return toast('账号已变化，请刷新后重新确认');
+         button.disabled = true;
+         try {
+           await api(`pan-accounts/${encodeURIComponent(platform)}`, {method:'DELETE', body:JSON.stringify({index:Number(index),credential_ref:credential})});
+           toast('账号已删除'); await load();
+         } catch (error) {
+           if (error.name === 'AbortError') return;
+           if (error.status === 401) showAuthError(error); else toast(error.message);
+         } finally { button.disabled = false; }
+       };
        const quarkProfileRefreshIntervalMs = 300000;
        const quarkProfileRetryIntervalMs = 60000;
        let quarkProfileRefreshAfter = 0;
@@ -4104,6 +4172,7 @@
         document.querySelector('#console-sidebar .studio-nav')?.toggleAttribute('inert', busy);
       };
       const exitBotConsole = (push = true) => {
+        $('account-delete-dialog')?.close();
         clearSavedCredential();
         clearShaoniandreamLogin();
         // 先绑定原账号发出清理，再废弃旧请求及内存；退出不退出管理员登录。

@@ -732,17 +732,14 @@ def _ZLibrary额度可重查(键: str, 额度: dict[str, Any]) -> bool:
             and (time.time() - 检查 >= ZLibrary额度恢复检查间隔 or 今日 != 检查日期))
 
 
-async def _保存ZLibrary额度状态(配置: Any, 键: str, 资料: dict[str, Any]) -> None:
+def _ZLibrary额度写入(键: str, 资料: dict[str, Any]) -> dict[str, str]:
     剩余 = 资料.get("downloads_remaining")
     if not isinstance(剩余, int) or isinstance(剩余, bool):
-        return
+        return {}
     # 独立状态键，绝不覆盖账号凭据、注册状态或删除耗尽账号。
     状态 = {"status": "quota_paused" if 剩余 == 0 else "quota_active",
             "remaining": 剩余, "checked_at": int(time.time())}
-    await _平台同步调用(运行状态数据库.写入运行状态值, 配置, ZLibrary账号命名空间,
-                            "__quota_" + 键, json.dumps(状态))
-    if 剩余 > 0:
-        ZLibrary额度重查冷却.pop(键, None)
+    return {"__quota_" + 键: json.dumps(状态)}
 
 
 async def 获取ZLibrary下载账号(配置: Any) -> dict[str, str]:
@@ -910,7 +907,6 @@ async def 获取ZLibrary账号摘要(配置: Any, *, 刷新: bool = False, 账�
     if 当前 is None:
         return {**摘要, "message": "暂无已验证账号，可发送“测试账号”注册并保存"}
     标识, 账号 = 当前
-    邮箱 = 账号["email"]
     键 = _ZLibrary账号资料键(作用域, 标识, 账号)
     摘要["account"] = _ZLibrary账号安全摘要(作用域, 标识, 账号, 额度状态, 管理状态)
     摘要["account"].pop("profile", None)
@@ -924,12 +920,13 @@ async def 获取ZLibrary账号摘要(配置: Any, *, 刷新: bool = False, 账�
         async def 查询():
             # 排队时间不计入网络时限，避免第三个及以后账号尚未开始就超时。
             async with ZLibrary账号资料并发:
+                if ZLibrary账号资料任务.get(键) is not asyncio.current_task():
+                    return None
                 旧缓存 = ZLibrary账号资料缓存.get(键) or {}
                 旧资料 = 旧缓存.get("last_success") or (旧缓存.get("profile") if not 旧缓存.get("failed") else None)
                 try:
                     async with asyncio.timeout(65):
                         资料 = await _读取ZLibrary账号资料(账号)
-                    await _保存ZLibrary额度状态(快照, 键, 资料)
                     失败 = False
                 except Exception as exc:
                     阶段 = getattr(exc, "阶段", "profile")
@@ -942,6 +939,18 @@ async def 获取ZLibrary账号摘要(配置: Any, *, 刷新: bool = False, 账�
                     资料 = {**(旧资料 or {}), "available": False, "message": 提示, "failure_category": 分类,
                             "failure_stage": 阶段, "last_attempt_at": int(time.time()), "stale": bool(旧资料)}
                     失败 = True
+            # 导入会持管理锁等待网络名额，先归还名额再与账号删除串行提交。
+            async with ZLibrary账号管理锁.setdefault(作用域, asyncio.Lock()):
+                if ZLibrary账号资料任务.get(键) is not asyncio.current_task():
+                    return None
+                额度键 = "__quota_" + 键
+                期望 = {标识: 状态列表[标识], 额度键: 状态列表.get(额度键)}
+                写入 = {} if 失败 else _ZLibrary额度写入(键, 资料)
+                if not await _等待ZLibrary状态写入(运行状态数据库.比较并更新运行状态值,
+                                             快照, ZLibrary账号命名空间, 期望, 写入):
+                    return None
+                if 写入 and 资料["downloads_remaining"] > 0:
+                    ZLibrary额度重查冷却.pop(键, None)
                 for 旧键, 项 in list(ZLibrary账号资料缓存.items()):
                     if 项["expires"] <= time.monotonic() and time.monotonic() - 项["expires"] > 3600:
                         ZLibrary账号资料缓存.pop(旧键, None)
@@ -959,6 +968,8 @@ async def 获取ZLibrary账号摘要(配置: Any, *, 刷新: bool = False, 账�
                 已完成.exception()
         任务.add_done_callback(收尾)
     资料 = await asyncio.shield(任务)
+    if 资料 is None:
+        return {"configured": False, "message": "账号或额度已变化，请刷新"}
     # 查询期间若新注册、更换或删除当前账号，旧资料不得拼到新账号上。
     新状态 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 快照, ZLibrary账号命名空间)
     新记录 = _解析ZLibrary账号记录(新状态)
@@ -1015,8 +1026,11 @@ async def 管理ZLibrary账号(配置: Any, 数据: dict[str, Any], 授权检查
         成功 = await _平台同步调用(运行状态数据库.比较并更新运行状态值, 快照, ZLibrary账号命名空间, 期望, 写入, 删除)
         if not 成功:
             raise ValueError("账号已变化，请刷新后重试")
-        for 键 in 编号:
-            if 操作 == "delete": ZLibrary账号资料缓存.pop(键, None)
+        if 操作 == "delete":
+            for 键 in 编号:
+                ZLibrary账号资料缓存.pop(键, None)
+                ZLibrary账号资料任务.pop(键, None)
+                ZLibrary额度重查冷却.pop(键, None)
     return {"message": "账号操作已保存", **await 获取ZLibrary账号列表(快照)}
 
 
@@ -1081,10 +1095,14 @@ async def 导入ZLibrary账号(配置: Any, 数据: dict[str, Any], 授权检查
                     期望.update({元键: 当前.get(元键), 新元键: 当前.get(新元键)})
                     写入[新元键] = 当前.get(元键) or json.dumps({"enabled": True})
                     删除.append(元键)
+            额度写入 = _ZLibrary额度写入(新键, 资料)
+            期望.update({键: 当前.get(键) for 键 in 额度写入})
+            写入.update(额度写入)
             if not 授权检查(): raise PermissionError("登录已失效")
             成功 = await _平台同步调用(运行状态数据库.比较并更新运行状态值, 快照, ZLibrary账号命名空间, 期望, 写入, 删除)
             if 成功:
-                await _保存ZLibrary额度状态(快照, 新键, 资料)
+                if 额度写入 and 资料["downloads_remaining"] > 0:
+                    ZLibrary额度重查冷却.pop(新键, None)
                 ZLibrary账号资料缓存[新键] = {"expires": time.monotonic() + 300, "failed": False, "profile": 资料}
             结果.append({**行结果, "success": 成功, "message": "已更新" if 成功 and 旧 else "已导入" if 成功 else "账号已变化，请刷新"})
     return {"results": 结果, "message": f"导入成功 {sum(x['success'] for x in 结果)} / {len(结果)}", **await 获取ZLibrary账号列表(快照)}

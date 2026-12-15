@@ -273,6 +273,8 @@ def 保存晋江账号(
             (item for item in state["accounts"] if item["id"] == account_id), None
         )
         if account is None:
+            if 账号ID:
+                raise ValueError("晋江账号已删除，请重新添加")
             account = {"id": account_id, "nickname": "", "profile_updated_at": 0}
             state["accounts"].append(account)
         account.update(

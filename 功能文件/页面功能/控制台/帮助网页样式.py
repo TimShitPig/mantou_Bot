@@ -342,6 +342,9 @@
      .qq-reader-empty { grid-column:1 / -1; border:1px dashed var(--line); border-radius:9px; }
      .qq-reader-modal { position:fixed; inset:0; width:min(640px,calc(100vw - 32px)); height:fit-content; max-width:none; max-height:calc(100vh - 48px); max-height:calc(100dvh - 48px); margin:auto; padding:0; border:1px solid var(--line); border-radius:16px; background:var(--panel); color:var(--ink); box-shadow:0 24px 80px #14152433; overflow:hidden; }
      .qq-reader-modal:not([open]) { display:none; }
+     #account-delete-dialog { max-width:420px; line-height:1.6; }
+     #account-delete-confirm { min-height:42px; padding:0 16px; font-size:14px; font-weight:600; background:var(--pink); }
+     #account-delete-confirm:hover { box-shadow:inset 0 0 0 1px currentColor; }
      .qq-reader-modal[open] { display:flex; flex-direction:column; }
      .qq-reader-modal::backdrop { background:rgba(29,31,39,.38); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px); }
      .qq-reader-modal-head { display:flex; align-items:center; justify-content:space-between; gap:16px; flex:0 0 auto; padding:20px 24px; border-bottom:1px solid var(--line); }

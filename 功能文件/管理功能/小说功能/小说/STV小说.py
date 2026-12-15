@@ -1578,7 +1578,10 @@ def _读取(配置: Any) -> dict[str, Any]:
     _作用域(配置)
     if not 已配置运行状态数据库(配置):
         return _空状态()
-    raw = 读取运行状态值(配置, _命名空间, _状态键, "")
+    return _解析账号状态(读取运行状态值(配置, _命名空间, _状态键, ""))
+
+
+def _解析账号状态(raw: str) -> dict[str, Any]:
     if not raw:
         return _空状态()
     try:
@@ -2188,9 +2191,23 @@ def _日志(配置: Any, state: dict[str, Any], event: str, exc: Exception | Non
         logger.warning(message, *values)
 
 
+def _账号版本(配置: Any, state: dict[str, Any]) -> str:
+    if not state["uid"]:
+        return ""
+    # 登录代次在同 UID 重登时也会变更。仅没有代次的旧记录使用原会话区分。
+    identity = [_任务键(配置), state["uid"], state["revision"] or state["cookies"]]
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _核对删除版本(配置: Any, state: dict[str, Any], 预期版本: str) -> None:
+    if not 预期版本 or _账号版本(配置, state) != 预期版本:
+        raise STVError("account_changed")
+
+
 def _摘要(配置: Any, state: dict[str, Any]) -> dict[str, Any]:
     task = _任务表.get(_任务键(配置))
     return {key: state[key] for key in ("uid", "username", "auth_status", "online_enabled", "rewards_enabled", "last_event", "last_time")} | {
+        "revision": _账号版本(配置, state),
         "logged_in": bool(state["uid"] and state["cookies"] and state["auth_status"] != "invalid"),
         "running": bool(state["online_enabled"] and state["auth_status"] != "invalid" and task and not task.done()),
         **_运行状态.get(_任务键(配置), {}),
@@ -2248,16 +2265,31 @@ async def 登录STV账号(配置: Any, username: str, password: str, *, 注册: 
     return {**await 读取STV账号摘要(配置), **({"registered": True, "registration_logged_in": True} if 注册 else {})}
 
 
-async def 删除STV账号(配置: Any, *, 提交前校验: Callable[[], bool] | None = None) -> dict[str, Any]:
+async def 删除STV账号(配置: Any, *, 预期版本: str, 提交前校验: Callable[[], bool] | None = None) -> dict[str, Any]:
     _校验(提交前校验)
-    await _取消作用域任务(配置)
-    async with _锁(配置):
-        state = await _读状态(配置)
-        await _写状态(配置, _空状态(), 提交前校验)
-        await _清理阅读记录(配置, _空状态())
-        await _保存资料(配置, _空状态(), {}, 清空=True)
-        _日志(配置, state, "logout")
-    await _同步任务(配置)
+    if not isinstance(预期版本, str) or not re.fullmatch(r"[a-f0-9]{64}", 预期版本):
+        raise STVError("account_changed")
+    await _取消作用域任务(配置, 预期版本=预期版本, 提交前校验=提交前校验)
+
+    def clear() -> dict[str, Any]:
+        raw = 读取运行状态值(配置, _命名空间, _状态键, "")
+        state = _解析账号状态(raw)
+        _核对删除版本(配置, state, 预期版本)
+        _校验(提交前校验)
+        empty = json.dumps(_空状态(), separators=(",", ":"))
+        if not 比较并更新运行状态值(配置, _命名空间, {_状态键: raw}, {_状态键: empty}):
+            raise STVError("account_changed")
+        return state
+
+    try:
+        async with _锁(配置):
+            state = await _等待阅读写入(asyncio.create_task(_平台同步调用(clear)))
+            await _清理阅读记录(配置, _空状态())
+            await _保存资料(配置, _空状态(), {}, 清空=True)
+            _日志(配置, state, "logout")
+    finally:
+        # 取消旧任务后若发生换号或写入冲突，按最新状态恢复调度。
+        await _同步任务(配置)
     return await 读取STV账号摘要(配置)
 
 
@@ -2395,8 +2427,13 @@ async def _替换任务(配置: Any) -> None:
             table.pop(key, None)
 
 
-async def _取消作用域任务(配置: Any) -> None:
+async def _取消作用域任务(配置: Any, *, 预期版本: str | None = None,
+                     提交前校验: Callable[[], bool] | None = None) -> None:
     async with _锁(配置, 调度=True):
+        if 预期版本 is not None:
+            # 持有调度锁期间不会安装新账号的任务，旧页面不能取消当前任务。
+            _核对删除版本(配置, await _平台同步调用(_读取, 配置), 预期版本)
+            _校验(提交前校验)
         key = _任务键(配置)
         task = _任务表.pop(key, None)
         if task and task is not asyncio.current_task() and not task.done():

@@ -59,6 +59,8 @@ def _摘要(data: Any, editable: bool) -> dict:
     result = {'ok': True, 'editable': editable, 'logged_in': data.get('logged_in') is True}
     result['configured'] = data.get('configured') is True or result['logged_in']
     result['enabled'] = result['configured'] and data.get('enabled', True) is True
+    revision = data.get('revision')
+    result['revision'] = revision if result['configured'] and isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{64}', revision) else ''
     for key in ('uid', 'user_id', 'username'):
         value = data.get(key)
         result[key] = str(value)[:512 if key == 'uid' else 256] if type(value) in (str, int) else ''
@@ -391,7 +393,7 @@ class 知乎账号后台:
                 'captcha': {'appid', 'attempt_id', 'operation_id'},
                 'captcha_verify': {'appid', 'attempt_id', 'operation_id', 'input_text'},
                 'cancel': {'appid', 'attempt_id', 'operation_id'},
-                'refresh': {'appid'}, 'delete': {'appid'}, 'enabled': {'appid', 'enabled'},
+                'refresh': {'appid'}, 'delete': {'appid', 'revision'}, 'enabled': {'appid', 'enabled'},
             }.get(action)
             if allowed is None or set(data) - allowed:
                 raise ValueError()
@@ -491,9 +493,10 @@ class 知乎账号后台:
                     raise ValueError()
                 result = await 知乎小说.刷新知乎账号(state['config'], 授权校验=valid)
             elif action == 'delete':
-                if set(data) - {'appid'}:
+                revision = data.get('revision')
+                if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{64}', revision):
                     raise ValueError()
-                result = await 知乎小说.删除知乎账号(state['config'], 授权校验=valid)
+                result = await 知乎小说.删除知乎账号(state['config'], 期望版本=revision, 授权校验=valid)
             elif action == 'enabled':
                 if type(data.get('enabled')) is not bool:
                     raise ValueError()

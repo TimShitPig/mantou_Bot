@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，控制台集成在 AstrBot 工作台插件页中，并提供 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.714-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.715-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.714 |
+| 版本 | v6.1.715 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -117,6 +117,10 @@ AstrBot 插件配置页仅显示启动所需的 **9 项**：插件管理员、AP
 | 晋江账号 | 晋江 App 扫码、Token/读者编号添加、多账号选择、启停及资料刷新 |
 | 机器人配置 → QQ 阅读 → 开放接口 | 服务公共开关、随机生成与撤销多个 Key |
 | 消息记录 → 群菜单 | 当前群的网盘账号、文件直发和群管理 |
+
+**删除账号**　先选中机器人，在账号详情或列表中点击删除，再在页面内确认。取消或按 Esc 会保留账号。删除成功后，插件会从 MySQL 清除当前机器人所选账号的登录凭据。部分平台会保留空状态或防止旧配置再次导入的标记。其他机器人的账号、聊天记录、网盘文件和第三方平台账号均保留。
+
+知乎会同时清除账号资料，STV 会停止后台任务并清除资料快照和阅读记录。ZLibrary 支持单个和批量移除，备注和额度记录一并删除。UC、夸克和百度可删除最后一个仅保存在数据库中的账号。若提示账号来自旧版插件配置，请先清除旧配置中的对应 Cookie，再刷新列表。
 
 [_conf_schema.json](_conf_schema.json) 仍保留隐藏字段及默认值，避免升级或保存配置时丢失已有账号、Key 和 `bot_profiles` 机器人配置；隐藏不代表删除数据。无需手动编辑这些内部字段。
 

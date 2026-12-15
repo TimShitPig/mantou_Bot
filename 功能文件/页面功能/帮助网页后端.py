@@ -3085,20 +3085,20 @@ async def _处理网盘账号删除(request: web.Request) -> web.Response:
         return _控制台错误(401, "请先登录控制台")
     平台 = _规范化网盘平台(request.match_info.get("platform"))
     数据 = await _读取请求JSON(request)
-    try:
-        序号 = int((数据 or {}).get("index"))
-    except (TypeError, ValueError):
-        序号 = 0
-    if not 平台 or 序号 < 1:
+    序号 = (数据 or {}).get("index")
+    凭据引用 = (数据 or {}).get("credential_ref")
+    if not 平台 or type(序号) is not int or 序号 < 1:
         return _控制台错误(400, "账号序号无效")
+    if not isinstance(凭据引用, str) or not re.fullmatch(r"[0-9a-f]{64}", 凭据引用):
+        return _控制台错误(400, "请刷新页面后重新确认要删除的网盘账号")
     try:
         from 功能文件.管理功能.网盘功能 import 网盘Cookie
 
-        成功, _ = await _控制台线程执行(
-            网盘Cookie._删除网盘账号, _当前作用域配置(), 平台, 序号
+        成功, 原因 = await _账号受保护写入(
+            网盘Cookie._删除网盘账号, _当前作用域配置(), 平台, 序号, 凭据引用=凭据引用
         )
         if not 成功:
-            return _控制台错误(409, "账号不能删除，请检查账号序号和数据库配置")
+            return _控制台错误(409, 原因)
         return web.json_response({"ok": True, "message": "账号已删除"})
     except Exception as exc:
         logger.warning("帮助控制台网盘账号删除失败：平台=%s, 错误类型=%s", 平台, type(exc).__name__)
@@ -4348,6 +4348,8 @@ def _STVJSON(数据: dict[str, Any], 状态码: int = 200) -> web.Response:
 def _STV操作错误(异常: Exception, 操作: str) -> web.Response:
     """只返回固定分类提示，不把服务端原文或账号凭据带到浏览器。"""
     分类 = getattr(异常, "category", "")
+    if 分类 == "account_changed":
+        return _STVJSON({"ok": False, "error": "STV 账号已变化，请刷新列表后重新确认"}, 409)
     if 分类 == "breakthrough_unavailable":
         return _STVJSON({"ok": False, "error": "当前境界未提供可用突破入口，未提交突破；请先查询修为"}, 409)
     logger.warning("帮助控制台 STV账号操作失败：阶段=%s，错误类型=%s", 操作, type(异常).__name__)
@@ -4416,7 +4418,11 @@ async def _STV修改请求(request: web.Request, 操作: str) -> web.Response:
             )
             响应 = {"ok": True, "editable": True, **摘要}
         elif 操作 == "delete":
-            摘要 = await STV小说.删除STV账号(状态["config"], 提交前校验=仍有效)
+            版本 = 数据.get("revision")
+            if (数据.get("action") != "delete" or set(数据) - {"action", "revision", "appid"}
+                    or not isinstance(版本, str) or not re.fullmatch(r"[a-f0-9]{64}", 版本)):
+                return _STVJSON({"ok": False, "error": "请刷新页面后重新确认要删除的 STV 账号"}, 400)
+            摘要 = await STV小说.删除STV账号(状态["config"], 预期版本=版本, 提交前校验=仍有效)
             响应 = {"ok": True, "editable": True, **摘要}
         else:
             动作 = 数据.get("action")

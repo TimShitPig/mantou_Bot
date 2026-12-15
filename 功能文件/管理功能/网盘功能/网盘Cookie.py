@@ -1338,6 +1338,9 @@ def _删除后调整网盘账号选择(
                 continue
             if not 键文本.startswith(前缀):
                 continue
+            if 新账号数量 < 1:
+                删除运行状态值(配置, 网盘账号选择命名空间, 键文本)
+                continue
             try:
                 原序号 = int(str(原值 or "1"))
             except (TypeError, ValueError):
@@ -1355,7 +1358,9 @@ def _删除后调整网盘账号选择(
         )
 
 
-def _删除网盘账号(配置: Any, 平台: str, 序号: int) -> tuple[bool, str]:
+def _删除网盘账号(
+    配置: Any, 平台: str, 序号: int, *, 凭据引用: str | None = None
+) -> tuple[bool, str]:
     规范平台 = _规范化平台名称(平台)
     if not 规范平台:
         return False, "网盘账号不存在"
@@ -1365,15 +1370,16 @@ def _删除网盘账号(配置: Any, 平台: str, 序号: int) -> tuple[bool, st
         账号记录 = _读取保存的网盘账号记录(配置, 规范平台)
         if 序号 < 1 or 序号 > len(账号记录):
             return False, f"{平台显示名[规范平台]}只有{len(账号记录)}个账号"
-        if len(账号记录) <= 1:
-            return False, f"至少要保留一个{平台显示名[规范平台]}账号"
         当前Cookie = str(账号记录[序号 - 1].get("cookie") or "")
+        # 网页可能仍展示删除或换号前的序号，必须在写入锁内核对当时的账号。
+        if 凭据引用 is not None and not hmac.compare_digest(_网盘凭据引用(当前Cookie), 凭据引用):
+            return False, "网盘账号已变化，请刷新页面后重新确认"
         配置Cookie, 配置身份 = _查找网盘配置账号身份(配置, 规范平台)
         当前身份 = str(账号记录[序号 - 1].get("identity") or "")
         if (配置Cookie and 当前Cookie == 配置Cookie) or (
             配置身份 and 当前身份 == 配置身份
         ):
-            return False, f"插件配置中的账号1不能删除，请先修改{平台显示名[规范平台]}Cookie配置"
+            return False, f"该账号来自旧版插件配置，不能删除，请先清除旧配置中的{平台显示名[规范平台]} Cookie"
         账号记录.pop(序号 - 1)
         _写入网盘账号记录(配置, 规范平台, 账号记录)
         _删除后调整网盘账号选择(配置, 规范平台, 序号, len(账号记录))
