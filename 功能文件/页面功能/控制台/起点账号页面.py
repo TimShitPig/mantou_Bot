@@ -252,14 +252,34 @@
             <button class="outline-button" id="qidian-detail-refresh" type="button" ${disabled}>刷新资料</button>
           </div>
           <dl class="qq-reader-profile">${fields.map(([label,value,style = '']) => `<div class="${style}"><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
-          <div class="qq-auth-actions">
+          <div class="qq-auth-actions" id="qidian-detail-actions">
             <button id="qidian-replace" class="outline-button" type="button" ${disabled}>更换账号</button>
             <button id="qidian-detail-delete" class="qq-reader-delete" type="button" ${disabled}>清除账号</button>
+          </div>
+          <div id="qidian-delete-panel" role="group" aria-labelledby="qidian-delete-hint" hidden>
+            <p id="qidian-delete-hint">确定清除当前机器人的起点账号（UID ${esc(account.uid)}）？清除后需要重新登录。</p>
+            <div class="qq-auth-actions">
+              <button id="qidian-delete-cancel" class="outline-button" type="button">取消</button>
+              <button id="qidian-delete-confirm" class="qq-reader-delete" type="button">确认清除</button>
+            </div>
           </div>`;
         $('qidian-detail-refresh').onclick = () => void updateQidianAccount('refresh');
         $('qidian-replace').onclick = () => openQidianDialog(true);
-        $('qidian-detail-delete').onclick = () => {
-          if (confirm('确定清除当前机器人的起点账号？清除后需要重新登录。')) void updateQidianAccount('delete');
+        // AstrBot 内嵌页可能禁用浏览器确认框，确认操作留在本次详情中。
+        const confirmDelete = (show) => {
+          if (!qidianEditable() || !qidianDialog.open || qidianState.auth.account !== account) return;
+          $('qidian-detail-actions').hidden = show;
+          $('qidian-detail-refresh').disabled = show;
+          $('qidian-delete-panel').hidden = !show;
+          qidianMessage('');
+          $(show ? 'qidian-delete-cancel' : 'qidian-detail-delete').focus();
+        };
+        $('qidian-detail-delete').onclick = () => confirmDelete(true);
+        $('qidian-delete-cancel').onclick = () => confirmDelete(false);
+        $('qidian-delete-confirm').onclick = () => {
+          if (qidianDialog.open && !$('qidian-delete-panel').hidden && qidianState.auth?.account === account) {
+            void updateQidianAccount('delete');
+          }
         };
       };
       const closeQidianDialog = (restore = true) => {
@@ -344,7 +364,8 @@
       const setQidianPending = (pending) => {
         qidianState.pending = pending;
         for (const id of ['qidian-reload','qidian-edit','qidian-refresh','qidian-open','qidian-detail-refresh',
-          'qidian-replace','qidian-detail-delete','qidian-method-scan','qidian-method-cookie','qidian-save']) {
+          'qidian-replace','qidian-detail-delete','qidian-delete-cancel','qidian-delete-confirm',
+          'qidian-method-scan','qidian-method-cookie','qidian-save']) {
           if ($(id)) $(id).disabled = pending;
         }
         $('qidian-cookie').readOnly = pending;
@@ -353,6 +374,7 @@
         if (!qidianActive() || !qidianEditable() || !['save', 'refresh', 'delete'].includes(action)) return;
         const saving = action === 'save', refresh = action === 'refresh';
         if (saving && (!qidianState.editing || qidianState.method !== 'cookie')) return;
+        const revision = qidianState.auth.account?.revision || '';
         const cookie = saving ? $('qidian-cookie').value.trim() : '';
         if (saving && !cookie) return qidianMessage('请先粘贴起点完整 Cookie。');
         const appid = consoleAppid, scope = consoleGeneration, generation = qidianState.generation;
@@ -364,7 +386,7 @@
         try {
           const data = await api(refresh ? 'qidian-auth/refresh' : 'qidian-auth', {
             method:action === 'delete' ? 'DELETE' : 'POST', botAppid:appid,
-            ...(saving ? {body:JSON.stringify({cookie})} : {})
+            ...(refresh ? {} : {body:JSON.stringify(saving ? {cookie, revision} : {revision})})
           });
           if (!current()) return;
           qidianState.auth = data; success = true;
@@ -380,7 +402,9 @@
             if (success && !refresh) {
               closeQidianDialog();
               toast(saving ? '起点账号已保存' : '起点账号已清除');
-              if (saving) void loadQidianAccount();
+              void loadQidianAccount();
+            } else if (action === 'delete' && qidianDialog.open) {
+              $('qidian-detail-delete')?.focus({preventScroll:true});
             } else if (focused && (qidianDialog.open || document.activeElement === document.body)) $(focused)?.focus({preventScroll:true});
           }
         }

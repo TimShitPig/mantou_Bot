@@ -3403,15 +3403,20 @@ async def _处理起点账号保存(request: web.Request) -> web.Response:
     cookie = 数据.get("cookie")
     if not isinstance(cookie, str) or not cookie.strip() or len(cookie) > 8192:
         return _控制台错误(400, "请粘贴起点完整 Cookie")
+    版本 = 数据.get("revision", "")
+    if not isinstance(版本, str) or (版本 and not re.fullmatch(r"[a-f0-9]{64}", 版本)):
+        return _控制台错误(400, "请刷新页面后重试")
     try:
         from 功能文件.管理功能.小说功能.小说 import 起点小说
 
         await _取消起点扫码所有者(_取得请求会话(request))
         if not _请求已授权(request):
             return _控制台错误(401, "请重新登录控制台")
-        摘要 = await _控制台线程执行(起点小说.保存起点账号, 配置, cookie)
+        摘要 = await _账号受保护写入(起点小说.保存起点账号, 配置, cookie, 版本)
         return _QQ阅读JSON({"ok": True, "editable": True, "message": "起点账号已保存", **摘要})
-    except ValueError:
+    except ValueError as exc:
+        if isinstance(exc, 起点小说.起点账号已变化):
+            return _控制台错误(409, "起点账号已变化，请刷新列表后重试")
         return _控制台错误(400, "Cookie 里解析不出设备标识或账号 UID，请确认复制完整")
     except Exception as exc:
         logger.warning("帮助控制台 起点账号保存失败：错误类型=%s", type(exc).__name__)
@@ -3424,16 +3429,20 @@ async def _处理起点账号删除(request: web.Request) -> web.Response:
     配置 = 获取控制台会话配置快照()
     if not _数据库会话可用(配置):
         return _控制台错误(409, "数据库未配置，账号未保存")
+    数据 = await _读取请求JSON(request)
+    版本 = (数据 or {}).get("revision")
+    if not isinstance(版本, str) or not re.fullmatch(r"[a-f0-9]{64}", 版本):
+        return _控制台错误(400, "请刷新页面后重新确认要清除的起点账号")
     try:
         from 功能文件.管理功能.小说功能.小说 import 起点小说
 
         await _取消起点扫码所有者(_取得请求会话(request))
         if not _请求已授权(request):
             return _控制台错误(401, "请重新登录控制台")
-        摘要 = await _控制台线程执行(起点小说.删除起点账号, 配置)
+        摘要 = await _账号受保护写入(起点小说.删除起点账号, 配置, 版本)
         return _QQ阅读JSON({"ok": True, "editable": True, "message": "起点账号已清除", **摘要})
     except ValueError:
-        return _控制台错误(409, "起点账号清除失败，请稍后重试")
+        return _控制台错误(409, "起点账号已变化，请刷新列表后重新确认")
     except Exception as exc:
         logger.warning("帮助控制台 起点账号删除失败：错误类型=%s", type(exc).__name__)
         return _控制台错误(409, "起点账号清除失败")
@@ -3542,7 +3551,7 @@ async def _运行起点扫码(scan_id: str) -> None:
         def 保存账号() -> dict[str, Any] | None:
             if not _起点扫码仍有效(状态):
                 return None
-            return 起点小说.保存起点账号记录(状态["config"], 记录)
+            return 起点小说.保存起点账号记录(状态["config"], 记录, 状态["account_revision"])
 
         摘要 = await _账号受保护写入(保存账号)
         if 摘要 is None or not _起点扫码仍有效(状态):
@@ -3589,6 +3598,10 @@ async def _处理起点扫码开始(request: web.Request) -> web.Response:
     已登记 = False
     try:
         await _取消起点扫码所有者(会话值, 取消启动=False)
+        if not _起点扫码仍有效(状态):
+            return _控制台错误(409, "扫码会话已更新")
+        # 其他控制台若在扫码期间换号或清除，旧二维码不得覆盖新状态。
+        状态["account_revision"] = await _控制台线程执行(起点小说.读取起点账号版本, 状态["config"])
         if not _起点扫码仍有效(状态):
             return _控制台错误(409, "扫码会话已更新")
         标识 = secrets.token_hex(16)

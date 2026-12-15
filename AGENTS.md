@@ -7,7 +7,7 @@
 - AstrBot 配置页只展示管理员、网页端口/登录账号/密码和 MySQL 五项基本连接设置，共 9 项；其他配置在登录保护的插件后台管理。
 - 使用 schema 官方 `invisible: true` 隐藏高级字段及 `bot_profiles`，不得直接删定义造成 AstrBot 完整性检查丢弃旧值。后台字段定义独立维护，不依赖 AstrBot 可见性；新增设置必须同步 schema、后台校验、README 与更新记录。
 - 网盘 Cookie 由后台账号入口管理，兼容已保存的初始 Cookie；不把账号和运行状态迁回可见插件配置。
-- 起点账号页复用 QQ 阅读的卡片和弹窗，每个机器人保留一个账号。热重载先刷新起点账号页面，再刷新工作台、样式、脚本及整页模板。资料缓存按数据库、AppID、账号代次和 UID 隔离，缺少会员资料时显示待查询。起点账号只存 MySQL 运行状态 `qidian_auth`（机器人隔离），由控制台「机器人配置 → 起点」页签写入、更换和清除，Cookie 只写入不回显、不写日志；`_conf_schema.json` 的 `qidian_account_settings` 仅作为升级迁移用的隐藏兼容项保留，不参与运行时读取，也不得改回可见配置项。
+- 起点账号页复用 QQ 阅读的卡片和弹窗，每个机器人保留一个账号。热重载先刷新起点账号页面，再刷新工作台、样式、脚本及整页模板。资料缓存按数据库、AppID、账号代次和 UID 隔离，缺少会员资料时显示待查询。起点账号只存 MySQL 运行状态 `qidian_auth`（机器人隔离），由控制台「机器人配置 → 起点」页签写入、更换和清除，Cookie 只写入不回显、不写日志；`_conf_schema.json` 的 `qidian_account_settings` 仅作为升级迁移用的隐藏兼容项保留，不参与运行时读取，也不得改回可见配置项。起点账号清除使用详情内确认，清除、更换和扫码保存按当前机器人及账号版本比较原值后写入。清除标记仅保留 deleted 和随机版本，旧配置只在状态键不存在时迁移。
 - 自建图床固定使用 `https://mantou-imgbed.pages.dev`，上传使用 `Authorization: Bearer` API Token。`bot_profiles[AppID].basic_settings.image_host_token` 仅在登录保护的机器人基础设置中写入，不回显，留空保存保留旧值；本字段使用已有自由映射，不新增或修改 `_conf_schema.json` 定义。旧 `image_host_auth_code` 只保留兼容数据、不参与鉴权；源码、上传进度和日志不得保存 Token 或 Telegram Bot Token。
 
 ## 版本同步清单

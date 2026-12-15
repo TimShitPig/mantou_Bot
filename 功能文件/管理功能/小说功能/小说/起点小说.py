@@ -53,9 +53,8 @@ from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 i
     安全整数,
     已配置运行状态数据库,
     获取数据库配置,
-    写入运行状态值,
     读取运行状态值,
-    删除运行状态值,
+    比较并更新运行状态值,
 )
 from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取当前机器人AppID
 
@@ -1895,6 +1894,30 @@ def _旧配置Cookie(配置: Any) -> str:
     return str(值 or "").strip()
 
 
+def _编码起点状态(信息: Mapping[str, Any]) -> str:
+    # 每次写入独立版本，区分同一秒重新登录的相同 UID。清除标记不含原账号字段。
+    return json.dumps({**信息, "revision": secrets.token_hex(16)}, ensure_ascii=True, separators=(",", ":"))
+
+
+def _读取起点状态(配置: Any) -> tuple[str | None, dict[str, Any]]:
+    原始 = 读取运行状态值(配置, 起点登录态命名空间, 起点登录态状态键, None)
+    try:
+        记录 = json.loads(原始) if 原始 else {}
+    except ValueError:
+        记录 = {}
+    return 原始, 记录 if isinstance(记录, dict) else {}
+
+
+def _起点记录版本(配置: Any, 记录: Mapping[str, Any]) -> str:
+    # 旧记录没有随机版本，兼容其已保存的 UID 和时间。版本不依赖 Cookie 或设备信息。
+    公开字段 = [获取当前机器人AppID(配置), 记录.get("uid"), 记录.get("updated_at"), 记录.get("revision")]
+    return hashlib.sha256(json.dumps(公开字段).encode()).hexdigest()
+
+
+def 读取起点账号版本(配置: Any) -> str:
+    return _起点记录版本(配置, _读取起点状态(配置)[1])
+
+
 def 迁移旧配置账号(配置: Any) -> bool:
     """把旧插件配置里的 Cookie 搬进数据库，成功后只认数据库。
 
@@ -1912,10 +1935,11 @@ def 迁移旧配置账号(配置: Any) -> bool:
     if not 信息:
         return False
     try:
-        写入运行状态值(
-            配置, 起点登录态命名空间, 起点登录态状态键,
-            json.dumps(信息, ensure_ascii=True, separators=(",", ":")),
-        )
+        if not 比较并更新运行状态值(
+            配置, 起点登录态命名空间, {起点登录态状态键: None},
+            {起点登录态状态键: _编码起点状态(信息)},
+        ):
+            return False
     except Exception as exc:
         logger.warning("起点旧配置迁移失败：错误类型=%s", type(exc).__name__)
         return False
@@ -1931,22 +1955,17 @@ def _读取起点账号记录(配置: Any) -> dict[str, Any] | None:
     if not 已配置运行状态数据库(配置):
         return None
     try:
-        原始 = 读取运行状态值(配置, 起点登录态命名空间, 起点登录态状态键, "")
+        _, 记录 = _读取起点状态(配置)
     except Exception as exc:
         logger.warning("起点账号读取失败：错误类型=%s", type(exc).__name__)
-        原始 = ""
-    if 原始:
-        try:
-            记录 = json.loads(原始)
-        except (TypeError, ValueError):
-            记录 = None
-        if isinstance(记录, dict):
-            信息 = _起点账号信息(记录.get("cookie"))
-            if 信息:
-                信息["updated_at"] = max(0, 安全整数(记录.get("updated_at"), 0)) or 信息["updated_at"]
-                return 信息
         return None
-    return None
+    if not 记录 or 记录.get("deleted") is True:
+        return None
+    信息 = _起点账号信息(记录.get("cookie"))
+    if 信息:
+        信息["updated_at"] = max(0, 安全整数(记录.get("updated_at"), 0)) or 信息["updated_at"]
+        信息["revision"] = _起点记录版本(配置, 记录)
+    return 信息
 
 
 def _起点设备标识展示(qimei: str) -> str:
@@ -1966,6 +1985,7 @@ def 读取起点账号摘要(配置: Any) -> dict[str, Any]:
         "configured": True,
         "account": {
             "uid": 记录["uid"],
+            "revision": 记录["revision"],
             "yw_guid": str(记录.get("yw_guid") or ""),
             "device": _起点设备标识展示(记录["qimei"]),
             "has_token": bool(记录.get("token")),
@@ -2170,7 +2190,7 @@ async def _查询起点限免(设备: 起点设备) -> dict[str, Any]:
         await 客户端.close()
 
 
-def 保存起点账号(配置: Any, cookie: Any) -> dict[str, Any]:
+def 保存起点账号(配置: Any, cookie: Any, 期望版本: str) -> dict[str, Any]:
     """校验并保存一份完整 Cookie，返回最新摘要。
 
     Cookie 无效时抛 ``ValueError``，由控制台转成可读提示。
@@ -2180,22 +2200,32 @@ def 保存起点账号(配置: Any, cookie: Any) -> dict[str, Any]:
     信息 = _起点账号信息(cookie)
     if not 信息:
         raise ValueError("起点 Cookie 无效")
-    写入运行状态值(
-        配置, 起点登录态命名空间, 起点登录态状态键,
-        json.dumps(信息, ensure_ascii=True, separators=(",", ":")),
-    )
-    _更新起点账号代次(配置)
+    _按版本写入起点状态(配置, 期望版本, 信息)
     return 读取起点账号摘要(配置)
 
 
-def 删除起点账号(配置: Any) -> dict[str, Any]:
-    """清除已保存的起点账号，返回空摘要。"""
-    try:
-        删除运行状态值(配置, 起点登录态命名空间, 起点登录态状态键)
-    except Exception as exc:
-        logger.warning("起点账号删除失败：错误类型=%s", type(exc).__name__)
-        raise ValueError("起点账号删除失败") from None
+class 起点账号已变化(ValueError):
+    """当前页面或扫码会话对应的账号已被替换或清除。"""
+
+
+def _按版本写入起点状态(配置: Any, 期望版本: str, 信息: Mapping[str, Any]) -> None:
+    原始, 记录 = _读取起点状态(配置)
+    # 空版本仅用于从空列表添加账号，不允许旧页面直接覆盖已有账号。
+    if not 期望版本:
+        匹配 = not 记录.get("cookie") and not 信息.get("deleted")
+    else:
+        匹配 = 期望版本 == _起点记录版本(配置, 记录)
+    if not 匹配 or not 比较并更新运行状态值(
+        配置, 起点登录态命名空间, {起点登录态状态键: 原始},
+        {起点登录态状态键: _编码起点状态(信息)},
+    ):
+        raise 起点账号已变化("起点账号已变化，请刷新列表")
     _更新起点账号代次(配置)
+
+
+def 删除起点账号(配置: Any, 期望版本: str) -> dict[str, Any]:
+    """用无凭据的标记替换当前账号，避免重载时从旧配置重新导入。"""
+    _按版本写入起点状态(配置, 期望版本, {"deleted": True})
     return {"configured": False, "account": None}
 
 
@@ -2258,7 +2288,7 @@ async def 异步解析扫码账号(yw_guid: str, yw_key: str,
     }
 
 
-def 保存起点账号记录(配置: Any, 记录: Mapping[str, Any]) -> dict[str, Any]:
+def 保存起点账号记录(配置: Any, 记录: Mapping[str, Any], 期望版本: str) -> dict[str, Any]:
     """把已解析好的账号记录写入运行状态数据库，返回最新摘要。
 
     与 ``保存起点账号()`` 的区别：那个接收 Cookie 原文并自行解析，
@@ -2285,11 +2315,7 @@ def 保存起点账号记录(配置: Any, 记录: Mapping[str, Any]) -> dict[str
         "yw_key": str(记录.get("yw_key") or ""),
         "updated_at": int(记录.get("updated_at") or time.time()),
     }
-    写入运行状态值(
-        配置, 起点登录态命名空间, 起点登录态状态键,
-        json.dumps(信息, ensure_ascii=True, separators=(",", ":")),
-    )
-    _更新起点账号代次(配置)
+    _按版本写入起点状态(配置, 期望版本, 信息)
     return 读取起点账号摘要(配置)
 
 
