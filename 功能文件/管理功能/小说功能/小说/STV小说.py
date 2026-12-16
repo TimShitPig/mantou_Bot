@@ -56,6 +56,7 @@ _CHAPTER_DOWNLOAD_GATES = globals().get(
     "_CHAPTER_DOWNLOAD_GATES", getattr(_旧协议模块, "_CHAPTER_DOWNLOAD_GATES", {}),
 )
 STV_DOWNLOAD_CONCURRENCY = 100
+STV_DOWNLOAD_REQUEST_INTERVAL = 0.9
 _CHAPTER_DOWNLOAD_ATTEMPTS = 3
 _CHAPTER_DOWNLOAD_MAX_WAIT = 60.0
 _CHAPTER_DOWNLOAD_BUDGET = 120.0
@@ -330,6 +331,10 @@ class STVClient:
         if gate.get("limit") != STV_DOWNLOAD_CONCURRENCY:
             gate["semaphore"] = asyncio.Semaphore(STV_DOWNLOAD_CONCURRENCY)
             gate["limit"] = STV_DOWNLOAD_CONCURRENCY
+        gate.setdefault("next_start", 0.0)
+        interval = gate.setdefault("interval", STV_DOWNLOAD_REQUEST_INTERVAL)
+        if not isinstance(interval, (int, float)) or isinstance(interval, bool) or interval < 0:
+            gate["interval"] = STV_DOWNLOAD_REQUEST_INTERVAL
         deadline = time.monotonic() + _CHAPTER_DOWNLOAD_BUDGET
         last_error = None
         try:
@@ -338,10 +343,14 @@ class STVClient:
                     async with gate["semaphore"]:
                         while True:
                             now = time.monotonic()
-                            delay = max(0.0, gate["cooldown_until"] - now)
-                            if delay > _CHAPTER_DOWNLOAD_MAX_WAIT or now + delay >= deadline:
+                            cooldown_delay = max(0.0, gate["cooldown_until"] - now)
+                            if cooldown_delay > _CHAPTER_DOWNLOAD_MAX_WAIT or now + cooldown_delay >= deadline:
+                                raise last_error or STVError("rate_limited")
+                            delay = max(cooldown_delay, gate["next_start"] - now)
+                            if now + delay >= deadline:
                                 raise last_error or STVError("rate_limited")
                             if not delay:
+                                gate["next_start"] = now + gate["interval"]
                                 break
                             await asyncio.sleep(delay)
                         try:
