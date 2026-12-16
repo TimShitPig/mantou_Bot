@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ctypes
 import hashlib
 import json
 import mimetypes
@@ -140,6 +141,20 @@ class 夸克OSS请求错误(RuntimeError):
             f"夸克OSS请求失败：stage={阶段}, http_status={HTTP状态}, "
             f"reason={原因}, oss_code={self.OSS码 or 'unknown'}"
         )
+
+
+class _SHA1内部状态(ctypes.Structure):
+    _fields_ = [
+        ("h0", ctypes.c_uint32),
+        ("h1", ctypes.c_uint32),
+        ("h2", ctypes.c_uint32),
+        ("h3", ctypes.c_uint32),
+        ("h4", ctypes.c_uint32),
+        ("缓冲区", ctypes.c_uint8 * 64),
+        ("当前长度", ctypes.c_uint32),
+        ("低位位数", ctypes.c_uint32),
+        ("高位位数", ctypes.c_uint32),
+    ]
 
 
 async def 读取OSS错误码(响应: aiohttp.ClientResponse) -> str | None:
@@ -550,8 +565,13 @@ class 夸克网盘客户端:
             except Exception as 异常:
                 # 分片不被服务端接受时退回已实测的单分片流程；不重放预上传。
                 logger.warning(
-                    "夸克OSS多分片上传失败，回退单分片：parts=%s, error=%s",
+                    "夸克OSS多分片上传失败，回退单分片：parts=%s, error=%s, "
+                    "stage=%s, http_status=%s, reason=%s, oss_code=%s",
                     分片数, type(异常).__name__,
+                    getattr(异常, "阶段", "unknown"),
+                    getattr(异常, "HTTP状态", None),
+                    getattr(异常, "原因", "unknown"),
+                    getattr(异常, "OSS码", None) or "unknown",
                 )
             if ETags is None:
                 with 交付计时.阶段("OSS分片含授权"):
@@ -714,6 +734,9 @@ class 夸克网盘客户端:
         分片并发 = max(1, min(分片并发, OSS最大分片并发, 分片数))
         账号额度 = 获取夸克分片额度(self.cookie)
         交付计时.记录OSS准备(文件状态.st_size, 分片数)
+        哈希上下文列表 = await asyncio.to_thread(
+            计算SHA1哈希上下文, 路径, 分片字节, 分片数
+        )
 
         async def 传一片(序号: int) -> str:
             async with 账号额度:
@@ -721,6 +744,9 @@ class 夸克网盘客户端:
                     路径, 上传参数, 文件状态, 序号,
                     (序号 - 1) * 分片字节,
                     min(分片字节, 文件状态.st_size - (序号 - 1) * 分片字节),
+                    哈希上下文=(
+                        "" if 序号 == 1 else 哈希上下文列表[序号 - 2]
+                    ),
                 )
 
         # 分片并发受账号总额度约束；失败只重试同一分片，不重放预上传/合并/完成。
@@ -746,6 +772,7 @@ class 夸克网盘客户端:
     async def 上传OSS分片(
         self, 路径: Path, 上传参数: dict[str, Any], 文件状态: os.stat_result,
         分片号: int, 起始偏移: int, 分片大小: int, *, 回退ETag: str = "", 计时: bool = False,
+        哈希上下文: str = "",
     ) -> str:
         存储桶 = str(上传参数.get("bucket") or "")
         对象键 = str(上传参数.get("obj_key") or "")
@@ -762,9 +789,11 @@ class 夸克网盘客户端:
             会话._retry_connection = False
         while True:
             当前时间 = self.获取OSS时间()
+            哈希上下文行 = f"x-oss-hash-ctx:{哈希上下文}\n" if 哈希上下文 else ""
             鉴权元数据 = (
                 f"PUT\n\n{内容类型}\n{当前时间}\n"
                 f"x-oss-date:{当前时间}\n"
+                f"{哈希上下文行}"
                 f"x-oss-user-agent:{OSS用户代理}\n"
                 f"/{PDS编号}/{存储桶}/{对象键}?partNumber={分片号}&uploadId={上传ID}"
             )
@@ -777,6 +806,8 @@ class 夸克网盘客户端:
                 "x-oss-user-agent": OSS用户代理,
                 "content-type": 内容类型,
             }
+            if 哈希上下文:
+                请求头["x-oss-hash-ctx"] = 哈希上下文
             阶段 = 交付计时.阶段("OSS分片PUT") if 计时 else nullcontext()
             try:
                 # UploadPart以uploadId+partNumber覆盖同一分片；每次重开文件，禁止重放预上传/合并/分享。
@@ -1350,6 +1381,8 @@ def 解析OSS分片参数(
     分片字节 = 安全整数(元数据.get("part_size"), 0)
     if not (OSS分片字节下限 <= 分片字节 <= OSS分片字节上限) or 文件大小 <= 分片字节:
         return 0, 1
+    if 分片字节 % 64:
+        return 0, 1
     if (文件大小 + 分片字节 - 1) // 分片字节 > OSS最大分片数:
         return 0, 1
     分片并发 = 安全整数(元数据.get("part_thread"), 0)
@@ -1367,6 +1400,55 @@ async def _读取OSS文件块(文件: BinaryIO, 文件大小: int) -> AsyncItera
             raise RuntimeError("夸克网盘上传源文件提前结束")
         剩余 -= len(块)
         yield 块
+
+
+def _读取SHA1中间状态(哈希对象: Any) -> tuple[int, int, int, int, int, int, int]:
+    指针 = 哈希对象._state.get()
+    if not 指针:
+        raise RuntimeError("夸克网盘SHA1中间状态不可用")
+    状态 = ctypes.cast(指针, ctypes.POINTER(_SHA1内部状态)).contents
+    return (
+        int(状态.h0), int(状态.h1), int(状态.h2), int(状态.h3), int(状态.h4),
+        int(状态.低位位数), int(状态.高位位数),
+    )
+
+
+def 计算SHA1哈希上下文(路径: Path, 分片字节: int, 分片数: int) -> list[str]:
+    """按实际分片边界生成夸克 OSS 要求的增量 SHA1 中间状态。"""
+    if 分片数 <= 1:
+        return []
+    if 分片字节 <= 0 or 分片字节 % 64:
+        raise RuntimeError("夸克网盘分片字节不支持SHA1中间状态")
+    from Crypto.Hash import SHA1
+
+    校验哈希 = SHA1.new(bytes(range(64)))
+    if _读取SHA1中间状态(校验哈希) != (
+        3115087227, 3156834597, 774009460, 109522836, 3421132449, 512, 0,
+    ):
+        raise RuntimeError("夸克网盘SHA1中间状态布局不兼容")
+    哈希对象 = SHA1.new()
+    上下文列表: list[str] = []
+    with 路径.open("rb") as 文件:
+        for 序号 in range(1, 分片数):
+            剩余 = 分片字节
+            while 剩余:
+                块 = 文件.read(min(剩余, OSS读取块字节))
+                if not 块:
+                    raise RuntimeError("夸克网盘上传源文件提前结束")
+                哈希对象.update(块)
+                剩余 -= len(块)
+            h0, h1, h2, h3, h4, 低位位数, 高位位数 = _读取SHA1中间状态(哈希对象)
+            状态文本 = json.dumps({
+                "hash_type": "sha1",
+                "h0": str(h0), "h1": str(h1), "h2": str(h2),
+                "h3": str(h3), "h4": str(h4),
+                "Nl": str(低位位数), "Nh": str(高位位数),
+                "data": "", "num": "0",
+            }, separators=(",", ":"))
+            上下文列表.append(
+                base64.b64encode(状态文本.encode("utf-8")).decode("ascii")
+            )
+    return 上下文列表
 
 
 def 计算文件哈希(路径: Path) -> tuple[str, str]:
