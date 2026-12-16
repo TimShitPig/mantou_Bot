@@ -486,6 +486,15 @@ class STVClient:
         raw = data.get("oridata") or data.get("data") or ""
         if not isinstance(raw, str):
             raise STVError("invalid_response", 200)
+        unlocked_raw = data.get("unlocked")
+        unlocked = set()
+        if isinstance(unlocked_raw, dict):
+            unlocked = {str(key) for key in unlocked_raw}
+        elif isinstance(unlocked_raw, list):
+            unlocked = {
+                str(item) for item in unlocked_raw
+                if isinstance(item, (str, int)) and not isinstance(item, bool)
+            }
         result, known = [], set()
         for entry in raw.strip().split("-//-"):
             if not entry.strip():
@@ -495,7 +504,11 @@ class STVClient:
                 raise STVError("invalid_response", 200)
             cid = _item_id(fields[1])
             known.add(cid)
-            result.append({"cid": cid, "title": fields[2].strip()})
+            flag = fields[3].strip().lower() if len(fields) > 3 else ""
+            result.append({
+                "cid": cid, "title": fields[2].strip(),
+                "vip_locked": flag in {"vip", "unvip"} and cid not in unlocked,
+            })
         if not result:
             raise STVError("catalog_empty", 200)
         return list(reversed(result)) if host == "uukanshu" else result
@@ -535,10 +548,15 @@ class STVClient:
         code = str(data.get("code"))
         if code == "0":
             return
+        message = str(data.get("err") or data.get("info") or "").casefold()
+        locked = code == "13" or (
+            code in {"1", "2", "12"}
+            and any(hint in message for hint in ("mở khóa", "mở khoá", "thần thạch", "unlock", "vip"))
+        )
         category = (
+            "paid_chapter" if locked else
             "credential_invalid" if code in {"2", "12"} and self.uid else
             "login_required" if code in {"2", "12"} else
-            "paid_chapter" if code == "13" else
             "verification_required" if code in {"7", "15", "18", "19", "21"} else
             "business_error"
         )
@@ -624,7 +642,7 @@ class STVClient:
                         try:
                             self._chapter_code(item)
                         except STVError as exc:
-                            if exc.category in {"login_required", "paid_chapter", "content_unavailable"}:
+                            if exc.category in {"login_required", "credential_invalid", "paid_chapter", "content_unavailable"}:
                                 continue
                             raise
                         try:
@@ -2659,7 +2677,10 @@ async def _执行在线任务(配置: Any, revision: str, uid: str) -> tuple[dic
                                 await client.detail(*last_book)
                             elif reading_stage == "catalog":
                                 catalog = await client.catalog(*last_book)
-                                choices = [row for row in catalog if (*last_book, str(row["cid"])) not in recent]
+                                available = [row for row in catalog if not row.get("vip_locked")]
+                                choices = [row for row in available if (*last_book, str(row["cid"])) not in recent]
+                                if not choices:
+                                    choices = available
                                 if not choices:
                                     raise STVError("empty_catalog")
                                 next_chapter = _随机.choice(choices)
@@ -2944,14 +2965,29 @@ async def 生成STV下载回复流(event: Any, source: str, config: Any = None) 
             chapters = await client.catalog(host, number)
             if not chapters:
                 raise STVError("empty_catalog")
-            logger.info("STV小说开始下载：书籍编号=%s, 章节数=%s, 并发数=%s",
-                        identity, len(chapters), min(STV_DOWNLOAD_CONCURRENCY, len(chapters)))
-            yield "\n".join([f"书名：{detail['title']}", f"作者：{detail['author']}", f"状态：{detail['status']}",
-                              f"章节：{len(chapters)} 章", f"字数：{格式化小说字数(detail['word_count'])}", "", "正在下载中请稍等....."])
+            total_chapters = len(chapters)
+            chapters = [chapter for chapter in chapters if not chapter.get("vip_locked")]
+            skipped_vip = total_chapters - len(chapters)
+            if not chapters:
+                logger.info("STV小说没有可下载章节：书籍编号=%s, 总章节=%s, vip_skipped=%s",
+                            identity, total_chapters, skipped_vip)
+                yield "\n".join([f"书名：{detail['title']}", f"作者：{detail['author']}", f"状态：{detail['status']}",
+                                  f"章节：{total_chapters} 章", f"字数：{格式化小说字数(detail['word_count'])}",
+                                  "", "没有可下载章节"])
+                return
+            logger.info("STV小说开始下载：书籍编号=%s, 章节数=%s, 可下载=%s, vip_skipped=%s, 并发数=%s",
+                        identity, total_chapters, len(chapters), skipped_vip,
+                        min(STV_DOWNLOAD_CONCURRENCY, len(chapters)))
+            summary = [f"书名：{detail['title']}", f"作者：{detail['author']}", f"状态：{detail['status']}",
+                       f"章节：{len(chapters)} 章", f"字数：{格式化小说字数(detail['word_count'])}"]
+            if skipped_vip:
+                summary.append(f"已跳过 VIP/需解锁章节：{skipped_vip} 章")
+            summary.extend(["", "正在下载中请稍等....."])
+            yield "\n".join(summary)
             stage = "chapters"
             contents = []
             selected = []
-            failures = 0
+            failures = skipped_vip
             # 每批最多100章复用同一会话和密钥，批内并发；结果仍按原目录顺序合并。
             for offset in range(0, len(chapters), STV_DOWNLOAD_CONCURRENCY):
                 batch = chapters[offset:offset + STV_DOWNLOAD_CONCURRENCY]
@@ -2963,7 +2999,10 @@ async def 生成STV下载回复流(event: Any, source: str, config: Any = None) 
                     selected.append(chapter)
                     contents.append(body["content"])
             if not contents:
-                raise STVError("empty_content")
+                logger.info("STV小说没有可下载章节：书籍编号=%s, 总章节=%s, skipped=%s",
+                            identity, total_chapters, failures)
+                yield "没有可下载章节"
+                return
         if failures:
             logger.warning("STV小说章节下载汇总：book_id=%s, success=%s, skipped=%s, category=unavailable_chapters", identity, len(contents), failures)
         filename, content = await _平台同步调用(_生成STV文件, identity, detail, selected, contents)
