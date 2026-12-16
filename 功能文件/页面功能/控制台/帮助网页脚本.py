@@ -279,14 +279,14 @@
       }, true);
       document.addEventListener('focusin', (event) => { const node = activeMsgModal(); if (node && !node.contains(event.target)) (modalFocusable(node)[0] || node).focus({preventScroll:true}); });
       const showNotice = (message) => { const node = $('notice'); node.textContent = message; node.classList.toggle('show', Boolean(message)); };
-      const toast = (message) => {
+      const toast = (message, duration = 2200) => {
         if (message === '机器人已切换') return;
         const node = $('toast');
         // 原生 dialog 位于浏览器顶层；提示跟随当前对话框，关闭后回到页面。
         const host = document.querySelector('dialog[open]') || document.body;
         if (node.parentElement !== host) host.appendChild(node);
         node.textContent = message; node.classList.add('show'); clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => { node.classList.remove('show'); if (node.parentElement !== document.body) document.body.appendChild(node); }, 2200);
+        toastTimer = setTimeout(() => { node.classList.remove('show'); if (node.parentElement !== document.body) document.body.appendChild(node); }, duration);
       };
       // AstrBot 的内嵌页面可能禁用 window.confirm，使用页面自身的顶层对话框。
       const confirmAccountDelete = (platform, message) => new Promise((resolve) => {
@@ -4756,13 +4756,40 @@
       };
       const botStatusLabel = (status) => ({running:'运行中', pending:'连接中', error:'连接异常', stopped:'已停止', disabled:'已停用'})[status] || '状态未知';
       const botStatValue = (value) => Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString('zh-CN') : '—';
-      const renderBotProfiles = () => {
+      const botCardTemplate = `<button type="button" class="bot-selector-item">
+            <span class="bot-selector-avatar"></span>
+            <span class="bot-selector-copy">
+              <span class="bot-selector-title">
+                <strong></strong>
+                <span class="bot-selector-status"></span>
+              </span>
+              <span class="bot-selector-id"></span>
+            </span>
+            <span class="bot-selector-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4 6 6-6 6"/></svg></span>
+            <span class="bot-selector-stats">
+              <span class="bot-selector-stat"><span><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="6" r="2.5"/><path d="M2.5 16v-2a5 5 0 0 1 10 0v2h-10Zm11-12a2.5 2.5 0 0 1 0 5m1 2a4 4 0 0 1 3 4v1h-2"/></svg>群聊</span><strong data-bot-stat="groups"></strong></span>
+              <span class="bot-selector-stat"><span><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="6" r="3"/><path d="M4 17v-2a6 6 0 0 1 12 0v2"/></svg>用户</span><strong data-bot-stat="users"></strong></span>
+            </span>
+          </button>`;
+      const renderBotProfiles = (previous = window.msgBotProfiles) => {
         const host = $('bot-profile-list');
         if (!host) return;
         const profiles = window.msgBotProfiles || [];
-        const focused = host.contains(document.activeElement) ? document.activeElement.dataset.botSelect : null;
-        $('bot-picker-count').textContent = `共 ${profiles.length} 个`;
-        host.innerHTML = profiles.map((profile) => {
+        const count = `共 ${profiles.length} 个`;
+        if ($('bot-picker-count').textContent !== count) $('bot-picker-count').textContent = count;
+        if (!profiles.length) {
+          host.innerHTML = '<span class="bot-selector-empty">暂无已加载机器人</span>';
+          return;
+        }
+        // 资料回填不能换掉正在按下的按钮。只有机器人集合或顺序变化时才重建列表。
+        const reuse = host.children.length === profiles.length
+          && profiles.every((profile, i) => host.children[i].dataset.botSelect === profile.key
+            && previous?.[i]?.appid === profile.appid);
+        const focused = !reuse && host.contains(document.activeElement) ? document.activeElement.dataset.botSelect : null;
+        if (!reuse) host.innerHTML = botCardTemplate.repeat(profiles.length);
+        const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+        profiles.forEach((profile, i) => {
+          const card = host.children[i];
           const name = profile.username || profile.platform_id || 'QQ官方机器人';
           const available = /^\d{4,32}$/.test(profile.appid);
           const entering = consoleEntering && profile.appid === consoleAppid;
@@ -4772,24 +4799,31 @@
           const groups = botStatValue(profile.stats?.group_count);
           const users = botStatValue(profile.stats?.user_count);
           const label = `${name}，${offline ? '离线（' + status + '）' : status}${available ? '，AppID ' + profile.appid : ''}，已记录群聊 ${groups}，已记录用户 ${users}`;
-          return `<button type="button" class="bot-selector-item" data-bot-select="${esc(profile.key)}"
-                    data-bot-unavailable="${!available}" aria-label="进入控制台，${esc(label)}"
-                    title="${esc(label)}" ${consoleEntering || !available ? 'disabled' : ''}>
-            <span class="bot-selector-avatar">${avatarHtml(profile.avatar, name, profile.appid)}</span>
-            <span class="bot-selector-copy">
-              <span class="bot-selector-title">
-                <strong>${esc(name)}</strong>
-                <span class="bot-selector-status ${available && profile.status === 'running' ? 'is-running' : ''}">${esc(status)}</span>
-              </span>
-              ${available ? `<span class="bot-selector-id">AppID ${esc(profile.appid)}</span>` : ''}
-            </span>
-            <span class="bot-selector-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4 6 6-6 6"/></svg></span>
-            <span class="bot-selector-stats">
-              <span class="bot-selector-stat"><span><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="6" r="2.5"/><path d="M2.5 16v-2a5 5 0 0 1 10 0v2h-10Zm11-12a2.5 2.5 0 0 1 0 5m1 2a4 4 0 0 1 3 4v1h-2"/></svg>群聊</span><strong data-bot-stat="groups">${groups}</strong></span>
-              <span class="bot-selector-stat"><span><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="6" r="3"/><path d="M4 17v-2a6 6 0 0 1 12 0v2"/></svg>用户</span><strong data-bot-stat="users">${users}</strong></span>
-            </span>
-          </button>`;
-        }).join('') || '<span class="bot-selector-empty">暂无已加载机器人</span>';
+          if (!reuse) {
+            card.dataset.botSelect = profile.key;
+            card.dataset.botUnavailable = String(!available);
+            const id = card.querySelector('.bot-selector-id');
+            if (available) id.textContent = 'AppID ' + profile.appid;
+            else id.remove();
+          }
+          if (card.title !== label) {
+            card.setAttribute('aria-label', '进入控制台，' + label);
+            card.title = label;
+          }
+          card.disabled = consoleEntering || !available;
+          const title = card.querySelector('.bot-selector-title strong');
+          if (!reuse || previous[i].avatar !== profile.avatar || title.textContent !== name) {
+            const avatar = card.querySelector('.bot-selector-avatar');
+            avatar.classList.remove('avatar-fallback');
+            avatar.innerHTML = avatarHtml(profile.avatar, name, profile.appid);
+          }
+          setText(title, name);
+          const state = card.querySelector('.bot-selector-status');
+          state.classList.toggle('is-running', available && profile.status === 'running');
+          setText(state, status);
+          setText(card.querySelector('[data-bot-stat="groups"]'), groups);
+          setText(card.querySelector('[data-bot-stat="users"]'), users);
+        });
         if (focused) host.querySelector(`[data-bot-select="${CSS.escape(focused)}"]`)?.focus({preventScroll:true});
       };
       const applyBotProfile = (profile = {}, refreshMessages = false) => {
@@ -4837,7 +4871,7 @@
       const applyBotProfiles = (next, authoritative) => {
         const previous = window.msgBotProfiles;
         window.msgBotProfiles = next;
-        if (JSON.stringify(previous) !== JSON.stringify(next)) renderBotProfiles();
+        renderBotProfiles(previous);
         const current = next.find((profile) => profile.appid === consoleAppid);
         if (current && consoleAppid) {
           const old = previous?.find((profile) => profile.appid === consoleAppid);
@@ -4856,33 +4890,52 @@
       const loadBotProfileDetails = async () => {
         const controller = new AbortController();
         botProfileDetailsController = controller;
+        // 头像和消息统计分别到达。只更新相同 AppID 的对应字段，成员集合与在线状态以快照为准。
+        const refresh = async (part) => {
+          try {
+            const data = await api('bot-profile?part=' + part, {signal:controller.signal});
+            if (controller.signal.aborted) return;
+            const details = new Map(normalizedBotProfiles(data).filter((profile) => profile.appid).map((profile) => [profile.appid, profile]));
+            const next = (window.msgBotProfiles || []).map((profile) => {
+              const detail = details.get(profile.appid);
+              if (!detail) return profile;
+              if (part === 'stats') return detail.stats ? {...profile, stats:detail.stats} : profile;
+              if (detail.profile_status === 'unavailable') return profile;
+              const {id, username, avatar, profile_status} = detail;
+              return {...profile, id, username, avatar, profile_status};
+            });
+            applyBotProfiles(next, false);
+          } catch (error) {
+            if (!controller.signal.aborted && error.status === 401) {
+              controller.abort();
+              showAuthError(error);
+            }
+          }
+        };
         try {
-          const data = await api('bot-profile', {signal:controller.signal});
-          if (controller.signal.aborted) return;
-          const details = new Map(normalizedBotProfiles(data).filter((profile) => profile.appid).map((profile) => [profile.appid, profile]));
-          // 异步补全只更新同一 AppID，不覆盖列表成员和连接状态。
-          const next = (window.msgBotProfiles || []).map((profile) => {
-            const detail = details.get(profile.appid);
-            if (!detail) return profile;
-            const {id, username, avatar, profile_status, stats} = detail;
-            return {...profile, id, username, avatar, profile_status, stats};
-          });
-          applyBotProfiles(next, false);
-        } catch (error) {
-          if (!controller.signal.aborted && error.status === 401) showAuthError(error);
+          await Promise.all([refresh('profiles'), refresh('stats')]);
         } finally {
           if (botProfileDetailsController === controller) botProfileDetailsController = null;
         }
       };
-      const loadBotProfile = async () => {
+      const loadBotProfile = async (initial = null) => {
         if (botProfileRequest) return botProfileRequest;
         if (Date.now() - botProfileLoadedAt < 60000) return;
         botProfileDetailsController?.abort();
         botProfileRequest = (async () => {
+          // 插件页已随登录校验返回本地快照。旧版宿主和手动刷新仍走列表接口。
           const controller = new AbortController();
+          const timeout = initial ? null : setTimeout(() => controller.abort(), 8000);
+          const list = $('bot-profile-list');
+          list.setAttribute('aria-busy', 'true');
           try {
-            const data = await api('bot-profile?summary=1', {signal:controller.signal});
+            const data = initial || await api('bot-profile?summary=1', {signal:controller.signal});
+            if (controller.signal.aborted) throw new DOMException('读取超时', 'AbortError');
             applyBotProfiles(normalizedBotProfiles(data), true);
+            if (!consoleAppid) {
+              $('bot-picker-error').textContent = '';
+              $('bot-picker-error').hidden = true;
+            }
             botProfileLoadedAt = Date.now();
             if (data.version) {
               $('console-version').textContent = `v${data.version}`;
@@ -4892,7 +4945,13 @@
             if (window.msgBotProfiles?.length) void loadBotProfileDetails();
           } catch (error) {
             if (error.status === 401) showAuthError(error);
-            else if (!consoleAppid && error.name !== 'AbortError') showBotPicker('机器人列表读取失败，请点击刷新列表重试。');
+            else if (!consoleAppid) {
+              if (!window.msgBotProfiles) list.replaceChildren();
+              showBotPicker(controller.signal.aborted ? '机器人列表读取超时，请刷新列表重试。' : '机器人列表读取失败，请点击刷新列表重试。');
+            }
+          } finally {
+            clearTimeout(timeout);
+            list.removeAttribute('aria-busy');
           }
         })().finally(() => { botProfileRequest = null; });
         return botProfileRequest;
@@ -6814,7 +6873,7 @@
         } catch (error) {
           if (!msgKickTargetCurrent(target, generation)) return;
           if (error.status === 401) showAuthError(error);
-          else toast(error.data?.message || error.data?.error || '成员移除失败，请刷新成员列表确认');
+          else toast(error.data?.message || error.data?.error || '成员移除失败，请刷新成员列表确认', 5000);
         } finally {
           msgKickInFlight.delete(key);
         }
@@ -12363,7 +12422,7 @@
         try { await loadBotProfile(); } finally { button.disabled = false; }
       });
       showBotPicker();
-      void loadBotProfile().then(() => {
+      void loadBotProfile(window.__MANTOU_BOT_SUMMARY__).then(() => {
         const profile = botProfileForAppid(initialParams.get('appid'));
         if (profile.appid) void enterBotConsole(profile, false);
       });

@@ -1103,8 +1103,11 @@ async def 获取QQ官方群操作身份(
         编号 = 数据.get("member_openid") if isinstance(数据, dict) else None
         if not 角色 or not isinstance(编号, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", 编号):
             raise QQ官方群操作错误("identity_unknown")
+        群主授权 = {项["permission"]: 项["group_authorized"]
+                   for 项 in 消息记录._规范群管理员权限(数据.get("admin_permissions"))}
         身份 = {"appid": appid, "group_id": 群号, "http": http, "token": http._token,
-                "bot_openid": 编号, "bot_role": 角色, "checked_at": time.monotonic(), "database_key": 数据库键}
+                "bot_openid": 编号, "bot_role": 角色, "checked_at": time.monotonic(), "database_key": 数据库键,
+                "remove_member_authorized": 群主授权.get("remove_member")}
         现在 = time.monotonic()
         for 键, 缓存 in list(QQ官方机器人权限缓存.items()):
             if 现在 - 缓存[0] >= QQ官方机器人权限缓存秒数:

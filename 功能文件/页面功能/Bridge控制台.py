@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import codecs
+from functools import lru_cache
 import gzip
 import hashlib
 from http.cookies import SimpleCookie
@@ -337,18 +338,47 @@ def _json包装(结果: dict[str, Any]) -> Any:
     return json_response({"data": 结果})
 
 
+@lru_cache(maxsize=1)
+def _适配器标签() -> str:
+    # 隔离 iframe 内的脚本随静态模板下发，避免等背景图和图标加载后再取适配器。
+    路径 = Path(__file__).resolve().parents[2] / "views" / "console" / "bridge-adapter.js"
+    try:
+        脚本 = 路径.read_text(encoding="utf-8")
+    except OSError:
+        return '<script src="./bridge-adapter.js"></script>'
+    return f"<script>\n{脚本}\n</script>"
+
+
 def _注入Bridge适配器(html: str) -> str:
-    return str(html or "").replace(
-        "<head>",
-        '<head>\n  <script src="./bridge-adapter.js"></script>',
-        1,
-    )
+    return str(html or "").replace("<head>", "<head>\n  " + _适配器标签(), 1)
 
 
-def _压缩控制台模板() -> str:
-    # 仅打包静态模板，当前用户的媒体访问凭据仍单独返回。
-    html = _注入Bridge适配器(帮助网页页面.渲染控制台页面())
+_压缩模板缓存: tuple[str, str] | None = None
+
+
+def _压缩控制台模板(模板: str) -> str:
+    html = _注入Bridge适配器(模板)
     return base64.b64encode(gzip.compress(html.encode("utf-8"), compresslevel=4, mtime=0)).decode("ascii")
+
+
+async def _读取压缩模板() -> str:
+    # 只复用同一静态模板。重载后模板对象更换，用户会话、媒体令牌和机器人列表始终独立。
+    global _压缩模板缓存
+    模板 = 帮助网页页面.渲染控制台页面()
+    缓存 = _压缩模板缓存
+    if 缓存 is not None and 缓存[0] is 模板:
+        return 缓存[1]
+    压缩 = await 帮助网页.后端._控制台线程执行(_压缩控制台模板, 模板)
+    if 模板 is 帮助网页页面.渲染控制台页面():
+        _压缩模板缓存 = (模板, 压缩)
+    return 压缩
+
+
+def _登录页数据() -> Any:
+    return _json包装({
+        "html": _注入Bridge适配器(登录页面.渲染登录页面()),
+        "media_base": "", "media_token": "",
+    })
 
 
 async def _页面数据() -> Any:
@@ -360,19 +390,25 @@ async def _页面数据() -> Any:
         })
     cookie = _有效会话(用户)
     if not cookie:
-        return _json包装({
-            "html": _注入Bridge适配器(登录页面.渲染登录页面()),
-            "media_base": "", "media_token": "",
-        })
-    token_result = await _调用旧API(用户, "/api/plugin-view/media-token", "GET")
-    payload = token_result.get("body") if isinstance(token_result, dict) else {}
-    media_token = str(payload.get("view_token") or "") if isinstance(payload, dict) else ""
-    media_base = str(payload.get("media_base") or "") if isinstance(payload, dict) else ""
-    page = {"media_base": media_base, "media_token": media_token}
+        return _登录页数据()
+    token_result = await _调用旧API(用户, "/api/plugin-view/media-token", "GET", [["bot_summary", "1"]])
+    if token_result.get("http_status") == 401:
+        return _登录页数据()
+    payload = token_result.get("body")
+    if not isinstance(payload, dict):
+        payload = {}
+    media_token = str(payload.get("view_token") or "")
+    page: dict[str, Any] = {"media_base": str(payload.get("media_base") or ""), "media_token": media_token}
+    摘要 = payload.get("bot_summary")
+    if (token_result.get("http_status") == 200 and payload.get("ok") is True and media_token
+            and isinstance(摘要, dict) and isinstance(摘要.get("profiles"), list)):
+        page["bot_summary"] = 摘要
     if request.query.get("encoding") == "gzip":
-        page["gzip_html"] = await 帮助网页.后端._控制台线程执行(_压缩控制台模板)
+        page["gzip_html"] = await _读取压缩模板()
     else:
         page["html"] = _注入Bridge适配器(帮助网页页面.渲染控制台页面())
+    if _有效会话(用户) != cookie:
+        return _登录页数据()
     return _json包装(page)
 
 

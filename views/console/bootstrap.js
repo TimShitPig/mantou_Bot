@@ -42,17 +42,13 @@ const mountPage = async (html) => {
 
   const headScripts = [...parsed.head.querySelectorAll('script')];
   const bodyScripts = [...parsed.body.querySelectorAll('script')];
-  const head = parsed.head.cloneNode(true);
-  const body = parsed.body.cloneNode(true);
-  head.querySelectorAll('script').forEach((script) => script.remove());
-  body.querySelectorAll('script').forEach((script) => script.remove());
-  document.head.replaceChildren(...[...head.childNodes]);
+  for (const script of [...headScripts, ...bodyScripts]) script.remove();
+  document.head.replaceChildren(...parsed.head.childNodes);
   copyAttributes(document.body, parsed.body);
-  document.body.replaceChildren(...[...body.childNodes]);
+  document.body.replaceChildren(...parsed.body.childNodes);
 
-  for (const script of [...headScripts, ...bodyScripts]) {
-    await executeScript(script, script.parentElement?.tagName === 'HEAD' ? document.head : document.body);
-  }
+  for (const script of headScripts) await executeScript(script, document.head);
+  for (const script of bodyScripts) await executeScript(script, document.body);
 };
 
 const showLoadError = (text) => {
@@ -79,19 +75,18 @@ if (!bridge) {
     // 从页面自身 URL 解析服务 origin，供旧控制台模板的同源 URL 构造使用。
     window.__MANTOU_PAGE_ORIGIN__ = new URL(location.href).origin;
     window.__MANTOU_HOST_THEME__ = context?.isDark === true ? 'dark' : 'light';
-    const [themeReceived, received] = await Promise.all([
-      bridge.apiGet('console/theme').catch(() => null),
-      bridge.apiGet('console/page', acceptsGzip ? {encoding:'gzip'} : {}),
-    ]);
-    const themeData = themeReceived?.data && typeof themeReceived.data === 'object'
-      ? themeReceived.data
-      : themeReceived;
-    const themePreference = themeData?.theme === 'dark' || themeData?.theme === 'light'
-      ? themeData.theme
-      : null;
-    document.documentElement.dataset.theme = themePreference || window.__MANTOU_HOST_THEME__;
-    window.__MANTOU_THEME_PREFERENCE__ = themePreference;
-    window.__MANTOU_THEME_OVERRIDE__ = Boolean(themePreference);
+    // 优先请求页面。主题读取慢时先跟随宿主，迟到的偏好不能覆盖用户刚做的选择。
+    const pageRequest = bridge.apiGet('console/page', acceptsGzip ? {encoding:'gzip'} : {});
+    document.documentElement.dataset.theme = window.__MANTOU_HOST_THEME__;
+    window.__MANTOU_THEME_PREFERENCE__ = null;
+    window.__MANTOU_THEME_OVERRIDE__ = false;
+    void bridge.apiGet('console/theme').then((received) => {
+      const theme = (received?.data || received)?.theme;
+      if (window.__MANTOU_THEME_OVERRIDE__ || (theme !== 'dark' && theme !== 'light')) return;
+      window.__MANTOU_THEME_PREFERENCE__ = theme;
+      window.__MANTOU_THEME_OVERRIDE__ = true;
+      window.dispatchEvent(new Event('mantou-host-theme-change'));
+    }).catch(() => {});
     window.__MANTOU_SAVE_THEME__ = async (theme) => {
       if (theme !== 'dark' && theme !== 'light') return false;
       const result = await bridge.apiPost('console/theme', {theme});
@@ -104,12 +99,15 @@ if (!bridge) {
         window.dispatchEvent(new Event('mantou-host-theme-change'));
       }
     });
+    const received = await pageRequest;
     const page = received?.html || received?.gzip_html ? received : received?.data;
     const html = page?.gzip_html ? await window.__MANTOU_GZIP_RESPONSE__(page.gzip_html).text() : page?.html;
     if (typeof html !== 'string' || !html) throw new Error('page_unavailable');
     window.__MANTOU_MEDIA_BASE__ = String(page.media_base || '').replace(/\/$/, '');
     window.__MANTOU_MEDIA_TOKEN__ = String(page.media_token || '');
-    await mountPage(html);
+    if (Array.isArray(page.bot_summary?.profiles)) window.__MANTOU_BOT_SUMMARY__ = page.bot_summary;
+    try { await mountPage(html); }
+    finally { delete window.__MANTOU_BOT_SUMMARY__; }
   } catch (_) {
     showLoadError('控制台暂时无法加载，请刷新 AstrBot 插件页。');
   }

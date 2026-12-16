@@ -2420,6 +2420,37 @@ async def _处理消息布局(request: web.Request) -> web.Response:
         return _控制台错误(409, "布局保存失败，请稍后重试")
 
 
+async def _读取控制台机器人列表(*, 仅缓存: bool, 分项: str = "") -> list[dict[str, Any]]:
+    """供已授权的选择页和刷新接口共用，首屏不触发 QQ 请求或数据库查询。"""
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+
+    # 统计只需要当前机器人集合，不能因某个 QQ 实例的网络超时而推迟。
+    资料列表 = await 消息记录.获取机器人资料列表(仅缓存=仅缓存 or 分项 == "stats")
+    字段 = ("appid",) if 分项 == "stats" else (
+        "appid", "platform_id", "id", "username", "avatar", "status", "profile_status",
+    )
+    资料列表 = [
+        {键: str(资料.get(键) or "") for 键 in 字段}
+        for 资料 in 资料列表 if isinstance(资料, dict)
+    ]
+    if 分项 == "profiles":
+        return 资料列表
+    try:
+        统计列表 = await 消息记录.获取机器人消息统计(
+            [项["appid"] for 项 in 资料列表], 仅缓存=仅缓存,
+        )
+        if not isinstance(统计列表, dict):
+            统计列表 = {}
+    except Exception as 统计异常:
+        logger.debug("帮助控制台机器人统计读取失败：错误类型=%s", type(统计异常).__name__)
+        统计列表 = {}
+    for 项 in 资料列表:
+        项["stats"] = 统计列表.get(项["appid"], {
+            "group_count": None, "user_count": None, "status": "unavailable",
+        })
+    return 资料列表
+
+
 async def _处理机器人资料(request: web.Request) -> web.Response:
     """返回 QQ 官方机器人公开资料；首屏只取本地快照。"""
     if not _请求已授权(request):
@@ -2429,27 +2460,8 @@ async def _处理机器人资料(request: web.Request) -> web.Response:
         return _控制台错误(400, "机器人参数无效")
     仅缓存 = request.query.get("summary") == "1"
     try:
-        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
-
-        资料列表 = await 消息记录.获取机器人资料列表(仅缓存=仅缓存)
-        字段 = ("appid", "platform_id", "id", "username", "avatar", "status", "profile_status")
-        资料列表 = [
-            {键: str(资料.get(键) or "") for 键 in 字段}
-            for 资料 in 资料列表 if isinstance(资料, dict)
-        ]
-        try:
-            统计列表 = await 消息记录.获取机器人消息统计(
-                [项["appid"] for 项 in 资料列表], 仅缓存=仅缓存,
-            )
-            if not isinstance(统计列表, dict):
-                统计列表 = {}
-        except Exception as 统计异常:
-            logger.debug("帮助控制台机器人统计读取失败：错误类型=%s", type(统计异常).__name__)
-            统计列表 = {}
-        for 项 in 资料列表:
-            项["stats"] = 统计列表.get(项["appid"], {
-                "group_count": None, "user_count": None, "status": "unavailable",
-            })
+        分项 = "" if 仅缓存 else request.query.get("part", "")
+        资料列表 = await _读取控制台机器人列表(仅缓存=仅缓存, 分项=分项)
         资料 = next((项 for 项 in 资料列表 if 项.get("appid") == 目标AppID), {}) if 目标AppID else next(iter(资料列表), {})
         return web.json_response(
             {"ok": True, "profile": 资料, "profiles": 资料列表,
@@ -5735,7 +5747,7 @@ async def _调用群设置业务(
             原因 = 结果.get("reason")
             受控提示 = {
                 "api_permission": "机器人尚未开通此群管理接口",
-                "group_permission": "该群尚未授予机器人所需管理权限",
+                "group_permission": "请群主为机器人开启本群「移除群成员」权限",
                 "auth_expired": "机器人登录状态暂时失效，请稍后重试",
                 "rate_limited": "操作过于频繁，请稍后重试",
                 "invalid_response": "群管理响应不完整",
@@ -5752,12 +5764,16 @@ async def _调用群设置业务(
                 "scope_mismatch": "群聊与机器人身份不匹配，请刷新资料后重试",
             }.get(原因, 失败提示) if isinstance(原因, str) else 失败提示
             错误码 = 结果.get("code")
-            if type(错误码) is int:
+            if 函数名 == "批量移除群成员" and 原因 == "identity_unknown":
+                受控提示 = 群聊设置.群身份查询提示(结果.get("stage"), 结果.get("diagnostics"))
+            elif 函数名 == "获取群成员信息" and isinstance(结果.get("diagnostics"), dict):
+                受控提示 = 群聊设置.群身份查询提示("member_info", 结果["diagnostics"])
+            elif type(错误码) is int:
                 from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方错误说明
                 阶段 = {"获取群公告列表": "group_announces", "获取群成员列表": "group_members", "获取群成员信息": "group_member", "批量移除群成员": "group_remove", "获取群黑名单": "group_blacklist_get", "批量添加群黑名单": "group_blacklist_set", "批量移除群黑名单": "group_blacklist_set"}.get(函数名, "")
                 受控提示 = 获取QQ官方错误说明(错误码, 阶段)
             logger.warning(
-                "帮助控制台群设置操作失败：阶段=%s，群标识=%s，appid=%s，HTTP状态=%s，业务码=%s",
+                "帮助控制台群设置操作失败：阶段=%s，群标识=%s，appid=%s，本地HTTP状态=%s，业务码=%s",
                 函数名, 数据["chat_id"], 数据["appid"], 状态码,
                 错误码 if type(错误码) is int else "none",
             )

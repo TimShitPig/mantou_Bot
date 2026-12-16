@@ -27,8 +27,10 @@ from urllib.parse import quote as _网址编码
 from urllib.parse import urlsplit as _解析网址
 
 try:
+    import aiohttp
     from aiohttp import ClientSession, ClientTimeout
 except Exception:
+    aiohttp = None
     ClientSession = None
     ClientTimeout = None
 
@@ -61,11 +63,12 @@ from 功能文件.管理功能.基础功能.QQ官方.QQ官方消息发送 import
 缓存最大会话数 = 200
 每会话缓存消息数 = 500
 内存消息缓存上限 = 10000
-# 群基本信息接口限制为 30 QPM；后台按群串行请求，每个群至少一小时更新一次。
+# 后台按群串行更新。各端点的实际发送额度统一由 QQ官方频率限制 管理。
 群信息刷新间隔秒 = 60 * 60
 群信息限流冷却秒 = 30 * 60
 群信息默认失败冷却秒 = 60 * 60
 群信息认证失败冷却秒 = 60
+群身份短暂失败冷却秒 = 3
 群信息请求间隔秒 = 3.0
 群信息人工最短间隔秒 = 60
 群信息轮询检查间隔秒 = 60.0
@@ -7293,6 +7296,9 @@ def _提取群资料错误字段(异常: Exception) -> dict[str, str]:
 
     for 目标, 名称表 in 字段映射.items():
         for 名称 in 名称表:
+            # 网络异常的 errno 是操作系统错误号，不属于 QQ 返回的 err_code。
+            if 名称 == "errno" and isinstance(异常, OSError):
+                continue
             try:
                 值 = _数字(getattr(异常, 名称, None))
             except Exception:
@@ -7366,8 +7372,45 @@ def _处理群失效成员状态(
     )
 
 
+def _群资料临时故障(异常: Exception) -> str:
+    """只按类型和数字状态判断。无文字的 TimeoutError 也不能落入一小时默认冷却。"""
+    字段 = _提取群资料错误字段(异常)
+    if any(字段[名] not in ("", "0") for 名 in ("code", "err_code")):
+        return ""
+    if 字段["http_status"]:
+        return "upstream" if 字段["http_status"] in {"408", "500", "502", "503", "504"} else ""
+    if isinstance(异常, (TimeoutError, asyncio.TimeoutError)):
+        return "timeout"
+    if isinstance(异常, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+        return "network"
+    if aiohttp is not None and isinstance(异常, (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError)):
+        if not isinstance(异常, (aiohttp.ClientSSLError, aiohttp.ServerFingerprintMismatch)):
+            return "network"
+    return ""
+
+
+def _群身份失败原因(异常: Exception) -> str:
+    # 首次查询和冷却期使用相同的受控分类，不保留响应原文或异常对象。
+    临时故障 = _群资料临时故障(异常)
+    if 临时故障:
+        return 临时故障
+    原因 = getattr(异常, "reason", None)
+    if isinstance(原因, str) and 原因 in {
+        "http_error", "business_error", "invalid_json", "invalid_response",
+        "response_too_large", "rate_limited",
+    }:
+        return 原因
+    return "unknown"
+
+
 class _群资料查询冷却中(RuntimeError):
-    """同一群端点已经失败或由另一调用方处理，静默保留现有缓存。"""
+    """共享冷却只保留到期时间、受控分类和数字字段，不保存原始错误。"""
+
+    def __init__(self, message: str, *, 冷却至: float = 0, 上次原因: str = "", 上次字段: dict | None = None):
+        super().__init__(message)
+        self.冷却至 = 冷却至
+        self.上次原因 = 上次原因
+        self.上次字段 = 上次字段 or {}
 
 
 class _群资料认证冷却中(_群资料查询冷却中):
@@ -7425,10 +7468,10 @@ def _群信息异常摘要(异常: Exception) -> dict[str, str]:
     elif any(词 in 小写 for 词 in ("rate limit", "rate_limit", "限流", "频率", "限制")):
         分类 = "rate_limit"
         文本 = "群资料请求触发频率限制"
-    elif any(词 in 小写 for 词 in ("timeout", "timed out", "超时")):
+    elif isinstance(异常, (TimeoutError, asyncio.TimeoutError)) or any(词 in 小写 for 词 in ("timeout", "timed out", "超时")):
         分类 = "timeout"
         文本 = "群资料请求超时，保留原成员状态"
-    elif any(词 in 小写 for 词 in ("connection", "connect", "网络", "socket")):
+    elif _群资料临时故障(异常) == "network" or any(词 in 小写 for 词 in ("connection", "connect", "网络", "socket")):
         分类 = "network"
         文本 = "群资料网络连接失败，保留原成员状态"
     else:
@@ -7713,8 +7756,11 @@ async def _读取群资料官方响应(
         or 地址.query or 地址.fragment
         or not re.fullmatch(路径规则, 地址.path)):
         raise ValueError("资料请求仅接受固定官方GET")
-    # 旧版 botpy 的 Route 仍生成旧域名，群公告使用官方统一的正式 API 主机。
-    请求地址 = "https://api.bot.qq.com" + 地址.path if 群公告 and not http.is_sandbox else 地址.geturl()
+    # 旧版 botpy 的 Route 仍生成旧域名。群资料与移除使用同一官方正式 API 主机，
+    # 仅替换已校验的主机，不换账号、不跨环境重试，不改变共享限额。
+    请求地址 = 地址.geturl()
+    if not http.is_sandbox and not 用户资料:
+        请求地址 = "https://api.bot.qq.com" + 地址.path
 
     async def 配额中间件(请求: Any, 发送: Any) -> Any:
         try:
@@ -7750,6 +7796,9 @@ async def _读取群资料官方响应(
             for 原值, 规范值 in ((业务码, 错误.code), (扩展码, 错误.err_code))
         ):
             raise _群资料请求错误(状态码, 业务码, 扩展码, reason="business_error")
+        if (not 用户资料 and "group_openid" in 资料
+                and 资料["group_openid"] != 地址.path.split("/")[3]):
+            raise _群资料请求错误(状态码, 业务码, 扩展码, reason="invalid_response")
         if 用户资料:
             if not any(字段 in 资料 for 字段 in ("username", "avatar", "allow_proactive_msg")):
                 raise _群资料请求错误(状态码, 业务码, 扩展码, reason="invalid_response")
@@ -7760,8 +7809,9 @@ async def _读取群资料官方响应(
             if not isinstance(资料.get("member_openid"), str) or not 资料["member_openid"].strip():
                 raise _群资料请求错误(状态码, 业务码, 扩展码, reason="invalid_response")
         elif "/members/" in 端点:
-            if (not isinstance(资料.get("member_openid"), str)
-                    or 资料.get("member_role") not in {"owner", "admin", "member"}
+            if (资料.get("member_openid") != 地址.path.rsplit("/", 1)[-1]
+                    or not isinstance(资料.get("member_role"), str)
+                    or 资料["member_role"] not in {"owner", "admin", "member"}
                     or type(资料.get("bot")) is not bool):
                 raise _群资料请求错误(状态码, 业务码, 扩展码, reason="invalid_response")
         elif not any(字段 in 资料 for 字段 in (
@@ -7819,9 +7869,13 @@ async def _请求群资料GET(
                 请求时序["group_generation"] = 状态.get("group_generation", -1)
             return copy.deepcopy(await asyncio.shield(状态["task"]))
         if 状态["failed_until"] > 现在:
-            if 状态.get("rate_limited") is True:
-                raise _群资料配额耗尽("群资料限流冷却中") from None
-            raise _群资料查询冷却中("群资料查询失败冷却中") from None
+            限流 = 状态.get("rate_limited") is True
+            异常类 = _群资料配额耗尽 if 限流 else _群资料查询冷却中
+            raise 异常类(
+                "群资料限流冷却中" if 限流 else "群资料查询失败冷却中",
+                冷却至=状态["failed_until"], 上次原因=状态.get("failure_kind", ""),
+                上次字段=状态.get("failure_fields"),
+            ) from None
     状态 = {"task": None, "failed_until": 0.0, "rate_limited": False, "started_at": time.time()}
     if getattr(route, "path", "") == "/v2/groups/{group_openid}/bot_state":
         群号 = (getattr(route, "parameters", None) or {}).get("group_openid")
@@ -7839,8 +7893,17 @@ async def _请求群资料GET(
         except _群资料查询冷却中:
             raise
         except Exception as 异常:
+            身份查询 = getattr(route, "path", "") in {
+                "/v2/groups/{group_openid}/bot_state", "/v2/groups/{group_openid}/members/{member_openid}",
+            }
             状态["rate_limited"] = _提取群资料错误字段(异常)["http_status"] == "429"
-            状态["failed_until"] = time.monotonic() + (60 if 用户资料 else _群信息冷却秒数(异常))
+            if 身份查询:
+                状态["failure_fields"] = 提取QQ官方错误字段(异常)
+                状态["failure_kind"] = _群身份失败原因(异常)
+            冷却秒 = 60 if 用户资料 else _群信息冷却秒数(异常, 身份查询=身份查询)
+            状态["failed_until"] = time.monotonic() + 冷却秒
+            if 身份查询 and hasattr(异常, "__dict__"):
+                异常._mantou_group_retry_at = 状态["failed_until"]
             raise
         finally:
             状态["task"] = None
@@ -7870,7 +7933,7 @@ async def _执行群资料认证GET(http: Any, route: Any, *, 请求实现: Any 
         http._mantou_group_auth_state = 状态
     async with 状态["lock"]:
         if 状态["failed_until"] > time.monotonic():
-            raise _群资料认证冷却中("群资料认证失败冷却中") from None
+            raise _群资料认证冷却中("群资料认证失败冷却中", 冷却至=状态["failed_until"]) from None
         try:
             await http.check_session()
         except Exception as 异常:
@@ -7887,7 +7950,7 @@ async def _执行群资料认证GET(http: Any, route: Any, *, 请求实现: Any 
         if _群信息凭据无效(异常):
             async with 状态["lock"]:
                 if 状态["failed_until"] > time.monotonic():
-                    raise _群资料认证冷却中("群资料认证失败冷却中") from None
+                    raise _群资料认证冷却中("群资料认证失败冷却中", 冷却至=状态["failed_until"]) from None
                 状态["failed_until"] = time.monotonic() + 群信息认证失败冷却秒
                 状态["last_error"] = 异常
             raise
@@ -7895,7 +7958,7 @@ async def _执行群资料认证GET(http: Any, route: Any, *, 请求实现: Any 
             raise
         async with 状态["lock"]:
             if 状态["failed_until"] > time.monotonic():
-                raise _群资料认证冷却中("群资料认证失败冷却中") from None
+                raise _群资料认证冷却中("群资料认证失败冷却中", 冷却至=状态["failed_until"]) from None
             if 状态["generation"] == 旧代次 and token.access_token == 旧令牌:
                 try:
                     await token.update_access_token()
@@ -7913,7 +7976,7 @@ async def _执行群资料认证GET(http: Any, route: Any, *, 请求实现: Any 
                 async with 状态["lock"]:
                     if 状态["generation"] == 重试代次:
                         if 状态["failed_until"] > time.monotonic():
-                            raise _群资料认证冷却中("群资料认证失败冷却中") from None
+                            raise _群资料认证冷却中("群资料认证失败冷却中", 冷却至=状态["failed_until"]) from None
                         状态["failed_until"] = time.monotonic() + 群信息认证失败冷却秒
                         状态["last_error"] = 重试异常
             raise
@@ -8394,7 +8457,7 @@ def _启动群信息轮询任务() -> asyncio.Task[Any] | None:
     return _群信息轮询任务
 
 
-def _群信息冷却秒数(异常: Exception) -> int:
+def _群信息冷却秒数(异常: Exception, *, 身份查询: bool = False) -> int:
     """按错误类型返回冷却秒数，避免失败时持续触碰官方群信息接口。"""
     if _群信息凭据无效(异常) or _群信息认证失败(异常):
         return 群信息认证失败冷却秒
@@ -8402,6 +8465,11 @@ def _群信息冷却秒数(异常: Exception) -> int:
         return 群信息限流冷却秒
     if _群资料资源不可用(异常) or _群资料机器人非成员(异常):
         return 86400
+    if _群资料临时故障(异常):
+        return 群身份短暂失败冷却秒 if 身份查询 else 30
+    字段 = _提取群资料错误字段(异常)
+    if 字段["http_status"] == "403" or "11253" in (字段["code"], 字段["err_code"]):
+        return 群信息默认失败冷却秒
     try:
         文本 = str(异常)
     except Exception:
@@ -8410,7 +8478,8 @@ def _群信息冷却秒数(异常: Exception) -> int:
         return 86400
     if "频率" in 文本 or "限流" in 文本 or "限制" in 文本:
         return 群信息限流冷却秒
-    return 群信息默认失败冷却秒
+    # 非暂时性错误不自动重试。身份读取失败保留一分钟保护，避免复用后台小时级轮询间隔。
+    return 60 if 身份查询 else 群信息默认失败冷却秒
 
 
 async def 刷新群信息(

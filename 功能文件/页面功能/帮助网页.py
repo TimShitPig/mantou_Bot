@@ -83,10 +83,17 @@ async def _处理插件视图媒体令牌(request: web.Request) -> web.Response:
     token = 后端.创建插件视图媒体令牌(request)
     if not token:
         return 后端._控制台错误(401, "请先登录控制台")
-    return web.json_response(
-        {"ok": True, "view_token": token},
-        headers={"Cache-Control": "private, no-store"},
-    )
+    结果: dict[str, Any] = {"ok": True, "view_token": token}
+    if request.query.get("bot_summary") == "1":
+        try:
+            结果["bot_summary"] = {
+                "profiles": await 后端._读取控制台机器人列表(仅缓存=True),
+                "version": 后端.控制台版本,
+            }
+        except Exception as exc:
+            # 没有快照时由浏览器走原列表接口，不能把读取失败当作空列表。
+            logger.debug("插件页机器人列表预读失败：错误类型=%s", type(exc).__name__)
+    return web.json_response(结果, headers={"Cache-Control": "private, no-store"})
 
 
 def _注册路由(app: web.Application) -> None:
