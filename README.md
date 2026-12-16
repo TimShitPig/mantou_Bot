@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，控制台集成在 AstrBot 工作台插件页中，并提供 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.728-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.729-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.728 |
+| 版本 | v6.1.729 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -298,19 +298,23 @@ UC、夸克、百度以配置目录为总目录，小说上传进入 `总目录/
 
 网页聊天按同条原始消息中的已知编号显示 QQ 系统表情，Unicode 表情保持原字符；只有“偷笑”等普通文字、原始编号已丢失或图片无法读取时保留文字。表情小图不作为聊天附件重复上传。
 
-在群聊中右键普通成员的消息或头像，选择「踢出用户」后，插件会核对[机器人群内状态](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html)和[目标成员身份](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members_member_openid.get.html)。确认目标是普通成员后才提交一次[移除请求](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_batch_remove_members.post.html)，不弹出二次确认。QQ 确认移除后，机器人会尝试撤回该成员在本群所点消息之前和之后各 20 条消息。所点消息本身不在这 40 条内。每侧不足 20 条就按实际数量处理，已撤回、受保护或编号无效的消息占用原位置。无法定位时停止撤回。
+在群聊中右键消息或头像，选择「踢出用户」会直接提交该消息发送者在本群的 `member_openid`，不弹出二次确认。成员列表和管理员踢人指令使用相同的[QQ 官方移除接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_batch_remove_members.post.html)。插件保留对当前机器人、群和目标的校验，拦截已知的群主、管理员和机器人。缺少角色资料时直接交给 QQ 校验，不等待机器人群内状态、成员详情或成员列表查询。
+
+单人移除也使用 `POST /v2/groups/{group_openid}/batch_remove_members`，请求体为 `{"member_openids":["群内成员 OpenID"]}`。仅在勾选加入黑名单时附加 `add_to_member_blacklist: true`。只有 QQ 明确返回 `remove_members_result: "success"` 才显示已移除。移除权限与撤回权限独立，缺少本群有效的撤回授权时会跳过联动撤回。
+
+QQ 确认移除后，机器人会尝试撤回该成员在本群所点消息之前和之后各 20 条消息。所点消息本身不在这 40 条内。每侧不足 20 条就按实际数量处理，已撤回、受保护或编号无效的消息占用原位置。无法定位时停止撤回。
 
 **移除失败时如何判断**
 
-| 提示或错误码 | 处理方法 |
+| 日志或业务码 | 处理方法 |
 | --- | --- |
-| `stage=member`、`query_cooldown` | 该成员上次查询失败，插件尚未提交移除。成员资料页、回复中缺失的昵称和移除前的身份核验共用同一成员的查询冷却。请先查看提示中的上次失败原因和剩余时间。旧版日志可能只记录了冷却。 |
-| `11253` | 按页面提示区分机器人群内状态和成员资料，联系 QQ 平台运营申请对应查询接口的白名单。 |
+| `remove_request=not_sent` | 插件尚未发出移除请求。查看同一行的 `reason`，核对目标、当前机器人和登录状态。 |
+| `remove_request=responded` | 已收到响应。查看 `QQ_HTTP` 和业务码，本地 HTTP 状态仅表示控制台返回的状态。 |
 | `40103011` | 在 QQ 机器人 Web 管理端开启「移除群成员」。 |
-| `40103012` 或群主未授权 | 由群主为机器人开启本群「移除群成员」权限。 |
-| 移除结果未确认 | 先核对群成员列表，插件不会自动重发移除请求。 |
+| `40103012` | 由群主为机器人开启本群「移除群成员」权限。 |
+| `remove_request=unknown` 或提示移除结果未确认 | 先在 QQ 群里核对成员是否仍在群内。插件不会自动重发请求。 |
 
-身份查询遇到网络超时或断线时冷却 3 秒。如果原查询时限足够，每批最多再查一次身份。已开始的冷却继续有效。上面的界面错误码以 QQ 的实际返回为准，控制台自身的 HTTP 403 无法说明是哪一项权限被拒绝。
+「获取群成员列表」阶段的错误码（如 `40012010`）和资料查询冷却仅影响资料读取，不能据此判断移除结果。请以「批量移除群成员」阶段的日志为准。
 
 插件不按发送时间跳过旧消息。[QQ 官方撤回群聊消息文档](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages_message_id.delete.html)规定，机器人须为群管理员才能撤回普通群成员的消息，超过 2 分钟的消息不可撤回。页面只标记 QQ 确认撤回的消息，单独提示超出时限的条数。
 

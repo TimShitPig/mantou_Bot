@@ -7527,6 +7527,24 @@ def _构造已移除群摘要(
     return 摘要
 
 
+def 读取联动撤回授权(http: Any, 会话标识: str, appid: str, 数据库键: str) -> object | None:
+    """仅复用本进程同一官方认证通道已核验的权限，不请求资料、不读取展示快照。"""
+    状态表 = getattr(http, "_mantou_group_get_state", None)
+    令牌 = getattr(http, "_token", None)
+    if (令牌 is None or not isinstance(状态表, dict) or 状态表.get("token") is not 令牌
+            or str(getattr(令牌, "app_id", "")) != appid):
+        return None
+    键 = _群作用域缓存键(会话标识, appid)
+    许可 = 状态表.get("recall_grants", {}).get(键)
+    # 群头像和群主展示资料更新会替换缓存对象，但仅真实身份或权限变更会推进状态修订号。
+    状态 = 群机器人状态缓存.get(键) or {}
+    if (not 许可 or 许可[0] != 数据库键 or 许可[1] != 状态.get("revision")
+            or 状态.get("status") != "active" or 状态.get("member_role") not in {"owner", "admin"}
+            or not 0 <= time.monotonic() - 许可[2] < 群机器人状态缓存有效期秒):
+        return None
+    return 许可
+
+
 async def _查询群机器人状态(
     会话标识: str, appid: str = "", 强制: bool = False, *, 复核时间: int = 0,
 ) -> dict[str, Any]:
@@ -7542,6 +7560,8 @@ async def _查询群机器人状态(
         from botpy.http import Route
 
         appid, _http = _获取群资料通道(会话标识, appid)
+        认证令牌 = _http._token
+        所属数据库 = _群成员状态上下文()[1]
         路由 = Route("GET", "/v2/groups/{group_openid}/bot_state", group_openid=会话标识)
         # 同一 GET 可由其他入口先发起，必须检查实际请求创建时的代次。
         # 复核若先等到旧请求，只补一次新查询，仍走同一合并、冷却和限流入口。
@@ -7587,6 +7607,17 @@ async def _查询群机器人状态(
             持久化=True, 来源="bot_state", 机器人标识=成员OpenID,
             管理员权限=响应.get("admin_permissions"), 复核时间=复核时间,
         )
+        # 只保留本次真实授权的内存引用。权限事件、更换机器人、作用域变更及超时都会使其失效。
+        状态表 = getattr(_http, "_mantou_group_get_state", None)
+        if (认证令牌 is not None and isinstance(状态表, dict) and 状态表.get("token") is 认证令牌
+                and _http._token is 认证令牌
+                and 记录.get("member_role") in {"owner", "admin"} and 所属数据库 == _群成员状态上下文()[1]
+                and not any(项["permission"] == "recall_others_message" and not 项["group_authorized"]
+                            for 项 in 记录["admin_permissions"])):
+            许可表 = 状态表.setdefault("recall_grants", {})
+            if len(许可表) >= 2048:
+                许可表.pop(next(iter(许可表)))
+            许可表[缓存键] = (所属数据库, 记录["revision"], time.monotonic())
         请求开始时间 = 请求时序.get("started_at", 0.0)
         if 响应.get("allow_proactive_msg") is True and 请求开始时间 > 0:
             # checked_at 只有秒精度且可能继承旧权限，不能用它覆盖新发送拒绝。
@@ -7881,6 +7912,7 @@ async def _请求群资料GET(
         群号 = (getattr(route, "parameters", None) or {}).get("group_openid")
         作用域 = _群作用域缓存键(群号, _读取字段(http._token, "app_id"))
         状态["group_generation"] = 群机器人状态代次.get(作用域, 0)
+        状态表.get("recall_grants", {}).pop(作用域, None)
     查询表[请求键] = 状态
     if 请求时序 is not None:
         请求时序["started_at"] = 状态["started_at"]

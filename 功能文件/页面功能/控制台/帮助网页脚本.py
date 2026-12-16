@@ -6800,6 +6800,7 @@
           && msgMatchesCurrent('group', target.chat_id, target.appid) && msgState.selectedAppid === target.appid;
       };
       const msgRecallResultText = (result) => {
+        if (result?.recall_authorization_missing === true) return '，未确认本群撤回权限，已跳过撤回';
         const summary = result?.recall_summary;
         if (!summary || !['selected','succeeded','failed','skipped'].every((key) => Number.isSafeInteger(summary[key]) && summary[key] >= 0)) {
           return result?.recall_incomplete === true ? '，消息撤回未完成，请刷新确认' : '';
@@ -6847,7 +6848,7 @@
         const roles = [row.dataset.msgRole, msgState.profiles[uid]?.role, msgState.profiles[uid]?.member_role]
           .map((role) => normalizeMsgMemberRole(role) || String(role || '').trim().toLowerCase());
         if (row.dataset.msgBot === '1' || msgState.profiles[uid]?.is_bot === true
-          || !roles.includes('member') || roles.some((role) => protectedRoles.includes(role))) return '';
+          || roles.some((role) => protectedRoles.includes(role))) return '';
         return /^[A-Za-z0-9_-]{1,128}$/.test(uid) ? uid : '';
       };
       const kickMsgMember = async (target, row, generation, uid, anchor) => {

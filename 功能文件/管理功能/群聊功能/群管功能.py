@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote, unquote
 
 import aiohttp
@@ -299,6 +299,7 @@ def 解析群踢人参数(event: AstrMessageEvent, 命令文本: str) -> dict[st
     if not isinstance(提及列表, (list, tuple)):
         提及列表 = 读取字段(原消息, "mentions")
     已验证提及 = {用户: 用户 for 用户 in 目标}
+    受保护提及 = set()
     if isinstance(提及列表, (list, tuple)):
         for 提及 in 提及列表:
             if 读取字段(提及, "scope") == "all":
@@ -310,6 +311,9 @@ def 解析群踢人参数(event: AstrMessageEvent, 命令文本: str) -> dict[st
                 continue
             if not 用户:
                 continue
+            if (读取字段(提及, "bot") is True or 读取字段(提及, "is_bot") is True
+                    or 读取字段(提及, "member_role") in ("owner", "admin")):
+                受保护提及.add(用户)
             目标.append(用户)
             已验证提及[用户] = 用户
             if 标签:
@@ -324,13 +328,11 @@ def 解析群踢人参数(event: AstrMessageEvent, 命令文本: str) -> dict[st
     命令 = _踢人提及标记.sub(去除已验证提及, 文本).strip()
     if 命令 not in {"踢", "踢了"}:
         return None
-    return {
-        "command": 命令,
-        "targets": 去重保序([
-            已验证提及[用户] for 用户 in 目标
-            if 用户 not in 忽略用户 and 已验证提及[用户] not in 忽略用户
-        ]),
-    }
+    成员列表 = 去重保序([
+        已验证提及[用户] for 用户 in 目标
+        if 用户 not in 忽略用户 and 已验证提及[用户] not in 忽略用户
+    ])
+    return {"command": 命令, "targets": 成员列表, "protected": not 受保护提及.isdisjoint(成员列表)}
 
 
 async def 处理群踢人(event: AstrMessageEvent, 命令文本: str, 配置: Any) -> str | None:
@@ -345,6 +347,8 @@ async def 处理群踢人(event: AstrMessageEvent, 命令文本: str, 配置: An
     目标 = 参数["targets"]
     if not 目标:
         return "成员移除失败：请@要移除的成员"
+    if 参数.get("protected"):
+        return "成员移除失败：不能移除群主、管理员或机器人"
     if len(目标) > 20:
         return "成员移除失败：单次最多20人"
     try:
@@ -364,7 +368,11 @@ async def 处理群踢人(event: AstrMessageEvent, 命令文本: str, 配置: An
     if 结果.get("reason") == "group_permission":
         return "成员移除失败：请群主开启移除成员权限"
     if 结果.get("reason") == "api_permission":
+        if 结果.get("code") == 40103011:
+            return "成员移除失败：请在 QQ 机器人 Web 管理端开启移除群成员权限"
         return "成员移除失败：当前操作未获授权"
+    if 结果.get("reason") == "target_protected":
+        return "成员移除失败：不能移除群主、管理员或机器人"
     if 结果.get("reason") == "remove_unconfirmed":
         return "成员移除结果未确认，请查看群成员"
     return "成员移除失败，请稍后再试"
@@ -1103,11 +1111,8 @@ async def 获取QQ官方群操作身份(
         编号 = 数据.get("member_openid") if isinstance(数据, dict) else None
         if not 角色 or not isinstance(编号, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", 编号):
             raise QQ官方群操作错误("identity_unknown")
-        群主授权 = {项["permission"]: 项["group_authorized"]
-                   for 项 in 消息记录._规范群管理员权限(数据.get("admin_permissions"))}
         身份 = {"appid": appid, "group_id": 群号, "http": http, "token": http._token,
-                "bot_openid": 编号, "bot_role": 角色, "checked_at": time.monotonic(), "database_key": 数据库键,
-                "remove_member_authorized": 群主授权.get("remove_member")}
+                "bot_openid": 编号, "bot_role": 角色, "checked_at": time.monotonic(), "database_key": 数据库键}
         现在 = time.monotonic()
         for 键, 缓存 in list(QQ官方机器人权限缓存.items()):
             if 现在 - 缓存[0] >= QQ官方机器人权限缓存秒数:
@@ -1143,7 +1148,7 @@ def 校验QQ官方群操作权限(身份: dict, 操作: str, *, 自身消息: bo
     if 操作 in {"recall", "mute", "unmute"} and not (操作 == "recall" and 自身消息):
         if 机器人角色 not in {"owner", "admin"}:
             raise QQ官方群操作错误("bot_not_admin")
-    if 操作 in {"recall", "mute", "remove"} and not (操作 == "recall" and 自身消息):
+    if 操作 in {"recall", "mute"} and not (操作 == "recall" and 自身消息):
         if not 身份.get("member_openid") or 身份.get("member_role") not in {"owner", "admin", "member"} or type(身份.get("member_bot")) is not bool:
             raise QQ官方群操作错误("identity_unknown")
         if 身份["member_role"] != "member" or 身份["member_bot"]:
@@ -1965,7 +1970,34 @@ class QQ官方撤回错误(RuntimeError):
         self.code = code
 
 
-async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = "", *, 权限上下文: dict | None = None) -> bool:
+class 移除联动撤回范围(NamedTuple):
+    """QQ 已确认移除后，仅允许本批服务端选中的消息。不能用于普通撤回或禁言。"""
+    appid: str
+    群号: str
+    客户端: Any
+    令牌: Any
+    数据库键: str
+    授权: object
+    消息编号: frozenset[str]
+    创建时间: float
+
+
+def _校验消息撤回范围(bot: Any, 群号: str, 编号: str, 范围: Any) -> None:
+    if not isinstance(范围, 移除联动撤回范围):
+        _校验QQ官方固定权限(bot, 群号, 范围, "recall")
+        return
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+
+    appid, http = _QQ官方操作通道(bot, 群号)
+    if (appid != 范围.appid or 群号 != 范围.群号 or 编号 not in 范围.消息编号
+            or http is not 范围.客户端 or http._token is not 范围.令牌
+            or not 0 <= time.monotonic() - 范围.创建时间 <= 120
+            or 消息记录._群成员状态上下文()[1] != 范围.数据库键 or 范围.授权 is None
+            or 消息记录.读取联动撤回授权(http, 群号, appid, 范围.数据库键) is not 范围.授权):
+        raise QQ官方群操作错误("scope_mismatch")
+
+
+async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = "", *, 权限上下文: dict | 移除联动撤回范围 | None = None) -> bool:
     """复用官方认证会话；只按明确 HTTP 响应确认，不自动重放 DELETE。"""
     群号文本 = str(群号 or "").strip()
     消息编号文本 = str(消息编号 or "").strip()
@@ -1979,9 +2011,9 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
     http客户端 = getattr(api, "_http", None) if api is not None else None
     if http客户端 is None:
         raise RuntimeError("当前 bot 没有 QQ 官方 HTTP 客户端")
-    _校验QQ官方固定权限(bot, 群号文本, 权限上下文, "recall")
+    _校验消息撤回范围(bot, 群号文本, 消息编号文本, 权限上下文)
     await http客户端.check_session()
-    _校验QQ官方固定权限(bot, 群号文本, 权限上下文, "recall")
+    _校验消息撤回范围(bot, 群号文本, 消息编号文本, 权限上下文)
     请求头 = dict(getattr(http客户端, "_headers", {}) or {})
     if not str(请求头.get("Authorization", "")).startswith("QQBot "):
         raise QQ官方撤回错误("authentication_missing")
@@ -2004,7 +2036,7 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
             connector=http客户端._session.connector, connector_owner=False,
         ) as 撤回会话:
             撤回会话._retry_connection = False
-            _校验QQ官方固定权限(bot, 群号文本, 权限上下文, "recall")
+            _校验消息撤回范围(bot, 群号文本, 消息编号文本, 权限上下文)
             async with 撤回会话.request(
                 "DELETE", 地址, headers=请求头,
                 timeout=aiohttp.ClientTimeout(total=20), allow_redirects=False,

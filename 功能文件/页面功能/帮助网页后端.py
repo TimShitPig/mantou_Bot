@@ -5759,24 +5759,48 @@ async def _调用群设置业务(
                 "remove_unconfirmed": "成员移除结果未确认，请刷新成员列表",
                 "operation_unconfirmed": "黑名单操作结果未确认，请刷新黑名单",
                 "identity_unknown": "群成员身份未确认，请刷新资料后重试",
-                "target_protected": "群主、管理员和机器人不能执行此成员操作",
+                "target_protected": "不能移除群主、管理员或机器人",
                 "bot_not_admin": "机器人不是该群管理员，无法执行此操作",
                 "scope_mismatch": "群聊与机器人身份不匹配，请刷新资料后重试",
             }.get(原因, 失败提示) if isinstance(原因, str) else 失败提示
             错误码 = 结果.get("code")
-            if 函数名 == "批量移除群成员" and 原因 == "identity_unknown":
-                受控提示 = 群聊设置.群身份查询提示(结果.get("stage"), 结果.get("diagnostics"))
-            elif 函数名 == "获取群成员信息" and isinstance(结果.get("diagnostics"), dict):
-                受控提示 = 群聊设置.群身份查询提示("member_info", 结果["diagnostics"])
+            if 函数名 == "获取群成员信息" and isinstance(结果.get("diagnostics"), dict):
+                受控提示 = 群聊设置.群成员资料失败提示(结果["diagnostics"])
+            elif 函数名 == "批量移除群成员" and 原因 == "remove_unconfirmed":
+                受控提示 = "成员移除结果未确认，请先核对群成员，勿重复提交"
+            elif (函数名 == "批量移除群成员" and 结果.get("qq_http_status") == 403
+                    and type(错误码) is not int):
+                受控提示 = "QQ 移除接口返回 HTTP 403，未提供业务码，请核对机器人管理端开关和群主授权"
             elif type(错误码) is int:
                 from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方错误说明
                 阶段 = {"获取群公告列表": "group_announces", "获取群成员列表": "group_members", "获取群成员信息": "group_member", "批量移除群成员": "group_remove", "获取群黑名单": "group_blacklist_get", "批量添加群黑名单": "group_blacklist_set", "批量移除群黑名单": "group_blacklist_set"}.get(函数名, "")
                 受控提示 = 获取QQ官方错误说明(错误码, 阶段)
-            logger.warning(
-                "帮助控制台群设置操作失败：阶段=%s，群标识=%s，appid=%s，本地HTTP状态=%s，业务码=%s",
-                函数名, 数据["chat_id"], 数据["appid"], 状态码,
-                错误码 if type(错误码) is int else "none",
-            )
+            if 函数名 == "批量移除群成员":
+                # 单行区分发前拦截、QQ 明确响应和结果未知。绝不记录成员、凭据或响应原文。
+                发前原因 = (
+                    "target_protected", "scope_mismatch", "invalid_batch", "invalid_anchor", "invalid_scope",
+                    "appid_missing", "appid_mismatch", "platform_missing", "http_missing", "sandbox",
+                    "auth_expired", "rate_limited",
+                )
+                请求 = 结果.get("remove_request")
+                if 请求 not in ("responded", "unknown"):
+                    请求 = "not_sent" if 原因 in 发前原因 else "unknown"
+                记录原因 = 原因 if 原因 in (*发前原因, "remove_unconfirmed", "group_permission",
+                                         "api_permission", "upstream_error") else "unknown"
+                上游状态 = 结果.get("qq_http_status")
+                logger.warning(
+                    "帮助控制台群设置操作失败：阶段=批量移除群成员，插件版本=%s，remove_request=%s，"
+                    "reason=%s，本地HTTP状态=%s，QQ_HTTP=%s，业务码=%s，appid=%s，群标识=%s",
+                    控制台版本 or "unknown", 请求, 记录原因,
+                    状态码, 上游状态 if type(上游状态) is int else "none",
+                    错误码 if type(错误码) is int else "none", 数据["appid"], 数据["chat_id"],
+                )
+            else:
+                logger.warning(
+                    "帮助控制台群设置操作失败：阶段=%s，群标识=%s，appid=%s，本地HTTP状态=%s，业务码=%s",
+                    函数名, 数据["chat_id"], 数据["appid"], 状态码,
+                    错误码 if type(错误码) is int else "none",
+                )
             return _群设置响应(
                 {**结果, "ok": False, "error": 受控提示, "message": 受控提示, **_群设置请求范围(数据)},
                 状态码,

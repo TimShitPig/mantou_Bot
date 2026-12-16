@@ -154,7 +154,7 @@ async def _读取移除响应(响应):
     return json.loads(原文)
 
 
-async def _请求(chat_id, appid, http, stage, method, path, *, params=None, body=None, 权限上下文=None, 校验授权=None):
+async def _请求(chat_id, appid, http, stage, method, path, *, params=None, body=None, 校验授权=None):
     # 核心、网页、身份核验及群管在实际发送处共用官方额度。
     请求已提交 = False
     审批操作 = stage.startswith("group_approval_")
@@ -199,12 +199,6 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
             参数["params"] = params
         if body is not None:
             参数["json"] = body
-        if stage == "remove":
-            固定机器人 = SimpleNamespace(api=SimpleNamespace(_http=http))
-            if not isinstance(权限上下文, list) or not 权限上下文:
-                return _错误("identity_unknown", "群成员身份未确认，请刷新资料后重试", 403)
-            for 身份 in 权限上下文:
-                群管功能._校验QQ官方固定权限(固定机器人, chat_id, 身份, "remove")
         if 审批操作 and method != "GET" and (校验授权 is None or not 校验授权()):
             return _错误("scope_mismatch", "群聊或机器人身份已变更，请重新打开设置", 403)
         请求已提交 = True
@@ -212,13 +206,11 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
             状态 = 响应.status
             if 审批操作 and 状态 == 429:
                 return _受控失败(chat_id, appid, stage, 状态)
-            数据 = await _读取移除响应(响应) if stage == "remove" else await 响应.json(content_type=None)
+            数据 = await 响应.json(content_type=None)
         if not isinstance(数据, dict):
             结果 = _受控失败(chat_id, appid, stage, 状态, error_type="invalid_response")
             if 审批操作 and method != "GET" and 200 <= 状态 < 300:
                 return _审批未确认()
-            if stage == "remove" and 200 <= 状态 < 300:
-                return _错误("remove_unconfirmed", "成员移除结果未确认，请刷新成员列表", 502)
             return 结果
         业务码 = _整数错误码(数据)
         if not 200 <= 状态 < 300 or 业务码 is not None:
@@ -243,11 +235,9 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
         if stage == "member" and method == "GET":
             诊断 = _群身份查询诊断(exc)
             结果["diagnostics"] = 诊断
-            结果["message"] = 结果["error"] = 群身份查询提示("member_info", 诊断)
+            结果["message"] = 结果["error"] = 群成员资料失败提示(诊断)
         if 审批操作 and method != "GET" and 请求已提交:
             return _审批未确认()
-        if stage == "remove" and 请求已提交:
-            return _错误("remove_unconfirmed", "成员移除结果未确认，请刷新成员列表", 502)
         return 结果
 
 
@@ -631,10 +621,9 @@ def _批量移除昵称快照(chat_id, appid, member_openids):
         for 成员 in 项目:
             if isinstance(成员, dict) and 成员.get("member_openid") in 目标 and 成员.get("username"):
                 名单.setdefault(成员["member_openid"], 成员["username"])
-    for 标识 in 目标 - 名单.keys():
-        昵称 = 消息记录._读取群缓存昵称(chat_id, 标识, appid, 扫描消息=False)
-        if 昵称:
-            名单[标识] = 昵称
+    缺失 = 目标 - 名单.keys()
+    if 缺失:
+        名单.update(消息记录._批量读取群缓存昵称(chat_id, 缺失, appid, 扫描消息=False))
     return 名单
 
 
@@ -643,11 +632,7 @@ def _群身份查询诊断(异常):
 
     字段 = 提取QQ官方错误字段(异常)
     原因 = 消息记录._群身份失败原因(异常)
-    if isinstance(异常, 群管功能.QQ官方群操作错误):
-        # 本地身份校验的403不是远端HTTP响应。
-        字段 = {"http_status": None, "code": None, "err_code": None}
-        原因 = "identity_unknown"
-    elif 字段["http_status"] == "429":
+    if 字段["http_status"] == "429":
         原因 = "rate_limited"
     elif isinstance(异常, 消息记录._群资料认证冷却中):
         原因 = "auth_cooldown"
@@ -661,28 +646,21 @@ def _群身份查询诊断(异常):
     return 诊断
 
 
-def 群身份查询提示(阶段, 诊断):
-    """页面和移除业务共用固定文案，只接受受控分类、数字码和剩余冷却时间。"""
+def 群成员资料失败提示(诊断):
+    """仅用于独立的群成员资料查询，不参与成员移除。"""
     from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明
 
-    前缀 = {
-        "bot_state": "机器人群内身份未确认，未提交移除", "member": "目标成员身份未确认，未提交移除",
-        "permission_check": "群操作权限未确认，未提交移除", "member_info": "群成员资料读取失败",
-    }.get(阶段)
-    if not 前缀 or not isinstance(诊断, dict):
-        return 前缀 or "群成员身份未确认，未提交移除"
-    接口 = "group_member" if 阶段 in {"member", "member_info"} else "group_bot_state"
     上次 = 诊断.get("last_failure") if 诊断.get("reason") == "query_cooldown" else None
     详情 = 上次 if isinstance(上次, dict) and 上次 else 诊断
     说明 = {
         "timeout": "查询超时", "network": "网络连接中断",
         "query_cooldown": "上次查询失败，正在冷却", "auth_cooldown": "机器人认证暂不可用",
-        "rate_limited": "查询触发频率限制", "identity_unknown": "身份或会话发生变化",
+        "rate_limited": "查询触发频率限制",
         "invalid_json": "返回数据不完整", "invalid_response": "返回的身份资料不完整",
         "response_too_large": "返回数据超出上限",
     }.get(详情.get("reason"))
     if not 说明:
-        说明 = 获取QQ官方异常说明(详情, 接口)
+        说明 = 获取QQ官方异常说明(详情, "group_member")
     if 详情 is not 诊断:
         说明 = "上次查询失败，" + 说明
     剩余 = 诊断.get("retry_after")
@@ -691,90 +669,127 @@ def 群身份查询提示(阶段, 诊断):
         分钟, 秒 = divmod(余数, 60)
         时长 = " ".join(f"{值} {单位}" for 值, 单位 in ((小时, "小时"), (分钟, "分"), (秒, "秒")) if 值)
         说明 += f"，{时长}后可重试"
-    return f"{前缀}。{说明}"
+    return f"群成员资料读取失败。{说明}"
+
+
+def _本地移除保护(chat_id, appid, 目标, 锚点):
+    """仅拦截本群已知的受保护目标或消息身份冲突。缺少成员资料不触发补查。"""
+    群状态 = 消息记录._读取群机器人状态(chat_id, appid)
+    if (群状态.get("appid") == appid and 群状态.get("group_openid") == chat_id
+            and (群状态.get("member_openid") in 目标 or 群状态.get("owner_openid") in 目标)):
+        return "target_protected"
+
+    def 保护(资料):
+        return (资料.get("is_self") is True or 资料.get("is_bot") is True or 资料.get("bot") is True
+                or 消息记录._规范QQ群成员角色(资料.get("member_role")) in {"admin", "owner"}
+                or 消息记录._规范QQ群成员角色(资料.get("role")) in {"admin", "owner"})
+
+    资料表 = 消息记录.成员资料缓存.get(chat_id) or {}
+    for 成员 in 目标:
+        资料 = 资料表.get(成员)
+        if isinstance(资料, dict) and 资料.get("appid") == appid and 保护(资料):
+            return "target_protected"
+    现在 = time.monotonic()
+    for 键, (时间, 页) in _读取缓存.items():
+        if 键[:2] != (appid, chat_id) or 现在 - 时间 >= 30 or not 页.get("ok"):
+            continue
+        if 键[2] not in {"member", "members"}:
+            continue
+        列表 = [页.get("member")] if 键[2] == "member" else 页.get("members", [])
+        if any(isinstance(项, dict) and 项.get("member_openid") in 目标 and 保护(项) for 项 in 列表):
+            return "target_protected"
+    if 锚点 is not None:
+        会话 = 消息记录._读取作用域会话缓存(chat_id, "group", appid) or {}
+        for 记录 in 会话.get("messages") or ():
+            if not isinstance(记录, dict) or 记录.get("message_id") != 锚点:
+                continue
+            if (记录.get("appid") != appid or 记录.get("chat_type") != "group"
+                    or (记录.get("_session") or chat_id) != chat_id or (记录.get("chat_id") or chat_id) != chat_id
+                    or 记录.get("source") != "qq_official" or 记录.get("user_id") not in 目标):
+                return "invalid_anchor"
+            if 保护(记录):
+                return "target_protected"
+    return ""
+
+
+def _移除未确认(状态=None):
+    结果 = _错误("remove_unconfirmed", "成员移除结果未确认，请先核对群成员，勿重复提交", 502)
+    结果.update(stage="remove", remove_request="responded" if 状态 is not None else "unknown", qq_http_status=状态)
+    return 结果
+
+
+async def _提交移除(chat_id, appid, http, 请求体):
+    """只使用已校验的 SDK 会话发送一次官方 POST，绝不通过 SDK 自动重放写入。"""
+    地址 = f"https://api.bot.qq.com/v2/groups/{chat_id}/batch_remove_members"
+    状态 = None
+    try:
+        async with http._session.request(
+            "POST", 地址, headers=dict(http._headers), json=请求体,
+            timeout=aiohttp.ClientTimeout(total=20), allow_redirects=False,
+        ) as 响应:
+            状态 = 响应.status
+            数据 = await _读取移除响应(响应)
+        业务码 = _整数错误码(数据) if isinstance(数据, dict) else None
+    except asyncio.CancelledError:
+        raise
+    except QQ官方限流错误:
+        # 仅在官方发送中间件实际发出请求前抛出。
+        return _错误("rate_limited", "操作过于频繁，请稍后重试", 429)
+    except Exception as 异常:
+        logger.warning("群移除响应未确认：stage=remove, http_status=%s, error_type=%s",
+                       状态 or "unknown", type(异常).__name__)
+        return _移除未确认(状态)
+    if not 200 <= 状态 < 300 or 业务码 is not None:
+        结果 = _受控失败(chat_id, appid, "remove", 状态, 业务码)
+        结果.update(stage="remove", remove_request="responded", qq_http_status=状态)
+        return 结果
+    if not isinstance(数据, dict) or 数据.get("remove_members_result") != "success":
+        return _移除未确认(状态)
+    return {"ok": True, "data": 数据}
 
 
 async def _执行批量移除(chat_id, appid, http, member_openids, add_to_member_blacklist, *, anchor_message_id=None):
     固定数据库键 = 消息记录._群成员状态上下文()[1]
-    请求体 = {"member_openids": list(member_openids)}
+    固定令牌 = getattr(http, "_token", None)
+    member_openids = list(member_openids)
+    请求体 = {"member_openids": member_openids}
     if add_to_member_blacklist:
         请求体["add_to_member_blacklist"] = True
+
+    def 范围有效():
+        return (固定令牌 is not None and getattr(http, "_token", None) is 固定令牌
+                and str(getattr(固定令牌, "app_id", "")) == appid and not getattr(http, "is_sandbox", False)
+                and 消息记录._群成员状态上下文()[1] == 固定数据库键)
+
     async with _群写入锁.setdefault((appid, chat_id), asyncio.Lock()):
-        固定机器人 = SimpleNamespace(api=SimpleNamespace(_http=http))
-        权限快照 = {}
-        固定令牌 = http._token
-        已等待 = False
-
-        async def 查询身份(成员="", 机器人身份=None):
-            # 只有读取身份可以在短暂断线后恢复一次。等待计入原查询时限，绝不重放移除。
-            nonlocal 已等待
-            时限 = getattr(http, "timeout", None)
-            开始 = time.monotonic()
-
-            async def 读取():
-                if (http._token is not 固定令牌 or str(固定令牌.app_id) != appid
-                        or 消息记录._群成员状态上下文()[1] != 固定数据库键):
-                    raise 群管功能.QQ官方群操作错误("scope_mismatch")
-                return await 群管功能.获取QQ官方群操作身份(固定机器人, chat_id, 成员, 机器人身份=机器人身份)
-
-            try:
-                return await 读取()
-            except Exception as 异常:
-                类型 = getattr(异常, "上次原因", "") or 消息记录._群资料临时故障(异常)
-                到期 = getattr(异常, "冷却至", 0) or getattr(异常, "_mantou_group_retry_at", 0)
-                剩余 = 到期 - time.monotonic()
-                if (已等待 or 类型 not in {"timeout", "network"} or not 0 < 剩余 <= 消息记录.群身份短暂失败冷却秒
-                        or not isinstance(时限, (int, float)) or 开始 + 时限 - 到期 < 1):
-                    raise
-                已等待 = True
-                await asyncio.sleep(剩余)
-                return await asyncio.wait_for(读取(), timeout=开始 + 时限 - time.monotonic())
-
-        查询阶段 = "bot_state"
+        if not 范围有效():
+            return _错误("scope_mismatch", "群聊与机器人身份不匹配，请刷新资料后重试", 409)
         try:
-            机器人身份 = await 查询身份()
-            # 只认本次 bot_state 明确的关闭值。缺项不猜测，操作开关最终由 QQ 校验。
-            if 机器人身份.get("remove_member_authorized") is False:
-                return _错误("group_permission", "请群主为机器人开启本群「移除群成员」权限", 403)
-            for 成员 in member_openids:
-                查询阶段 = "member"
-                身份 = await 查询身份(成员, 机器人身份)
-                权限快照[成员] = 群管功能.校验QQ官方群操作权限(身份, "remove")
-            查询阶段 = "permission_check"
-            if 消息记录._群成员状态上下文()[1] != 固定数据库键:
-                return _错误("scope_mismatch", "群聊与机器人身份不匹配，请刷新资料后重试", 409)
-            for 身份 in 权限快照.values():
-                群管功能._校验QQ官方固定权限(固定机器人, chat_id, 身份, "remove")
+            # SDK 仅维护连接和认证。无需 bot_state、成员详情、成员列表或任何查询冷却。
+            await http.check_session()
         except asyncio.CancelledError:
             raise
-        except Exception as 异常:
-            if isinstance(异常, 群管功能.QQ官方群操作错误) and 异常.reason != "identity_unknown":
-                return _错误(异常.reason, 异常.message, 403)
-            诊断 = _群身份查询诊断(异常)
-            原因 = 诊断["reason"]
-            logger.warning(
-                "群移除身份查询失败：stage=%s, reason=%s, error_type=%s, "
-                "http_status=%s, code=%s, err_code=%s, retry_after=%s, last_failure=%s",
-                查询阶段, 原因, type(异常).__name__,
-                诊断["http_status"] or "unknown", 诊断["code"] or "unknown",
-                诊断["err_code"] or "unknown", 诊断["retry_after"],
-                诊断.get("last_failure", "none"),
-            )
-            状态码 = 429 if 原因 == "rate_limited" else 503 if 原因 in {
-                "query_cooldown", "auth_cooldown", "network", "timeout", "upstream",
-            } else 403
-            结果 = _错误("identity_unknown", 群身份查询提示(查询阶段, 诊断), 状态码)
-            结果["stage"] = 查询阶段
-            结果["diagnostics"] = 诊断
-            return 结果
+        except Exception:
+            return _错误("auth_expired", "机器人认证暂不可用，未提交移除", 502)
+        访问令牌 = getattr(固定令牌, "access_token", None)
+        请求头 = getattr(http, "_headers", None) or {}
+        if (not 范围有效() or not isinstance(访问令牌, str) or not 访问令牌.strip()
+                or 请求头.get("Authorization") != "QQBot " + 访问令牌
+                or str(请求头.get("X-Union-Appid") or "") != appid
+                or getattr(getattr(http, "_session", None), "closed", True)):
+            return _错误("scope_mismatch", "群聊与机器人身份不匹配，请刷新资料后重试", 409)
+        保护 = _本地移除保护(chat_id, appid, set(member_openids), anchor_message_id)
+        if 保护 == "invalid_anchor":
+            return _错误(保护, "移除关联的消息与目标成员不一致", 400)
+        if 保护:
+            return _错误(保护, "不能移除群主、管理员或机器人", 403)
         名单 = _批量移除昵称快照(chat_id, appid, member_openids)
         批次 = 消息记录.暂存批量群移除(chat_id, appid, member_openids, 名单)
         已确认 = False
         确认时间 = None
         try:
-            结果 = await _请求(chat_id, appid, http, "remove", "POST", "/v2/groups/%s/batch_remove_members" % chat_id,
-                           body=请求体, 权限上下文=list(权限快照.values()))
-            已确认 = bool(结果["ok"] and 结果["data"].get("remove_members_result") == "success")
+            结果 = await _提交移除(chat_id, appid, http, 请求体)
+            已确认 = 结果["ok"] is True
             if 已确认:
                 确认时间 = time.time()
         finally:
@@ -787,9 +802,10 @@ async def _执行批量移除(chat_id, appid, http, member_openids, add_to_membe
         if not 结果["ok"]:
             return 结果
         数据 = 结果["data"]
-        if not 已确认:
-            return _错误("remove_unconfirmed", "成员移除结果未确认，请刷新成员列表", 502)
-        消息记录.标记群信息待刷新(chat_id, appid)
+        try:
+            消息记录.标记群信息待刷新(chat_id, appid)
+        except Exception as 异常:
+            logger.warning("群移除后标记群资料刷新失败：错误类型=%s", type(异常).__name__)
         失败 = _失败成员(数据, "add_to_member_blacklist_fail_openids", member_openids) if add_to_member_blacklist else []
         黑名单未确认 = 失败 is None
         文案 = "成员已移除"
@@ -797,10 +813,17 @@ async def _执行批量移除(chat_id, appid, http, member_openids, add_to_membe
             文案 += "，加入黑名单结果未确认，请查看黑名单"
         elif 失败:
             文案 += "，部分成员加入黑名单失败"
-        联动结果 = await _移除后撤回消息(
-            chat_id, appid, http, member_openids, 确认时间, 固定数据库键,
-            权限快照=权限快照, anchor_message_id=anchor_message_id,
-        )
+        try:
+            联动结果 = await _移除后撤回消息(
+                chat_id, appid, http, member_openids, 确认时间, 固定数据库键,
+                固定令牌=固定令牌, anchor_message_id=anchor_message_id,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as 异常:
+            # QQ 已确认移除。后续处理失败不能让客户端误以为需要重发移除。
+            logger.warning("群移除联动处理失败：阶段=after_remove，错误类型=%s", type(异常).__name__)
+            联动结果 = {"recall_incomplete": True, "recalled_message_ids": [], "member_state_persisted": False}
         return {"ok": True, "partial": bool(失败) or 黑名单未确认,
                 "member_openids": list(member_openids), "removed_openids": list(member_openids),
                 "add_to_member_blacklist_fail_openids": 失败 or [], "blacklist_unconfirmed": 黑名单未确认,
@@ -808,14 +831,13 @@ async def _执行批量移除(chat_id, appid, http, member_openids, add_to_membe
 
 
 async def _移除后撤回消息(
-    chat_id, appid, http, member_openids, 确认时间, 固定数据库键=None, *, 权限快照=None, anchor_message_id=None,
+    chat_id, appid, http, member_openids, 确认时间, 固定数据库键=None, *, 固定令牌, anchor_message_id=None,
 ):
     """仅在移除已确认后处理本群目标成员；撤回失败不撤销移除结果。"""
     汇总 = {"selected": 0, "succeeded": 0, "failed": 0, "skipped": 0}
     资料 = {}
     已撤回 = []
     待撤回 = []
-    撤回身份 = {}
     标记完成 = True
     标记待持久化 = False
     标记保存失败 = False
@@ -860,7 +882,9 @@ async def _移除后撤回消息(
                     "member_state_version": int(确认时间 * 1_000_000),
                 }
             logger.warning("群移除联动处理失败：阶段=member_state，错误类型=%s", type(异常).__name__)
-    for 成员 in member_openids:
+    # 移除成功不能证明有撤回权限。没有已核验的授权时也不必查询聊天历史。
+    授权 = 消息记录.读取联动撤回授权(http, chat_id, appid, 固定数据库键)
+    for 成员 in member_openids if 授权 is not None else ():
         if not 作用域仍有效():
             查询未完成 = True
             break
@@ -878,19 +902,20 @@ async def _移除后撤回消息(
         if not isinstance(编号列表, list) or any(not isinstance(编号, str) for 编号 in 编号列表):
             查询未完成 = True
             continue
-        for 编号 in list(dict.fromkeys(编号列表))[:40]:
-            待撤回.append(编号)
-            撤回身份[编号] = (权限快照 or {}).get(成员)
+        待撤回.extend(list(dict.fromkeys(编号列表))[:40])
     待撤回 = list(dict.fromkeys(待撤回))
     汇总["selected"] = len(待撤回)
+    范围 = 群管功能.移除联动撤回范围(
+        appid, chat_id, http, 固定令牌, 固定数据库键, 授权, frozenset(待撤回), time.monotonic(),
+    )
+
     async def 撤回一个(编号):
         nonlocal 标记完成, 超时限数
         if not 作用域仍有效() or str(getattr(getattr(http, "_token", None), "app_id", "")) != appid:
             汇总["skipped"] += 1
             return
         try:
-            群管功能._校验QQ官方固定权限(固定机器人, chat_id, 撤回身份.get(编号), "recall")
-            成功 = await 群管功能.使用QQ官方消息撤回(固定机器人, 编号, chat_id, 权限上下文=撤回身份.get(编号))
+            成功 = await 群管功能.使用QQ官方消息撤回(固定机器人, 编号, chat_id, 权限上下文=范围)
         except asyncio.CancelledError:
             raise
         except Exception as 异常:
@@ -936,7 +961,8 @@ async def _移除后撤回消息(
         "member_state_pending": 标记待持久化, "member_state_write_failed": 标记保存失败,
         "member_scope_current": 作用域仍有效(),
         "recall_summary": 汇总, "recalled_message_ids": 已撤回, "recall_expired": 超时限数,
-        "recall_incomplete": 查询未完成 or not 作用域仍有效() or bool(汇总["failed"] or 汇总["skipped"]),
+        "recall_authorization_missing": 授权 is None,
+        "recall_incomplete": 授权 is None or 查询未完成 or not 作用域仍有效() or bool(汇总["failed"] or 汇总["skipped"]),
     }
 
 
