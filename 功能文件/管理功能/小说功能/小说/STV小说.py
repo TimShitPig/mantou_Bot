@@ -55,7 +55,7 @@ _ACCOUNT_QUERY_RETRY_DELAY = 0.5
 _CHAPTER_DOWNLOAD_GATES = globals().get(
     "_CHAPTER_DOWNLOAD_GATES", getattr(_旧协议模块, "_CHAPTER_DOWNLOAD_GATES", {}),
 )
-STV_DOWNLOAD_CONCURRENCY = 200
+STV_DOWNLOAD_CONCURRENCY = 100
 _CHAPTER_DOWNLOAD_ATTEMPTS = 3
 _CHAPTER_DOWNLOAD_MAX_WAIT = 60.0
 _CHAPTER_DOWNLOAD_BUDGET = 120.0
@@ -599,7 +599,7 @@ class STVClient:
 
 
     async def chapter_batch(self, host: str, bookid: str, chapter_ids: list[str]) -> list[dict[str, Any] | None]:
-        """同一会话最多200路读取；切模式或刷新密钥前等待本批请求全部结束。"""
+        """同一会话最多100路读取；切模式或刷新密钥前等待本批请求全部结束。"""
         host, bookid = _identity(host, bookid)
         if not self._chapter_download or not 0 < len(chapter_ids) <= STV_DOWNLOAD_CONCURRENCY:
             raise STVError("invalid_input")
@@ -2970,7 +2970,7 @@ async def 生成STV下载回复流(event: Any, source: str, config: Any = None) 
             contents = []
             selected = []
             failures = 0
-            # 每批最多200章复用同一会话和密钥，批内并发；结果仍按原目录顺序合并。
+            # 每批最多100章复用同一会话和密钥，批内并发；结果仍按原目录顺序合并。
             for offset in range(0, len(chapters), STV_DOWNLOAD_CONCURRENCY):
                 batch = chapters[offset:offset + STV_DOWNLOAD_CONCURRENCY]
                 bodies = await client.chapter_batch(host, number, [str(chapter["cid"]) for chapter in batch])
