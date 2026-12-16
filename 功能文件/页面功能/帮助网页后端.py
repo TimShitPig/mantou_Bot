@@ -92,6 +92,7 @@ _控制台会话存储锁 = globals().get("_控制台会话存储锁") or thread
 _机器人配置请求锁: dict[tuple[int, str], dict[str, Any]] = globals().get("_机器人配置请求锁") or {}
 _少年梦登录请求代次: dict[tuple[int, str], object] = globals().get("_少年梦登录请求代次") or {}
 _聊天清理确认会话: dict[str, dict[str, Any]] = globals().get("_聊天清理确认会话") or {}
+_聊天清理在途预览: dict[tuple[str, str], object] = {}
 _聊天清理执行任务: set[asyncio.Task[Any]] = globals().get("_聊天清理执行任务") or set()
 控制台后台任务: set[asyncio.Task[Any]] = globals().get("控制台后台任务") or set()
 夸克网页扫码会话: dict[str, dict[str, Any]] = globals().get("夸克网页扫码会话") or {}
@@ -1483,6 +1484,9 @@ async def _处理聊天清理预览(request: web.Request) -> web.Response:
         return _控制台错误(400, "请选择要清理的聊天记录")
     appid, 认证 = 获取当前机器人AppID(), 控制台会话认证指纹
     所有者 = hashlib.sha256(_取得请求会话(request).encode()).hexdigest()
+    # 切换范围会取消浏览器请求，但旧的数据库查询仍可能晚于新预览返回。
+    标识, 本次 = (所有者, appid), object()
+    _聊天清理在途预览[标识] = 本次
     try:
         from 功能文件.管理功能.基础功能.消息管理 import 消息记录
         结果 = await 消息记录.准备清理聊天记录(
@@ -1491,6 +1495,8 @@ async def _处理聊天清理预览(request: web.Request) -> web.Response:
         )
         if not _请求已授权(request) or 认证 != 控制台会话认证指纹:
             return _控制台错误(401, "登录状态已更新，请重新登录")
+        if _聊天清理在途预览.get(标识) is not 本次:
+            return _控制台错误(409, "统计范围已变更，请重新统计")
         if not 结果.get("ok"):
             return _控制台错误(409, "读取聊天记录失败，请稍后重试")
         _清理聊天确认令牌()
@@ -1500,7 +1506,8 @@ async def _处理聊天清理预览(request: web.Request) -> web.Response:
         令牌 = secrets.token_urlsafe(32)
         _聊天清理确认会话[令牌] = {"owner": 所有者, "appid": appid, "auth": 认证,
             "expires": time.monotonic() + 120, "preview": 结果}
-        return web.json_response({"ok": True, "clear_token": 令牌, "expires_at": time.time() + 120,
+        签发时间 = time.time()
+        return web.json_response({"ok": True, "clear_token": 令牌, "issued_at": 签发时间, "expires_at": 签发时间 + 120,
             "matched_count": int(结果["count"]),
             **{名: 结果[名] for 名 in ("appid", "scope", "chat_id", "chat_type")},
             "boundary": {名: 结果["boundary"][名] for 名 in ("cutoff_id", "origin", "cutoff_order")},
@@ -1508,6 +1515,9 @@ async def _处理聊天清理预览(request: web.Request) -> web.Response:
     except Exception as exc:
         logger.warning("帮助控制台聊天清理预览失败：错误类型=%s", type(exc).__name__)
         return _控制台错误(409, "读取聊天记录失败，请稍后重试")
+    finally:
+        if _聊天清理在途预览.get(标识) is 本次:
+            _聊天清理在途预览.pop(标识, None)
 
 
 async def _完成聊天记录清理(预览: dict[str, Any]) -> dict[str, Any]:

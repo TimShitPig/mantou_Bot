@@ -804,11 +804,35 @@
         .msg-clear-head h3 { margin:0; color:var(--ink); font-size:18px; }
         .msg-clear-close { width:30px; height:30px; border:0; border-radius:6px; background:transparent; color:var(--muted); font-size:24px; line-height:1; }
         .msg-clear-close:hover { background:var(--hover); }
-        .msg-clear-description { margin:15px 0 20px; color:var(--muted); font-size:13px; line-height:1.8; }
-        .msg-clear-field { display:grid; gap:8px; color:var(--ink); font-size:12px; }
-        .msg-clear-field select { width:100%; min-height:38px; padding:7px 10px; border:1px solid var(--line); border-radius:7px; background:var(--input); color:var(--ink); font:inherit; }
+        #msg-clear-modal .msg-clear-box { width:min(560px,100%); border-radius:22px; }
+        #msg-clear-modal .msg-clear-head { gap:12px; }
+        #msg-clear-modal .msg-clear-head h3 { flex:1; font-size:21px; }
+        .msg-clear-symbol { box-sizing:border-box; width:42px; height:42px; padding:9px; border-radius:14px; color:var(--danger); background:var(--danger-bg); }
+        #msg-clear-close { width:40px; height:40px; border-radius:12px; }
+        .msg-clear-description { margin:16px 0 22px; color:var(--muted); font-size:15px; line-height:1.75; }
+        .msg-clear-field { display:grid; gap:9px; color:var(--ink); font-size:15px; font-weight:600; }
+        .msg-clear-field select { width:100%; min-height:46px; padding:9px 12px; border:1px solid var(--line); border-radius:12px; background:var(--input); color:var(--ink); font:inherit; font-size:16px; font-weight:400; }
+        #msg-clear-target { margin:10px 0 18px; font-size:14px; }
+        #msg-clear-modal .msg-btn { height:auto; min-height:44px; border-radius:12px; padding:8px 15px; font-size:15px; }
+        @media (max-width:440px) {
+          #msg-clear-modal .msg-btn { padding:8px 10px; font-size:14px; }
+          #msg-clear-modal .msg-clear-head h3 { font-size:19px; }
+        }
+        @media (max-height:590px) {
+          #msg-clear-modal .msg-clear-description { margin:10px 0 14px; font-size:14px; line-height:1.6; }
+          #msg-clear-target { margin:8px 0 12px; }
+          #msg-clear-preview { padding:12px; }
+          #msg-clear-modal .msg-clear-actions { margin-top:14px; }
+        }
+        @media (max-width:310px) {
+          #msg-clear-modal .msg-clear-actions { display:grid; grid-template-columns:1fr 1fr; }
+          #msg-clear-modal .msg-clear-actions > span { display:none; }
+          #msg-clear-preview-button { grid-column:1/-1; }
+        }
         .msg-clear-target { margin:10px 0 16px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
-        .msg-clear-preview { min-height:64px; padding:15px; border:1px solid var(--line); border-radius:8px; background:var(--raised); color:var(--ink); font-size:14px; line-height:1.8; }
+        .msg-clear-preview { min-height:72px; padding:15px 18px; border:1px solid var(--line); border-radius:15px; background:var(--raised); color:var(--ink); font-size:15px; line-height:1.65; }
+        .msg-clear-preview strong { display:block; font-size:18px; font-variant-numeric:tabular-nums; }
+        .msg-clear-preview small { display:block; margin-top:4px; color:var(--muted); font-size:14px; }
         .msg-clear-preview.error { color:var(--danger); border-color:var(--danger-line); background:var(--danger-bg); }
         .msg-clear-actions { display:flex; align-items:center; gap:8px; margin-top:22px; }
         .msg-clear-actions > span { flex:1; }
@@ -1340,14 +1364,37 @@
     :root body.messages-workspace .msg-new-messages:hover,:root body.messages-workspace .msg-new-messages:focus-visible { background:var(--primary-soft); }
     :root body.messages-workspace .msg-media img { max-width:180px; max-height:180px; }
     :root body.messages-workspace .msg-video-media video { width:min(240px,80vw); max-height:180px; }
-    :root body.messages-workspace .msg-row { position:relative; gap:12px; margin:0 0 24px; }
+    :root body.messages-workspace .msg-row { position:relative; gap:16px; margin:0 0 24px; }
     :root body.messages-workspace .msg-avatar { width:43.5px; height:43.5px; margin-top:11.25px; }
-    :root body.messages-workspace .msg-bubble-wrap { position:relative; max-width:min(76%,480px); }
-    :root body.messages-workspace .msg-bubble-name { position:relative; top:-1.5px; display:flex; flex-wrap:wrap; align-items:center; gap:3px 6px; max-width:100%; margin-bottom:3px; color:var(--muted); font-size:15px; line-height:1.25; overflow-wrap:anywhere; }
-    :root body.messages-workspace .msg-tags { flex-wrap:wrap; max-width:100%; margin-left:0; }
+    :root body.messages-workspace .msg-bubble-wrap { position:relative; max-width:min(80%,580px); }
+    :root body.messages-workspace .msg-bubble-name { display:flex; flex-wrap:wrap; align-items:center; gap:6px 9px; max-width:100%; margin-bottom:9px; color:var(--muted); font-size:15px; line-height:1.25; overflow-wrap:anywhere; }
+    :root body.messages-workspace .msg-tags { flex-wrap:wrap; gap:5px 7px; max-width:100%; margin-left:0; }
     :root body.messages-workspace .msg-tag { white-space:nowrap; }
     :root body.messages-workspace .msg-bubble { padding:9px 9px 9px 13.5px; border:1px solid var(--msg-bubble-line); border-radius:12px; background:var(--msg-incoming-fill); color:var(--ink); font-size:18px; font-weight:500; line-height:1.4; box-shadow:inset 0 1px 0 #ffffff08; }
     :root body.messages-workspace .msg-row.self .msg-bubble { --msg-link-color:var(--msg-self-link); --msg-link-hover:color-mix(in srgb,var(--msg-self-link) 82%,var(--msg-self-ink)); --msg-action-line:color-mix(in srgb,var(--msg-self-link) 48%,var(--msg-self-inset)); --msg-action-ink:var(--msg-self-link); border-color:var(--msg-self-line); border-radius:12px; background:var(--msg-self-fill); color:var(--msg-self-ink); }
+    .msg-bubble-wrap.has-download { width:clamp(286px,40cqw,360px); }
+    :root body.messages-workspace .msg-row .msg-download-bubble {
+      width:100%; box-sizing:border-box; padding:16px 18px 17px;
+    }
+    .msg-download { display:grid; gap:13px; min-width:0; white-space:normal; }
+    .msg-download-for,.msg-download-done { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:.9em; }
+    .msg-download-for .msg-mention-chip { margin:0; min-width:0; max-width:100%; padding:3px 9px; border-radius:10px; white-space:normal; overflow-wrap:anywhere; }
+    .msg-download-info {
+      display:grid; grid-template-columns:auto minmax(0,1fr); align-items:baseline; gap:8px 16px;
+      line-height:1.55; overflow-wrap:anywhere; white-space:pre-wrap;
+    }
+    .msg-download-info > :nth-child(odd) { font-size:.84em; }
+    .msg-download-info strong { font-size:1.12em; font-weight:700; }
+    .msg-download-done { gap:6px; padding-top:11px; border-top:1px solid; font-weight:550; }
+    :root body.messages-workspace .msg-download-bubble .msg-inline-keyboard { margin-top:13px; }
+    :root body.messages-workspace .msg-download-bubble .msg-inline-keyboard-link {
+      min-height:44px; padding:8px 10px; border-radius:12px; font-size:.95em;
+    }
+    .msg-download-bubble .msg-inline-keyboard-link svg { flex:none; }
+    @media (max-width:760px) {
+      :root body.messages-workspace .msg-row .msg-download-bubble { padding:13px 14px; }
+      .msg-download { gap:11px; }
+    }
     :root body.messages-workspace .msg-inline-link { color:var(--msg-link-color); text-decoration:underline; text-underline-offset:2px; overflow-wrap:anywhere; }
     :root body.messages-workspace .msg-inline-link:hover { color:var(--msg-link-hover); text-decoration:underline; }
     :root body.messages-workspace .msg-inline-link:focus-visible { outline:2px solid currentColor; outline-offset:2px; border-radius:2px; }
@@ -1662,7 +1709,7 @@
         width:44px; height:44px; top:-10px; right:-10px; font-size:17px;
         background:radial-gradient(circle,#142544bb 11px,transparent 12px);
       }
-      :root body.messages-workspace .msg-bubble-name { font-size:13px; }
+      :root body.messages-workspace .msg-bubble-name { margin-bottom:7px; gap:5px 7px; font-size:13px; }
       :root body.messages-workspace .msg-file-card { width:100%; min-height:72px; padding:12px; gap:10px; }
       :root body.messages-workspace .msg-file-info strong { font-size:16px; }
       :root body.messages-workspace .msg-file-info small { font-size:14px; }

@@ -15,7 +15,8 @@ import re
 import time
 import threading
 import unicodedata
-from collections.abc import Mapping
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
 from typing import Any
 
 try:
@@ -226,16 +227,76 @@ def _生成历史作者昵称SQL() -> str:
 
 _历史作者昵称SQL = _生成历史作者昵称SQL()
 
-# 历史页只需要截断后的原始消息用于时间/提及解析和原始数据预览。
-# 显式列出字段避免 SELECT * 搬运未来新增列；正文与媒体字段保持完整。
-# 额外白名单投影保留首项引用摘要，避免长原文在 SQL 截断后成为不完整 JSON。
-_历史查询字段SQL = (
+# 常见消息的原文完整落在预览内，可直接在本地读取作者。
+# 避免每一次翻页都向 MySQL 发送重复的多层 JSON 投影（约 64 KiB）。
+_历史正文列 = (
     "id, 会话标识, 消息类型, appid, message_id, user_id, nickname, content, "
     "timestamp, ts, is_self, source, recalled, media, reference_id, refidx, "
     "avatar, LEFT(raw_message, 4096) AS raw_message, member_role, msg_seq, "
-    f"{_历史引用快照SQL} AS reference_payload, {_历史作者机器人SQL} AS author_is_bot, history_origin, history_order, "
+)
+_摘要正文列 = (
+    "id, 会话标识, 消息类型, appid, message_id, user_id, nickname, LEFT(content,1024) AS content, "
+    f"timestamp, ts, is_self, source, recalled, {_聊天摘要媒体SQL} AS media, reference_id, refidx, avatar, "
+    "CASE WHEN CHAR_LENGTH(raw_message)<=2560 THEN raw_message "
+    "ELSE CONCAT(LEFT(raw_message,2048),RIGHT(raw_message,512)) END AS raw_message, member_role, msg_seq, "
+)
+_原文内作者列 = "NULL AS reference_payload,NULL AS author_is_bot,history_origin,history_order,NULL AS author_nickname"
+_长原文作者列 = (
+    f"{_历史作者机器人SQL} AS author_is_bot, history_origin, history_order, "
     f"{_历史作者昵称SQL} AS author_nickname"
 )
+_历史查询字段SQL = _历史正文列 + f"{_历史引用快照SQL} AS reference_payload, " + _长原文作者列
+
+
+def _短原文作者(原文: str, 用户: str, 读昵称: bool) -> tuple[bool | None, str | None]:
+    """与长原文投影同序，只读取当前作者；空白 username 不回退至旧别名。"""
+    if '"author"' not in 原文 or (not 读昵称 and '"bot"' not in 原文):
+        return None, None
+    try:
+        根 = json.loads(原文)
+    except (ValueError, RecursionError):
+        return None, None
+    if not isinstance(根, dict):
+        return None, None
+    原始 = 根.get("raw_data")
+    机器人 = 昵称 = None
+    for 当前 in (根, 原始, 原始.get("d") if isinstance(原始, dict) else None,
+               根.get("d"), 根.get("data"), 根.get("payload"), 根.get("message")):
+        if not isinstance(当前, dict) or not isinstance(作者 := 当前.get("author"), dict):
+            continue
+        if 机器人 is None and isinstance(作者.get("bot"), bool):
+            机器人 = 作者["bot"]
+        if not 读昵称 or 昵称 is not None:
+            continue
+        if any(isinstance(值, str) and 值 and 值 != 用户 for 值 in (
+            作者.get("user_openid"), 作者.get("id"), 当前.get("user_openid"), 当前.get("user_id"),
+        )):
+            continue
+        值 = 作者.get("username")
+        if 值 is None or 值 == "":
+            值 = next((作者.get(键) for 键 in ("nickname", "user_name", "nick", "name")
+                      if isinstance(作者.get(键), str) and 作者[键]), None)
+        if isinstance(值, str) and 值:
+            昵称 = 值[:255]
+    return 机器人, 昵称
+
+
+def _读取历史投影(游标: Any, 来源: str, 参数: tuple[Any, ...], *, 引用目标: bool = False) -> list[dict[str, Any]]:
+    """完整短消息走轻量查询。含引用或可能被截断时，整页使用原有的白名单投影。"""
+    def 读取(列: str) -> list[Any]:
+        if 引用目标:
+            列 = 列.replace("recalled, media, reference_id", f"recalled, {_聊天摘要媒体SQL} AS media, reference_id")
+        游标.execute(f"SELECT {列} {来源}", 参数)
+        return 游标.fetchall() or []
+
+    行列表 = 读取(_历史正文列 + _原文内作者列)
+    for 行 in 行列表:
+        原文 = str(_行字段(行, 17, "raw_message") or "")
+        if len(原文) >= 4096 or '"msg_elements"' in 原文:
+            # 复用同一组作用域、锚点和 LIMIT，绝不拼接两个时间点的数据。
+            return [_行转记录(项) for 项 in 读取(_历史查询字段SQL)]
+    return [_行转记录(行, 短原文=True) for 行 in 行列表]
+
 
 # 各 VARCHAR 列的最大字符数，写入前按列宽截断，避免 DataError (1406 Data too long)
 _列最大长度: dict[str, int] = {
@@ -1714,17 +1775,20 @@ def _批量读取已存在消息键(
     return 已存在
 
 
-def _清理范围条件(范围: dict[str, Any]) -> tuple[str, tuple[Any, ...]]:
+def _清理范围条件(范围: dict[str, Any], *, 会话索引: bool = False) -> tuple[str, tuple[Any, ...]]:
     应用 = str(范围.get("appid") or "").strip()
     if not re.fullmatch(r"[0-9]{4,32}", 应用) or 范围.get("scope") not in {"chat", "bot"}:
         raise ValueError("invalid_cleanup_scope")
-    条件, 参数 = "BINARY appid=BINARY %s", (应用,)
+    # 普通等值供 MySQL 选择索引，二进制等值继续排除大小写或尾部空格不同的身份。
+    条件, 参数 = "appid=%s AND BINARY appid=BINARY %s", (应用, 应用)
     if 范围["scope"] == "chat":
         类型, 会话 = str(范围.get("chat_type") or ""), str(范围.get("chat_id") or "").strip()
         if 类型 not in {"group", "user"} or not 会话 or len(会话) > 128:
             raise ValueError("invalid_cleanup_chat")
-        条件 += " AND BINARY 消息类型=BINARY %s AND BINARY 会话标识=BINARY %s"
-        参数 += (类型, 会话)
+        类型列, 会话列 = ("chat_type", "conversation_id") if 会话索引 else ("消息类型", "会话标识")
+        条件 += (f" AND {类型列}=%s AND {会话列}=%s"
+               f" AND BINARY {类型列}=BINARY %s AND BINARY {会话列}=BINARY %s")
+        参数 += (类型, 会话, 类型, 会话)
     return 条件, 参数
 
 
@@ -1767,11 +1831,37 @@ def 预览聊天记录清理(范围: dict[str, Any]) -> dict[str, Any] | None:
         return None
     try:
         with 连接.cursor() as 游标:
-            游标.execute(f"SELECT COALESCE(MAX(id),0) AS cutoff_id,COUNT(*) AS message_count "
-                       f"FROM `{消息记录表名}` WHERE {条件} AND NOT "
-                       "(BINARY history_origin=BINARY %s AND history_order>%s)",
-                       (*参数, str(范围.get("origin") or ""), max(0, int(范围.get("cutoff_order") or 0))))
-            行 = 游标.fetchone()
+            来源 = str(范围.get("origin") or "")
+            截止 = max(0, int(范围.get("cutoff_order") or 0))
+            # 会话索引与消息同事务维护。就绪标志、最大主键、总数与越界检查必须在同一个快照。
+            # 越界检查按 (history_origin, history_order) 定位，不逐行扫描消息正文表。
+            索引条件, 索引参数 = _清理范围条件(范围, 会话索引=True)
+            try:
+                游标.execute(
+                    f"SELECT COALESCE(MAX(last_id),0) AS cutoff_id,COALESCE(SUM(message_count),0) AS message_count, "
+                    f"(SELECT state_value FROM `{会话索引状态表名}` WHERE state_key=%s) AS ready, "
+                    f"EXISTS(SELECT 1 FROM `{消息记录表名}` WHERE history_origin=%s AND history_order>%s "
+                    f"AND BINARY history_origin=BINARY %s AND {条件}) AS has_newer "
+                    f"FROM `{会话索引表名}` WHERE {索引条件}",
+                    (会话索引就绪键, 来源, 截止, 来源, *参数, *索引参数),
+                )
+                行 = 游标.fetchone()
+            except Exception as 异常:
+                # 首次升级时摘要表或字段可能尚未创建，其它数据库错误不能被当成零条。
+                if not 异常.args or 异常.args[0] not in (1054, 1146):
+                    raise
+                行 = None
+            if (_行字段(行, 2, "ready") != "ready" or _行字段(行, 3, "has_newer", 默认值=1)
+                    or bool(_行字段(行, 0, "cutoff_id")) != bool(_行字段(行, 1, "message_count"))):
+                # 旧库尚未完成回填，或已有边界后的消息入库，回到原始精确统计。
+                游标.execute(
+                    f"SELECT COALESCE(MAX(id),0) AS cutoff_id,COUNT(*) AS message_count "
+                    f"FROM `{消息记录表名}` WHERE {条件} AND NOT "
+                    "(BINARY history_origin=BINARY %s AND history_order>%s)", (*参数, 来源, 截止),
+                )
+                行 = 游标.fetchone()
+            if not 行:
+                return None
             return {"cutoff_id": int(_行字段(行, 0, "cutoff_id", 默认值=0) or 0),
                     "database_count": int(_行字段(行, 1, "message_count", 默认值=0) or 0)}
     except Exception as 异常:
@@ -1799,11 +1889,7 @@ def 执行聊天记录清理(范围: dict[str, Any]) -> dict[str, Any] | None:
                      max(0, int(范围.get("cutoff_order") or 0))),
                 )
                 删除数 = max(0, int(游标.rowcount or 0))
-                索引条件 = "BINARY appid=BINARY %s"
-                索引参数: tuple[Any, ...] = (范围["appid"],)
-                if 范围["scope"] == "chat":
-                    索引条件 += " AND BINARY chat_type=BINARY %s AND BINARY conversation_id=BINARY %s"
-                    索引参数 += (范围["chat_type"], 范围["chat_id"])
+                索引条件, 索引参数 = _清理范围条件(范围, 会话索引=True)
                 游标.execute(f"DELETE FROM `{会话索引表名}` WHERE {索引条件}", 索引参数)
                 游标.execute(
                     f"INSERT INTO `{会话索引表名}` (appid,chat_type,conversation_id,last_id,last_ts,message_count) "
@@ -1834,6 +1920,10 @@ def 执行聊天记录清理(范围: dict[str, Any]) -> dict[str, Any] | None:
                                ("msg_console_unread", 原键))
             连接.commit()
             登记聊天记录清理边界(范围)
+            if 范围["scope"] == "chat":
+                _丢弃会话预览(范围["appid"], 范围["chat_type"], 范围["chat_id"])
+            else:
+                _丢弃会话预览(范围["appid"], "", "")
             return {"database_deleted_count": 删除数, "conversations": 剩余会话,
                     "remaining_count": sum(项["count"] for 项 in 剩余会话)}
         except Exception as 异常:
@@ -1888,6 +1978,7 @@ def _实际写入消息记录(记录: dict[str, Any]) -> bool:
                         应用,
                     )
                     连接.commit()
+                    _丢弃会话预览(应用, 类型, 会话标识)
                     return True
             参数 = _消息写入参数(记录)
             游标.execute(_消息写入SQL, 参数)
@@ -1937,7 +2028,6 @@ def 批量读取引用消息(
         return []
     try:
         占位符 = ",".join("%s" for _ in 标识列表)
-        字段 = _历史查询字段SQL.replace("recalled, media, reference_id", f"recalled, {_聊天摘要媒体SQL} AS media, reference_id")
         # 两个标识各走自己的索引，避免优化器放弃 index_merge 时扫描整个群。
         # 先按主键去重、限量，再读取原文和媒体；旧库不区分大小写时也要精确核对。
         条件 = (
@@ -1951,12 +2041,11 @@ def 批量读取引用消息(
             for 列, 索引 in (("message_id", "idx_msg_records_session_message"), ("refidx", "idx_msg_records_scope_refidx"))
         ]
         with 连接.cursor() as 游标:
-            游标.execute(
-                f"SELECT {字段} FROM ({' UNION '.join(分支)} ORDER BY id DESC LIMIT 100) AS refs "
+            return _读取历史投影(
+                游标, f"FROM ({' UNION '.join(分支)} ORDER BY id DESC LIMIT 100) AS refs "
                 f"JOIN `{消息记录表名}` USING (id) ORDER BY id DESC",
-                参数 * 2,
+                参数 * 2, 引用目标=True,
             )
-            return [_行转记录(行) for 行 in (游标.fetchall() or [])]
     except Exception as 异常:
         logger.debug("消息记录 MySQL 引用目标读取失败：错误类型=%s", type(异常).__name__)
         return []
@@ -1999,12 +2088,10 @@ def 读取引用定位窗口(
                 比较符, 排序 = ("<", "DESC") if 方向 == "before" else (">", "ASC")
                 边界条件 = f" AND id {比较符} %s" if 边界 else ""
                 邻页参数 = (*参数, 边界, 数量) if 边界 else (*参数, 数量)
-                游标.execute(
-                    f"SELECT {_历史查询字段SQL} FROM `{消息记录表名}` "
-                    f"WHERE {作用域}{边界条件} ORDER BY id {排序} LIMIT %s",
+                return _读取历史投影(
+                    游标, f"FROM `{消息记录表名}` WHERE {作用域}{边界条件} ORDER BY id {排序} LIMIT %s",
                     邻页参数,
                 )
-                return [_行转记录(行) for 行 in (游标.fetchall() or [])]
 
             目标: dict[str, Any] = {}
             if 引用标识:
@@ -2023,13 +2110,10 @@ def 读取引用定位窗口(
                     if not 候选ID:
                         continue
                     占位 = ",".join("%s" for _ in 候选ID)
-                    游标.execute(
-                        f"SELECT {_历史查询字段SQL} FROM `{消息记录表名}` "
-                        f"WHERE {作用域} AND id IN ({占位}) LIMIT 2",
+                    for 记录 in _读取历史投影(
+                        游标, f"FROM `{消息记录表名}` WHERE {作用域} AND id IN ({占位}) LIMIT 2",
                         (*参数, *候选ID),
-                    )
-                    for 行 in 游标.fetchall() or []:
-                        记录 = _行转记录(行)
+                    ):
                         if 引用标识 in {记录.get("message_id"), 记录.get("refidx")}:
                             候选[int(记录["id"])] = 记录
                 身份 = {项.get("message_id") or 项.get("refidx") for 项 in 候选.values()}
@@ -2497,6 +2581,8 @@ def _实际批量写入消息(记录列表: list[dict[str, Any]]) -> bool:
                 游标.executemany(_消息写入SQL, 待写入)
                 _同步批量会话索引(游标, 待写入)
         连接.commit()
+        for 会话, 类型, 应用 in {键[:3] for 键 in 已存在}:
+            _丢弃会话预览(应用, 类型, 会话)
         return True
     except Exception as exc:
         try:
@@ -2730,6 +2816,7 @@ def 读取群成员最近可撤回候选(
                            "is_bot": bool(_行字段(行, 11, "author_is_bot", 默认值=False))})
             if 已修复:
                 连接.commit()
+                _丢弃会话预览(appid, "group", 会话标识)
             return 结果
     except Exception as 异常:
         连接.rollback()
@@ -2841,6 +2928,7 @@ def 读取群成员最近消息(
                     if 包含内容:
                         if 已修复:
                             连接.commit()
+                            _丢弃会话预览(appid, "group", 会话标识)
                         return None
                     continue
                 已撤回 = bool(_行字段(行, 2, "recalled", 默认值=False))
@@ -2864,6 +2952,7 @@ def 读取群成员最近消息(
                         })
             if 已修复:
                 连接.commit()
+                _丢弃会话预览(appid, "group", 会话标识)
             return list(结果.values())
     except Exception as exc:
         try:
@@ -3634,6 +3723,83 @@ def 批量读取最后消息(id列表: list[int]) -> dict[int, dict[str, Any]]:
     return 结果
 
 
+# 缓存只保存归一化的列表预览。历史、未读、好友关系、群资料及备注仍按请求实时读取。
+_预览键 = tuple[str, str, str, str]
+_预览版本 = tuple[int, int, int]
+_会话预览锁 = threading.Lock()
+_会话预览: OrderedDict[_预览键, tuple[_预览版本, float, dict[str, Any] | None]] = OrderedDict()
+_会话预览上限 = 8192
+
+
+def _丢弃会话预览(应用: str, 类型: str, 会话: str) -> None:
+    """同一主键被补写、消息编号修复或清理时，也撤销在途的旧预览。"""
+    if not _会话预览:
+        return
+    # 事务已经提交，切库时即使无法取得旧配置也不能把已成功的写入报告为失败。
+    try:
+        数据库键 = 获取数据库初始化键()
+    except Exception:
+        数据库键 = ""
+    with _会话预览锁:
+        if 数据库键 and 应用 and 类型 and 会话:
+            _会话预览.pop((数据库键, 应用, 类型, 会话), None)
+            return
+        for 键 in list(_会话预览):
+            if ((not 数据库键 or 键[0] == 数据库键) and (not 应用 or 键[1] == 应用)
+                    and (not 类型 or 键[2] == 类型) and (not 会话 or 键[3] == 会话)):
+                _会话预览.pop(键, None)
+
+
+def 批量读取会话预览(
+    范围: dict[tuple[str, str, str], _预览版本],
+    生成预览: Callable[[dict[str, Any]], dict[str, Any]],
+) -> dict[int, dict[str, Any]]:
+    """先核对本次数据库索引中的末条主键、时间和条数，仅补读变化的会话。"""
+    数据库键 = 获取数据库初始化键()
+    现在 = time.monotonic()
+    结果 = {}
+    待读 = {}
+    with _会话预览锁:
+        for 顺位, (作用域, 版本) in enumerate(范围.items()):
+            编号 = 版本[0]
+            if 编号 <= 0:
+                continue
+            键 = (数据库键, *作用域)
+            命中 = _会话预览.get(键)
+            if 命中 and 命中[0] == 版本 and 命中[1] > 现在 and 命中[2] is not None:
+                if 顺位 < _会话预览上限:
+                    _会话预览.move_to_end(键)
+                结果[编号] = 命中[2]
+                continue
+            # 超大列表只缓存排序靠前的预览，尾部仍正常读取。
+            待读[编号] = (键, (版本, 现在, None) if 顺位 < _会话预览上限 else None)
+        # 先把所有命中项移至末尾，再为新会话腾位置，避免新增一条就依次淘汰整页。
+        # 不持锁执行 SQL。按占位对象回填，不能覆盖较新的查询或清理操作。
+        for 键, 占位 in 待读.values():
+            if 占位 is not None:
+                _会话预览[键] = 占位
+                _会话预览.move_to_end(键)
+                if len(_会话预览) > _会话预览上限:
+                    _会话预览.popitem(last=False)
+    if not 待读:
+        return 结果
+    for 编号, 记录 in 批量读取最后消息摘要(list(待读)).items():
+        if 编号 not in 待读:
+            continue
+        键, 占位 = 待读[编号]
+        if (记录.get("appid"), 记录.get("chat_type"), 记录.get("_session")) != 键[1:]:
+            continue
+        预览 = 生成预览(记录)
+        结果[编号] = 预览
+        if 占位 is None:
+            continue
+        with _会话预览锁:
+            if _会话预览.get(键) is 占位:
+                # 分散外部同主键修改的兜底复核，避免数千条记录在一轮同时过期。
+                _会话预览[键] = (占位[0], 现在 + 60 + 编号 % 61, 预览)
+    return 结果
+
+
 def 批量读取最后消息摘要(id列表: list[int]) -> dict[int, dict[str, Any]]:
     """只读取会话列表需要的最后消息字段。
 
@@ -3648,26 +3814,26 @@ def 批量读取最后消息摘要(id列表: list[int]) -> dict[int, dict[str, A
     if 连接 is None:
         return 结果
     try:
-        for 起点 in range(0, len(id列表), 500):
-            分块 = id列表[起点 : 起点 + 500]
-            占位 = ",".join(["%s"] * len(分块))
-            with 连接.cursor() as 游标:
-                # 列顺序必须与 _行转记录 保持一致；列表预览截取前 1024 个字符，
-                # 原文只保留首尾字段（含 QQ timestamp），完整消息仍由历史接口分页读取。
-                游标.execute(
-                    f"SELECT id, 会话标识, 消息类型, appid, message_id, user_id, nickname, "
-                     f"LEFT(content, 1024) AS content, timestamp, ts, is_self, source, recalled, "
-                     f"{_聊天摘要媒体SQL} AS media, reference_id, refidx, avatar, "
-                     f"CASE WHEN CHAR_LENGTH(raw_message) <= 2560 THEN raw_message "
-                     f"ELSE CONCAT(LEFT(raw_message, 2048), RIGHT(raw_message, 512)) END AS raw_message, member_role, msg_seq, "
-                    f"NULL AS reference_payload, {_历史作者机器人SQL} AS author_is_bot, history_origin, history_order, "
-                    f"{_历史作者昵称SQL} AS author_nickname "
-                    f"FROM `{消息记录表名}` WHERE id IN ({占位})",
-                    tuple(分块),
-                )
-                for 行 in 游标.fetchall():
-                    记录 = _行转记录(行)
-                    结果[int(记录.get("id") or 0)] = 记录
+        with 连接.cursor() as 游标:
+            def 读取(编号: list[int], 列: str) -> list[Any]:
+                占位 = ",".join(["%s"] * len(编号))
+                游标.execute(f"SELECT {_摘要正文列}{列} FROM `{消息记录表名}` WHERE id IN ({占位})", tuple(编号))
+                return 游标.fetchall() or []
+
+            # 按主键分块减少随机回表。仅对可能被截断的原文补查完整的作者投影。
+            编号列表 = sorted(set(id列表))
+            for 起点 in range(0, len(编号列表), 500):
+                待补查 = []
+                for 行 in 读取(编号列表[起点 : 起点 + 500], _原文内作者列):
+                    if len(str(_行字段(行, 17, "raw_message") or "")) >= 2560:
+                        待补查.append(int(_行字段(行, 0, "id")))
+                        continue
+                    记录 = _行转记录(行, 短原文=True)
+                    结果[记录["id"]] = 记录
+                if 待补查:
+                    for 行 in 读取(待补查, "NULL AS reference_payload, " + _长原文作者列):
+                        记录 = _行转记录(行)
+                        结果[记录["id"]] = 记录
     except Exception as exc:
         logger.warning("消息记录 MySQL 最后消息摘要补查失败：错误类型=%s", type(exc).__name__)
         if getattr(_数据库线程配置, "严格读取", False):
@@ -3769,14 +3935,23 @@ def 分页读取历史(
             参数列表.append(查询上限)
             # 先按完整作用域选出本页主键，再读取正文、媒体并计算原文 JSON 投影。
             # LIMIT 阻止 MySQL 合并子查询，排序大历史时不搬运整行内容。
-            游标.execute(
-                f"SELECT {_历史查询字段SQL} FROM ("
-                f"SELECT id FROM `{消息记录表名}` WHERE {' AND '.join(条件)} ORDER BY id DESC LIMIT %s"
-                f") AS history_page JOIN `{消息记录表名}` USING (id) ORDER BY id DESC",
-                tuple(参数列表),
-            )
-            行列表 = 游标.fetchall()
-        return [_行转记录(行) for 行 in 行列表]
+            # 按主键翻页时优先使用可倒序读取的会话索引，避免先按时间扫完整个群再排序。
+            # 按日期查询仍保留时间索引。升级中的旧库可能还没有这两个索引。
+            索引 = "" if before_ts and not before_id else "USE INDEX (idx_msg_records_session_id,idx_msg_records_scope_id) "
+
+            def 读取页(提示: str) -> list[dict[str, Any]]:
+                return _读取历史投影(
+                    游标, f"FROM (SELECT id FROM `{消息记录表名}` {提示}WHERE {' AND '.join(条件)} "
+                    f"ORDER BY id DESC LIMIT %s) AS history_page JOIN `{消息记录表名}` USING (id) ORDER BY id DESC",
+                    tuple(参数列表),
+                )
+
+            try:
+                return 读取页(索引)
+            except Exception as 异常:
+                if not 索引 or not 异常.args or 异常.args[0] != 1176:
+                    raise
+                return 读取页("")
     except Exception as exc:
         logger.warning("消息记录 MySQL 历史分页读取失败：错误类型=%s", type(exc).__name__)
         return []
@@ -4021,7 +4196,7 @@ _消息基础列名 = (
 )
 
 
-def _行转记录(行: Any) -> dict[str, Any]:
+def _行转记录(行: Any, *, 短原文: bool = False) -> dict[str, Any]:
     """MySQL 行转消息记录；兼容元组游标（默认）与字典游标。列顺序见建表语句。"""
     def 取值(索引: int, 默认值: str = "") -> str:
         值 = _行字段(行, 索引, _消息基础列名[索引], 默认值=None)
@@ -4065,10 +4240,15 @@ def _行转记录(行: Any) -> dict[str, Any]:
             引用快照 = None
     if isinstance(引用快照, dict):
         记录["_reference_payload"] = 引用快照
-    作者机器人 = _行字段(行, 21, "author_is_bot", 默认值=None)
+    if 短原文:
+        作者机器人, 作者昵称 = _短原文作者(
+            记录["raw_message"], 记录["user_id"], 记录["chat_type"] == "user" and not 记录["is_self"],
+        )
+    else:
+        作者机器人 = _行字段(行, 21, "author_is_bot", 默认值=None)
+        作者昵称 = _行字段(行, 24, "author_nickname", 默认值=None)
     if isinstance(作者机器人, (bool, int)) and 作者机器人 in (0, 1):
         记录["is_bot"] = bool(作者机器人)
-    作者昵称 = _行字段(行, 24, "author_nickname", 默认值=None)
     if (
         记录["chat_type"] == "user" and not 记录["is_self"] and not 记录.get("is_bot")
         and not 记录["source"].startswith("bot_") and 记录["source"] != "web_panel"

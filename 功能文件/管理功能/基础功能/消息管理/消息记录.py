@@ -3203,8 +3203,10 @@ def _替换消息提及名称(文本: Any, 记录: dict[str, Any], 会话标识:
     原文 = re.sub(r"<@all>", "@全体成员", 原文, flags=re.IGNORECASE)
     if "<@" not in 原文:
         return 原文
-    原始消息 = _解析消息结构(记录.get("raw_message")) if isinstance(记录, dict) else None
-    提及资料 = _提取消息提及资料(原始消息)
+    提及资料 = 记录.get("_preview_mentions") if isinstance(记录, dict) else None
+    if not isinstance(提及资料, dict):
+        原始消息 = _解析消息结构(记录.get("raw_message")) if isinstance(记录, dict) else None
+        提及资料 = _提取消息提及资料(原始消息)
     appid = str(记录.get("appid") or "").strip() if isinstance(记录, dict) else ""
     会话资料 = 成员资料缓存.get(str(会话标识 or "").strip()) or {}
 
@@ -9152,6 +9154,20 @@ def _首屏会话来源(
     return 候选, 省略
 
 
+def _生成会话列表预览(记录: dict[str, Any]) -> dict[str, Any]:
+    """只保留会话列表所需的末条身份、昵称与预览文字，不缓存原始事件或完整媒体。"""
+    _规范化聊天摘要(记录)
+    预览 = {键: 记录[键] for 键 in (
+        "appid", "chat_type", "_session", "id", "_history_db_id", "history_origin", "history_order",
+        "ts", "message_id", "user_id", "is_self", "is_bot", "source", "nickname", "nickname_blank", "avatar",
+    ) if 键 in 记录}
+    文本 = 预览["_preview_text"] = _消息列表摘要(记录)
+    if "<@" in 文本:
+        提及 = _提取消息提及资料(_解析消息结构(记录.get("raw_message")))
+        预览["_preview_mentions"] = {键: 提及[键] for 键 in _提及规则.findall(文本) if 键 in 提及}
+    return 预览
+
+
 def _数据库聚合聊天项(
     过滤: str, 搜索: str, 本地数据: dict[str, Any], 置顶顺序: dict[str, int],
     appid: str | None = None, 页码: int = 1, 每页: int = 0,
@@ -9252,9 +9268,18 @@ def _数据库聚合聊天项(
     摘要表 = {}
     if _消息存储 is not None:
         try:
-            编号 = [int(来源[(项["appid"], 项["chat_type"], 项["chat_id"])][0].get("last_id") or 0) for 项 in 候选]
-            读取摘要 = getattr(_消息存储, "批量读取最后消息摘要", None) or _消息存储.批量读取最后消息
-            摘要表 = 读取摘要([值 for 值 in 编号 if 值 > 0])
+            预览范围 = {}
+            for 项 in 候选:
+                键 = (项["appid"], 项["chat_type"], 项["chat_id"])
+                索引 = 来源[键][0]
+                预览范围[键] = (int(索引.get("last_id") or 0), int(索引.get("last_ts") or 0),
+                              int(索引.get("msg_count") or 0))
+            读取预览 = getattr(_消息存储, "批量读取会话预览", None)
+            if 读取预览:
+                摘要表 = 读取预览(预览范围, _生成会话列表预览)
+            else:
+                读取摘要 = getattr(_消息存储, "批量读取最后消息摘要", None) or _消息存储.批量读取最后消息
+                摘要表 = 读取摘要([值[0] for 值 in 预览范围.values() if 值[0] > 0])
         except Exception as 异常:
             logger.debug("消息记录作用域摘要读取失败：错误类型=%s", type(异常).__name__)
     限定键 = None
@@ -9270,7 +9295,7 @@ def _数据库聚合聊天项(
                    or str(最后.get("_session") or 标识) != 标识):
             # 只保留本作用域索引，拒绝错误摘要，不能因补查结果改变分页边界。
             最后 = {}
-        if 最后:
+        if 最后 and "_preview_text" not in 最后:
             _规范化聊天摘要(最后)
         if 热点最后 and not _引用作用域匹配(热点最后, 标识, 类型, 应用):
             热点最后 = {}
@@ -9295,7 +9320,8 @@ def _数据库聚合聊天项(
             continue
         作用域键 = 项.pop("_scope")
         未读 = _未读待写.get(作用域键, max(int(会话.get("unread") or 0), int(未读表.get(作用域键) or 0)))
-        最后预览 = _替换消息提及名称(_消息列表摘要(最后), 最后, 标识)
+        正文 = 最后["_preview_text"] if "_preview_text" in 最后 else _消息列表摘要(最后)
+        最后预览 = _替换消息提及名称(正文, 最后, 标识)
         聊天项.append({**项, "nickname": 名称,
                     "avatar": 头像 if 类型 == "user" else "", "group_avatar": 头像 if 类型 == "group" else "",
                     **({"nickname_blank": 联系人["nickname_blank"], "nickname_ts": 联系人["nickname_ts"],

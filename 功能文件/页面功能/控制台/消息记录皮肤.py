@@ -101,6 +101,15 @@
     :root body.messages-workspace .composer-mention { color:var(--primary-dark); }
     :root body.messages-workspace .msg-row.self .msg-mention-chip { background:var(--msg-self-inset); color:var(--msg-self-link); }
     :root body.messages-workspace .msg-row.self .msg-mention-marker { color:var(--msg-self-link); }
+    .messages-workspace .msg-download-info > :nth-child(odd),.messages-workspace .msg-download-for { color:var(--msg-self-muted); }
+    .messages-workspace .msg-download-done { border-color:var(--msg-self-line); color:#13735d; }
+    :root[data-theme="dark"] .messages-workspace .msg-download-done { color:#7be5c5; }
+    :root body.messages-workspace .msg-download-bubble .msg-inline-keyboard-link {
+      background:var(--msg-self-inset); border-color:var(--msg-self-line); color:var(--msg-self-link);
+    }
+    :root body.messages-workspace .msg-download-bubble .msg-inline-keyboard-link:hover {
+      background:var(--msg-self-inset-hover); border-color:var(--msg-self-link);
+    }
     :root body.messages-workspace .msg-tag.role.owner { background:var(--msg-owner-fill); color:var(--msg-owner-ink); }
     :root body.messages-workspace .msg-file-card:hover { background:var(--hover); }
     :root body.messages-workspace .msg-row.self .msg-file-card { background:var(--msg-self-inset); }

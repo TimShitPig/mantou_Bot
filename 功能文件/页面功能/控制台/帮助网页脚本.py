@@ -3908,17 +3908,44 @@
           ? `<img class="msg-qq-emoji" src="https://qzonestyle.gtimg.cn/qzone/em/e${part.code}.gif" alt="${esc(part.text)}" title="${esc(part.text)}" width="28" height="28" style="display:inline-block;vertical-align:middle;object-fit:contain" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode(this.alt))">`
           : renderMsgMarkup(part.text, profiles)).join('');
       };
+      const msgButtonUrl = (value) => {
+        if (!value) return '';
+        try {
+          const url = new URL(String(value), location.href);
+          if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url.href;
+        } catch (_) {}
+        return '';
+      };
+      // 只折叠机器人完成通知中能与 QQ 链接按钮逐一核对的备用链接。原消息与复制内容不变。
+      const renderMsgDownload = (content, keyboard, profiles) => {
+        if (!content.includes('已经下载完成') || !Array.isArray(keyboard) || !keyboard.length || keyboard.length > 5) return '';
+        const lines = content.replace(/\r\n?/g, '\n').split('\n').map((line) => line.trim()).filter(Boolean);
+        const mention = /^@*(?:<@!?[A-Za-z0-9_-]{5,128}>|<qqbot-at-user\b[^>]+>)$/i.test(lines[0]) ? lines.shift() : '';
+        if (lines[0] !== '宝宝你的' || !lines[1]?.startsWith('书名：') || !lines[2]?.startsWith('作者：')
+          || lines[3] !== '已经下载完成' || keyboard.some((row) => !Array.isArray(row) || !row.length || row.length > 5)) return '';
+        const buttons = keyboard.flat();
+        if (lines.length !== 4 + buttons.length) return '';
+        for (const [index, button] of buttons.entries()) {
+          const link = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/i.exec(lines[4 + index]);
+          const label = String(button?.label || '').trim();
+          const href = button?.kind === 'link' && msgButtonUrl(button.url);
+          if (!href || !label || label.length > 120 || !link || msgButtonUrl(link[2]) !== href
+            || (link[1] !== label && link[1] !== '打开' + label)) return '';
+        }
+        return `<div class="msg-download">
+          <div class="msg-download-for">${mention ? renderMsgMarkup(mention, profiles) : ''}<span>宝宝你的</span></div>
+          <div class="msg-download-info"><span>书名</span><strong>${esc(lines[1].slice(3))}</strong>
+            <span>作者</span><span>${esc(lines[2].slice(3))}</span></div>
+          <div class="msg-download-done"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor" opacity=".14"/><path d="m7.5 12 3 3 6-6" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2"/></svg>已经下载完成</div>
+        </div>`;
+      };
       const renderMsgKeyboardButtons = (value) => {
         if (!Array.isArray(value)) return '';
         const rows = value.slice(0, 5).map((row) => (Array.isArray(row) ? row : []).slice(0, 5).map((item) => {
           const label = String(item?.label || '').trim();
           if (!label || label.length > 120) return '';
-          let url = '';
           if (item?.kind === 'link') {
-            try {
-              const parsed = new URL(String(item.url || ''), location.href);
-              if (['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password) url = parsed.href;
-            } catch (_) {}
+            const url = msgButtonUrl(item.url);
             if (!url) return '';
             return `<a class="msg-inline-keyboard-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/><path d="M8 12h8"/></svg><span>${esc(label)}</span></a>`;
           }
@@ -5853,7 +5880,7 @@
         const start = () => {
           if (entry !== msgListIntent || appid !== consoleAppid || document.hidden) return;
           const body = JSON.stringify({...msgListParams(appid), page_size:msgFirstListSize});
-          entry.promise = api('message/chats', {method:'POST', botAppid:appid, body, signal:entry.controller.signal});
+          entry.promise = api('message/chats', {method:'POST', botAppid:appid, body, priority:'high', signal:entry.controller.signal});
           entry.promise.catch(() => {}); // 点击后沿用列表的超时、重试和错误处理。
           entry.timer = setTimeout(dropMsgListIntent, 2500);
         };
@@ -5907,7 +5934,9 @@
             const timeout = setTimeout(abort, 18000);
             try {
               return await Promise.race([
-                entry?.promise || api('message/chats', {method:'POST', botAppid:params.appid, body, signal:fetchController.signal}),
+                // 全量列表可能有数千个会话，首屏和用户点开的聊天优先占用浏览器连接。
+                entry?.promise || api('message/chats', {method:'POST', botAppid:params.appid, body,
+                  priority:size ? 'high' : 'low', signal:fetchController.signal}),
                 interrupted,
               ]);
             } catch (error) {
@@ -6056,6 +6085,7 @@
         msgClearState.target = target; msgClearState.previewing = true;
         const generation = msgClearState.generation;
         const controller = new AbortController(); msgClearState.previewAbort = controller;
+        const started = Date.now();
         const output = $('msg-clear-preview'); output.className = 'msg-clear-preview'; output.textContent = '正在统计记录…';
         $('msg-clear-target').textContent = scope === 'chat' ? `当前会话：${target.name}` : `当前机器人：${window.msgBotProfile?.username || target.appid}，包含群聊和私聊。`;
         syncMsgClearControls();
@@ -6064,21 +6094,35 @@
           if (generation !== msgClearState.generation || !msgClearTargetCurrent(target)) return;
           const count = result.matched_count;
           const rawExpiry = result.expires_at;
-          const expiresAt = Number.isFinite(Number(rawExpiry)) ? Number(rawExpiry) * (Number(rawExpiry) < 1e12 ? 1000 : 1) : Date.parse(String(rawExpiry || ''));
+          // 浏览器与服务器的时钟可能不同。按服务端有效期从发起请求起保守计时，兼容旧响应。
+          const serverExpiry = Number.isFinite(Number(rawExpiry)) ? Number(rawExpiry) * (Number(rawExpiry) < 1e12 ? 1000 : 1) : Date.parse(String(rawExpiry || ''));
+          const expiresAt = Number.isFinite(result.issued_at)
+            ? started + Math.min(120000, serverExpiry - result.issued_at * 1000) : serverExpiry;
           if (String(result.appid || '') !== target.appid || result.scope !== scope || (scope === 'chat' && (String(result.chat_id || '') !== target.chat_id || result.chat_type !== target.chat_type))
-            || !Number.isSafeInteger(count) || count < 0 || !result.clear_token || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error('invalid_preview');
+            || !Number.isSafeInteger(count) || count < 0 || typeof result.clear_token !== 'string' || !result.clear_token
+            || !Number.isFinite(expiresAt)) throw new Error('invalid_preview');
+          if (expiresAt <= Date.now()) throw new Error('preview_expired');
           const canConfirm = count > 0 || scope === 'chat';
           msgClearState.token = canConfirm ? String(result.clear_token) : ''; msgClearState.expiresAt = expiresAt;
-          output.textContent = count > 0
-            ? `将清理 ${count.toLocaleString('zh-CN')} 条本机聊天记录。${scope === 'chat' ? '清空后从列表移除此会话，预览后新消息保留。' : '确认后删除本次预览范围内的记录。'}`
-            : scope === 'chat' ? '当前会话没有聊天记录。确认后从列表移除此会话，预览后新消息保留。' : '此范围没有需要清理的记录。';
+          const total = document.createElement('strong');
+          total.textContent = count > 0 ? `将清理 ${count.toLocaleString('zh-CN')} 条记录`
+            : scope === 'chat' ? '当前会话没有聊天记录' : '此范围没有需要清理的记录';
+          const note = document.createElement('small');
+          note.textContent = scope === 'chat' ? '清空后，此会话会从列表中移除。'
+            : count > 0 ? '确认后将删除以上本机记录，无法恢复。' : '';
+          output.replaceChildren(total, ...(note.textContent ? [note] : []));
           if (canConfirm) msgClearState.expiryTimer = setTimeout(() => {
             if (generation !== msgClearState.generation || !msgClearTargetCurrent(target)) return;
             invalidateMsgClearPreview(); output.textContent = '预览已过期，请重新统计后确认。'; syncMsgClearControls();
           }, Math.max(0, expiresAt - Date.now()));
         } catch (error) {
           if (generation !== msgClearState.generation || !msgClearTargetCurrent(target) || error.name === 'AbortError') return;
-          output.className = 'msg-clear-preview error'; output.textContent = '记录统计未完成，请重新统计后再确认。';
+          output.className = 'msg-clear-preview error';
+          output.textContent = error.message === 'preview_expired' ? '统计结果已过期，请重新统计。'
+            : error.status === 401 ? '登录已过期，请重新登录后统计。'
+            : error.status === 403 ? '请从馒头控制台打开清理窗口。'
+            : error.status === 409 ? '记录暂时无法读取，请检查机器人和数据库连接后重新统计。'
+            : '记录统计未完成，请重新统计后再确认。';
           if (error.status === 401) showAuthError(error);
         } finally {
           if (generation === msgClearState.generation && msgClearTargetCurrent(target)) { msgClearState.previewing = false; msgClearState.previewAbort = null; syncMsgClearControls(); }
@@ -9228,7 +9272,8 @@
           if (mediaTextPosition || segmentedMedia) content = '';
           if (!content && mediaText && !segmentedMedia) content = renderText(mediaText);
           if (!content && !media) content = msgIsWhitespaceOnly(displayContent) ? '（空白消息）' : '（空消息）';
-          const contentHtml = content ? renderMsgMessageContent(m, content, profiles) : '';
+          const download = botMessage && !recalled && !media && renderMsgDownload(content, m.keyboard_buttons, profiles);
+          const contentHtml = download || (content ? renderMsgMessageContent(m, content, profiles) : '');
           const plainContent = plainMsgPreview(displayContent, profiles);
           const isWelcomeMessage = botMessage && msgState.chatType === 'group'
             && /^欢迎\s*@.+?\s+加入本群/.test(plainContent)
@@ -9280,8 +9325,8 @@
               <span class="msg-multi-check"></span>
               <span class="msg-avatar${isMuted ? ' muted' : ''}">${avatarHtml(av, displayNickname || '?', msgState.chatAppid)}</span>
             </span>
-            <div class="msg-bubble-wrap"><div class="msg-bubble-name">${esc(displayNickname)}${tags.length ? `<span class="msg-tags">${tags.join('')}</span>` : ''}</div>
-              <div class="msg-bubble ${recalled ? 'recalled' : ''}">${quote}${segmentedMedia || (hasInlineMediaText ? inlineMediaHtml : `${contentHtml ? `<div class="msg-text-content">${contentHtml}</div>` : ''}${media}`)}${welcomeKeyboardHtml}</div>
+            <div class="msg-bubble-wrap${download ? ' has-download' : ''}"><div class="msg-bubble-name">${esc(displayNickname)}${tags.length ? `<span class="msg-tags">${tags.join('')}</span>` : ''}</div>
+              <div class="msg-bubble ${recalled ? 'recalled' : download ? 'msg-download-bubble' : ''}">${quote}${segmentedMedia || (hasInlineMediaText ? inlineMediaHtml : `${contentHtml ? `<div class="msg-text-content">${contentHtml}</div>` : ''}${media}`)}${welcomeKeyboardHtml}</div>
               ${muteStatusHtml || sendStateHtml ? `<div class="msg-meta">${muteStatusHtml}${sendStateHtml}</div>` : ''}
             </div></div>`});
         });
@@ -9764,7 +9809,7 @@
         msgHistoryPrefetch.clear();
       };
       const requestMsgHistoryPage = (chatId, chatType, appid, beforeId, beforeKey, limit, signal, recalledOnly = msgState.recalledOnly) => api('message/history', {
-        method:'POST', body:JSON.stringify({
+        method:'POST', priority:beforeId || beforeKey ? 'auto' : 'high', body:JSON.stringify({
           chat_id:chatId, chat_type:chatType, appid, before_id:beforeId, limit,
           ...(recalledOnly ? {recalled_only:true, history_window:true} : {}),
           ...(!beforeId && beforeKey ? beforeKey : {}),
