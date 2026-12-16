@@ -690,67 +690,81 @@ def 规范化用户编号(值: Any) -> str:
 
 
 async def 处理数字撤回(event: AstrMessageEvent, 配置: Any = None) -> bool:
-    if not 是QQ官方机器人(event):
+    if not 是否需要撤回消息(event, 获取消息文本(event)):
+        return False
+    卡片类型 = 获取卡片撤回类型(event) or "文本"
+    群号 = 获取群号(event)
+    if not 群号:
+        return False
+    用户 = 获取撤回发送者标识(event)
+    编号 = 获取当前消息编号(event)
+    if type(编号) is int and 编号 > 0:
+        编号 = str(编号)
+    bot = getattr(event, "bot", None)
+    if not 用户 or not isinstance(编号, str) or not re.fullmatch(r"[!-~]{1,512}", 编号) or 是本地系统消息(编号):
+        logger.warning("广告撤回跳过：类型=%s，原因=identity_missing", 卡片类型)
+        return False
+    try:
+        appid, http = _QQ官方操作通道(bot, 群号)
+    except QQ官方群操作错误:
+        logger.warning("广告撤回跳过：类型=%s，原因=scope_mismatch", 卡片类型)
+        return False
+    令牌 = http._token
 
-        return False
-    消息文本 = 获取消息文本(event)
-    if not 是否需要撤回消息(event, 消息文本):
-        logger.debug("撤回检查跳过")
-        return False
+    def 同一事件() -> bool:
+        return (getattr(event, "bot", None) is bot and http._token is 令牌 and str(令牌.app_id) == appid
+                and 获取群号(event) == 群号 and 获取撤回发送者标识(event) == 用户
+                and str(获取当前消息编号(event)) == 编号)
+
     if not await 当前群广告拦截是否开启(event, 配置):
-        logger.debug("广告撤回跳过：当前 QQ 官方群已关闭广告拦截")
+        logger.debug("广告撤回跳过：类型=%s，原因=disabled", 卡片类型)
         return False
-    去重键 = await 开始数字撤回去重(event)
-    if 去重键 == "":
-        logger.info(
-            "数字撤回去重跳过：消息正在处理或已处理，group_id=%s, message_id=%s",
-            获取群号(event),
-            获取当前消息编号(event),
-        )
+    去重键 = await 开始消息撤回去重(群号, 编号, appid)
+    if not 去重键:
         return False
-
     撤回成功 = False
     撤回已提交 = False
     try:
-        if await 是否发送者为QQ群主或管理员(event):
-            logger.info(
-                "数字撤回跳过：QQ群主/管理员消息不撤回，"
-                f"group_id={获取群号(event)}, user_id={获取发送者QQ(event)}"
-            )
+        try:
+            if not 同一事件():
+                raise QQ官方群操作错误("scope_mismatch")
+            身份 = await _获取广告撤回身份(event, 群号, 用户, 编号)
+        except asyncio.CancelledError:
+            raise
+        except QQ官方群操作错误 as exc:
+            logger.info("广告撤回跳过：类型=%s，原因=%s", 卡片类型, exc.reason)
             return False
-        bot = getattr(event, "bot", None)
-        群号 = 获取群号(event)
-        if bot is None or not await QQ官方机器人具备群管权限(bot, 群号):
-            logger.info("撤回跳过：QQ官方机器人不是群管理员，group_id=%s", 群号)
+        except Exception as exc:
+            logger.warning("广告撤回身份核验失败：类型=%s，错误类型=%s，业务码=%s",
+                           卡片类型, type(exc).__name__, 获取QQ官方撤回错误码(exc))
             return False
-        卡片类型 = 获取卡片撤回类型(event)
-        if 卡片类型:
-            logger.debug(f"卡片撤回规则命中：类型={卡片类型}")
         撤回已提交 = True
-        撤回成功 = await 尝试撤回当前消息(event)
+        撤回成功 = await 尝试撤回指定群消息(bot, 群号, 编号, 权限上下文=身份)
         if 撤回成功:
+            # 在途期间如换群、换号或清理了记录，不把已完成的撤回联动到新作用域。
+            if not 同一事件():
+                return True
+            try:
+                _校验消息撤回范围(bot, 群号, 编号, 身份)
+            except QQ官方群操作错误:
+                return True
             触发次数 = await 记录撤回触发(event)
             if 触发次数:
                 禁言秒数 = 计算广告撤回禁言秒数(触发次数)
-                禁言成功 = await 尝试广告撤回禁言(event, 禁言秒数, 触发次数)
-                if 禁言成功:
+                # 名片事件的撤回范围不能用于禁言。禁言仍须独立核验机器人和目标成员。
+                禁言身份 = 身份 if isinstance(身份, dict) else None
+                if await 尝试广告撤回禁言(event, 禁言秒数, 触发次数, 权限上下文=禁言身份):
                     await 发送撤回广告提醒(event)
-        await 尝试撤回广告历史消息(event)
+        await 尝试撤回广告历史消息(event, 权限上下文=身份)
         return 撤回成功
     finally:
         await 结束数字撤回去重(去重键, 撤回成功, 已提交=撤回已提交)
 
 
-async def 开始数字撤回去重(event: AstrMessageEvent) -> str | None:
-    return await 开始消息撤回去重(获取群号(event), 获取当前消息编号(event))
-
-
-async def 开始消息撤回去重(群号: str, 消息编号: Any) -> str | None:
-    消息编号 = str(消息编号 or "").strip()
+async def 开始消息撤回去重(群号: str, 消息编号: str, appid: str) -> str | None:
     if not 消息编号:
         return None
-    群号 = str(群号 or "").strip()
-    去重键 = f"{群号}:{消息编号}"
+    去重键 = f"{appid}:{群号}:{消息编号}"
 
     global 数字撤回处理锁
     if 数字撤回处理锁 is None:
@@ -760,7 +774,9 @@ async def 开始消息撤回去重(群号: str, 消息编号: Any) -> str | None
         for 键, 时间戳 in list(数字撤回完成时间.items()):
             if 当前时间 - 时间戳 >= 数字撤回去重缓存秒数:
                 数字撤回完成时间.pop(键, None)
-        if 去重键 in 数字撤回处理中 or 去重键 in 数字撤回完成时间:
+        # 同进程升级还可能有旧版的在途操作或结果未知的请求，保留原防重时限。
+        旧键 = f"{群号}:{消息编号}"
+        if any(键 in 数字撤回处理中 or 键 in 数字撤回完成时间 for 键 in (去重键, 旧键)):
             return ""
         数字撤回处理中.add(去重键)
     return 去重键
@@ -892,19 +908,22 @@ def 记录消息段成员映射(消息: Any, 群号: str) -> None:
 
 
 
-async def 尝试广告撤回禁言(event: AstrMessageEvent, 秒数: int, 触发次数: int) -> bool:
+async def 尝试广告撤回禁言(
+    event: AstrMessageEvent, 秒数: int, 触发次数: int, *, 权限上下文: dict | None,
+) -> bool:
     群号 = 获取群号(event)
     用户标识 = 获取撤回发送者标识(event)
     bot = getattr(event, "bot", None)
     if not 群号 or not 用户标识 or bot is None:
         return False
     try:
-        await 使用QQ官方成员禁言接口(bot, 群号, 用户标识, 秒数, "add", 权限上下文=getattr(event, "_mantou_group_permission", None))
+        await 使用QQ官方成员禁言接口(bot, 群号, 用户标识, 秒数, "add", 权限上下文=权限上下文)
         return True
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        logger.warning("广告撤回自动禁言失败：count=%s, error_type=%s, attempts=1", 触发次数, type(exc).__name__)
+        logger.warning("广告消息已撤回，自动禁言未确认：count=%s, error_type=%s, code=%s",
+                       触发次数, type(exc).__name__, 获取QQ官方撤回错误码(exc))
         return False
 
 
@@ -965,21 +984,58 @@ async def 发送撤回广告提醒(event: AstrMessageEvent) -> bool:
         return False
 
 
-async def 是否发送者为QQ群主或管理员(event: AstrMessageEvent) -> bool:
-    if not 是QQ官方机器人(event):
-        return False
+def _当前官方名片原文(event: AstrMessageEvent) -> dict | None:
+    """AstrBot 的 PatchedGroupMessage._User 不保留 member_role，原始作者在 raw_data 中。"""
+    原始 = 读取字段(读取字段(event, "message_obj"), "raw_message")
+    负载 = 读取字段(原始, "raw_data")
+    if 负载 is None:
+        负载 = 原始
+    if not isinstance(负载, dict) or not _是官方名片负载(负载):
+        return None
+    return 负载
+
+
+async def _获取广告撤回身份(event: AstrMessageEvent, 群号: str, 用户: str, 编号: str) -> dict | 已核验群消息撤回范围:
+    """名片优先核对当前官方事件的真实发送者。缺少身份字段时仍走原有的官方身份查询。"""
     if 是QQ群管理角色(提取事件发送者群角色(event)):
-        return True
-    try:
-        身份 = await 获取QQ官方群操作身份(getattr(event, "bot", None), 获取群号(event), 获取撤回发送者标识(event))
-        身份 = 校验QQ官方群操作权限(身份, "recall")
-        event._mantou_group_permission = 身份
-        return False
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        logger.info("QQ官方群管理身份检查：result=protected, error_type=%s", type(exc).__name__)
-        return True
+        raise QQ官方群操作错误("target_protected")
+    bot = getattr(event, "bot", None)
+    appid, http = _QQ官方操作通道(bot, 群号)
+    名片 = _当前官方名片原文(event)
+    if 名片 is not None:
+        作者 = 名片.get("author")
+        角色 = 读取字段(作者, "member_role")
+        机器人 = 读取字段(作者, "bot")
+        if 是QQ群管理角色(角色) or 机器人 is True or 读取字段(作者, "is_you") is True:
+            raise QQ官方群操作错误("target_protected")
+        成员 = 读取字段(作者, "member_openid")
+        原始 = 读取字段(读取字段(event, "message_obj"), "raw_message")
+        事件通道 = 读取字段(读取字段(原始, "_api"), "_http")
+        if (名片.get("group_openid") not in (None, "", 群号) or 名片.get("id") not in (None, "", 编号)
+                or 名片.get("group_id") not in (None, "", 群号)
+                or any(str(名片.get(键, appid)) != appid for 键 in ("appid", "app_id"))
+                or 成员 not in (None, "", 用户)
+                or (callable(getattr(event, "get_sender_id", None)) and event.get_sender_id() not in ("", 用户))
+                or (事件通道 is not None and 事件通道 is not http)):
+            raise QQ官方群操作错误("scope_mismatch")
+        if (角色 == "member" and 机器人 is False and 成员 == 用户 and 用户
+                and 名片.get("group_openid") == 群号 and 名片.get("id") == 编号):
+            from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+
+            限制 = 消息记录.联动撤回限制(群号, appid)
+            if 限制:
+                raise QQ官方群操作错误(限制)
+            令牌 = http._token
+            数据库键 = 消息记录._群成员状态上下文()[1]
+            清理代次 = 消息记录.群消息清理代次(群号, appid)
+            if getattr(getattr(http, "_session", None), "closed", True):
+                await http.check_session()
+            return 已核验群消息撤回范围(
+                appid, 群号, http, 令牌, 数据库键, http._session, 清理代次,
+                frozenset((编号,)), time.monotonic(), 广告发送者=用户,
+            )
+    身份 = await 获取QQ官方群操作身份(bot, 群号, 用户)
+    return 校验QQ官方群操作权限(身份, "recall")
 
 
 def 提取事件发送者群角色(event: AstrMessageEvent) -> str:
@@ -1029,6 +1085,8 @@ def 提取原始数据发送者角色(原始对象: Any) -> str:
             原始对象 = json.loads(文本)
         except Exception:
             return ""
+    if not isinstance(原始对象, dict):
+        原始对象 = 读取字段(原始对象, "raw_data")
     if not isinstance(原始对象, dict):
         return ""
     for 字段名 in ("author", "d", "data", "event"):
@@ -1281,7 +1339,7 @@ def 历史消息仍需广告撤回(记录: Any, *, 群号: str, 用户标识: st
     if not isinstance(记录, dict) or (
         记录.get("chat_type") != "group" or 记录.get("_session") != 群号
         or 记录.get("user_id") != 用户标识 or 记录.get("appid") != appid
-        or 记录.get("source") != "qq_official" or 记录.get("is_self")
+        or 记录.get("source") != "qq_official" or 记录.get("is_self") or 记录.get("is_bot")
         or 记录.get("member_role") in {"owner", "admin", "群主", "管理员"}
     ):
         return False
@@ -1311,8 +1369,8 @@ def 历史消息仍需广告撤回(记录: Any, *, 群号: str, 用户标识: st
         原用户 = 作者.get("member_openid") or 作者.get("id")
         原应用 = 负载.get("appid", 负载.get("app_id"))
         if (原编号 != 记录.get("message_id") or 原群号 != 群号 or 原用户 != 用户标识
-                or (原应用 is not None and 原应用 != appid)
-                or 作者.get("member_role") != "member" or 作者.get("bot") is True):
+                or 负载.get("group_id", 群号) != 群号 or (原应用 is not None and 原应用 != appid)
+                or 作者.get("member_role") != "member" or 作者.get("bot") is True or 作者.get("is_you") is True):
             continue
         文本 = 负载.get("content")
         文本 = 文本 if isinstance(文本, str) else ""
@@ -1401,6 +1459,15 @@ def 是否群名片消息(event: AstrMessageEvent) -> bool:
     return False
 
 
+def _是官方名片负载(对象: Any) -> bool:
+    消息类型 = 读取字段(对象, "message_type")
+    if not ((type(消息类型) is int and 消息类型 == 3)
+            or (isinstance(消息类型, str) and 消息类型.strip() == "3")):
+        return False
+    卡片 = 读取字段(对象, "ark_data")
+    return isinstance(卡片, dict) and 卡片.get("ark_type") == "contact_card"
+
+
 def 包含QQ官方名片消息(对象: Any) -> bool:
     """只沿同条官方原文及当前消息元素读取明确的 contact_card。"""
     待检查 = [对象]
@@ -1418,12 +1485,8 @@ def 包含QQ官方名片消息(对象: Any) -> bool:
             isinstance(消息类型, str) and 消息类型.strip() == "103"
         ):
             continue
-        if (type(消息类型) is int and 消息类型 == 3) or (
-            isinstance(消息类型, str) and 消息类型.strip() == "3"
-        ):
-            卡片 = 读取字段(当前对象, "ark_data")
-            if isinstance(卡片, dict) and 卡片.get("ark_type") == "contact_card":
-                return True
+        if _是官方名片负载(当前对象):
+            return True
         for 字段名 in ("raw_data", "msg_elements"):
             子对象 = 读取字段(当前对象, 字段名)
             if 子对象 is not None:
@@ -1472,6 +1535,10 @@ def 获取卡片撤回类型(event: AstrMessageEvent) -> str:
 
 
 def 是否At消息(event: AstrMessageEvent) -> bool:
+    名片 = _当前官方名片原文(event)
+    提及 = 名片.get("mentions") if 名片 else None
+    if isinstance(提及, (list, tuple)) and any(读取字段(项, "is_you") is not True for 项 in 提及):
+        return True
     for 文本 in 获取原始文本候选(event):
         去除At机器人文本 = re.sub(r"\[At:qq_official\]", "", 文本)
         if At消息规则.search(去除At机器人文本):
@@ -1728,33 +1795,23 @@ def 获取消息文本(event: AstrMessageEvent) -> str:
     return 候选文本[0] if 候选文本 else ""
 
 
-async def 尝试撤回当前消息(event: AstrMessageEvent) -> bool:
-    if 是否At消息(event):
-        logger.info("数字撤回跳过：普通@消息不撤回（@机器人除外）")
-        return False
-
-    消息编号 = 获取当前消息编号(event)
-    群号 = 获取群号(event)
-    if not 消息编号:
-        logger.warning("数字撤回失败：当前事件缺少 message_id")
-        return False
-
-    bot = getattr(event, "bot", None)
-    if bot is None:
-        logger.warning(f"数字撤回失败：当前事件缺少 bot 实例，message_id={消息编号}")
-        return False
-
-    return await 尝试撤回指定群消息(bot, 群号, str(消息编号), 权限上下文=getattr(event, "_mantou_group_permission", None))
-
-
-async def 尝试撤回指定群消息(bot: Any, 群号: str, 消息编号: str, *, 权限上下文: dict | None = None) -> bool:
-    """只提交同次操作已核实角色的消息，接口最终裁定权限和时限。"""
+async def 尝试撤回指定群消息(
+    bot: Any, 群号: str, 消息编号: str, *, 权限上下文: dict | 已核验群消息撤回范围,
+) -> bool:
+    """只提交同次操作核验过的群消息，QQ 最终裁定权限和时限。"""
     try:
         await 使用QQ官方消息撤回(bot, 消息编号, 群号, 权限上下文=权限上下文)
         try:
             from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
-            appid, _ = _QQ官方操作通道(bot, 群号)
+            appid, http = _QQ官方操作通道(bot, 群号)
+            if isinstance(权限上下文, 已核验群消息撤回范围):
+                if (appid != 权限上下文.appid or http is not 权限上下文.客户端
+                        or 消息记录._群成员状态上下文()[1] != 权限上下文.数据库键
+                        or 消息记录.群消息清理代次(群号, appid) != 权限上下文.清理代次):
+                    return True
+            elif appid != 权限上下文.get("appid") or 消息记录._群成员状态上下文()[1] != 权限上下文.get("database_key"):
+                return True
             await 消息记录.异步标记群消息撤回(群号, 消息编号, appid)
         except Exception as 记录异常:
             logger.debug("自动撤回消息记录标记失败：错误类型=%s", type(记录异常).__name__)
@@ -1769,7 +1826,9 @@ async def 尝试撤回指定群消息(bot: Any, 群号: str, 消息编号: str, 
         return False
 
 
-async def 尝试撤回广告历史消息(event: AstrMessageEvent) -> None:
+async def 尝试撤回广告历史消息(
+    event: AstrMessageEvent, *, 权限上下文: dict | 已核验群消息撤回范围,
+) -> None:
     """只在广告身份/权限检查后调用；包含触发消息在内最多取最近 30 条。"""
     群号 = 获取群号(event)
     用户标识 = 获取撤回发送者标识(event)
@@ -1782,6 +1841,12 @@ async def 尝试撤回广告历史消息(event: AstrMessageEvent) -> None:
     try:
         from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
+        if isinstance(权限上下文, 已核验群消息撤回范围):
+            if 权限上下文.广告发送者 != 用户标识 or 当前消息 not in 权限上下文.消息编号:
+                return
+            _校验消息撤回范围(bot, 群号, 当前消息, 权限上下文)
+        elif 权限上下文.get("member_openid") != 用户标识:
+            return
         消息编号列表 = await 消息记录.获取群成员最近消息编号(
             群号, 用户标识, 当前消息, 广告联动撤回上限,
             appid=appid,
@@ -1794,16 +1859,19 @@ async def 尝试撤回广告历史消息(event: AstrMessageEvent) -> None:
         )
         return
     历史消息 = [编号 for 编号 in 消息编号列表 if 编号 != 当前消息][:广告联动撤回上限 - 1]
+    if isinstance(权限上下文, 已核验群消息撤回范围):
+        # 仅接受服务端窗口中同一成员、原始作者和广告内容均复核通过的记录。
+        权限上下文 = 权限上下文._replace(消息编号=frozenset(历史消息))
     并发限制 = asyncio.Semaphore(3)
 
     async def 撤回一条(编号: str) -> bool | None:
         async with 并发限制:
-            去重键 = await 开始消息撤回去重(群号, 编号)
+            去重键 = await 开始消息撤回去重(群号, 编号, appid)
             if not 去重键:
                 return None
             成功 = False
             try:
-                成功 = await 尝试撤回指定群消息(bot, 群号, 编号, 权限上下文=getattr(event, "_mantou_group_permission", None))
+                成功 = await 尝试撤回指定群消息(bot, 群号, 编号, 权限上下文=权限上下文)
                 return 成功
             finally:
                 await 结束数字撤回去重(去重键, 成功, 已提交=True)
@@ -1971,8 +2039,8 @@ class QQ官方撤回错误(RuntimeError):
         self.code = code
 
 
-class 移除联动撤回范围(NamedTuple):
-    """QQ 已确认移除后，仅允许本批服务端选中的消息。不能用于普通撤回或禁言。"""
+class 已核验群消息撤回范围(NamedTuple):
+    """只允许已核验的官方广告事件或确认移除后选定的本群消息，不授予禁言等权限。"""
     appid: str
     群号: str
     客户端: Any
@@ -1982,10 +2050,11 @@ class 移除联动撤回范围(NamedTuple):
     清理代次: tuple[int, int]
     消息编号: frozenset[str]
     创建时间: float
+    广告发送者: str = ""
 
 
 def _校验消息撤回范围(bot: Any, 群号: str, 编号: str, 范围: Any) -> None:
-    if not isinstance(范围, 移除联动撤回范围):
+    if not isinstance(范围, 已核验群消息撤回范围):
         _校验QQ官方固定权限(bot, 群号, 范围, "recall")
         return
     from 功能文件.管理功能.基础功能.消息管理 import 消息记录
@@ -2004,7 +2073,7 @@ def _校验消息撤回范围(bot: Any, 群号: str, 编号: str, 范围: Any) -
         raise QQ官方群操作错误(限制)
 
 
-async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = "", *, 权限上下文: dict | 移除联动撤回范围 | None = None) -> bool:
+async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = "", *, 权限上下文: dict | 已核验群消息撤回范围 | None = None) -> bool:
     """复用官方认证会话；只按明确 HTTP 响应确认，不自动重放 DELETE。"""
     群号文本 = str(群号 or "").strip()
     消息编号文本 = str(消息编号 or "").strip()
@@ -2044,7 +2113,7 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
         ) as 撤回会话:
             撤回会话._retry_connection = False
             _校验消息撤回范围(bot, 群号文本, 消息编号文本, 权限上下文)
-            if isinstance(权限上下文, 移除联动撤回范围):
+            if isinstance(权限上下文, 已核验群消息撤回范围):
                 # 等待共享 QPS 期间可能换号或续期。仅使用同一认证会话的当前请求头。
                 请求头 = dict(http客户端._headers)
                 访问令牌 = getattr(权限上下文.令牌, "access_token", None)

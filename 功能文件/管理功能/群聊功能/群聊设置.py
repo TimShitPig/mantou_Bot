@@ -943,7 +943,7 @@ async def _移除后撤回消息(
                 break
         限制 = 限制 or 撤回限制()
     汇总["selected"] = len(待撤回)
-    范围 = 群管功能.移除联动撤回范围(
+    范围 = 群管功能.已核验群消息撤回范围(
         appid, chat_id, http, 固定令牌, 固定数据库键, 固定会话, 清理代次, frozenset(待撤回), time.monotonic(),
     )
 
