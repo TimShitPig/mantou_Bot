@@ -74,7 +74,9 @@ from 功能文件.管理功能.基础功能.QQ官方.QQ官方消息发送 import
 群信息轮询检查间隔秒 = 60.0
 群机器人状态命名空间 = "qq_group_membership"
 _群成员移除状态缓存: dict[tuple[str, str, str, str], dict[str, Any]] = globals().get("_群成员移除状态缓存") or {}
-_群消息撤回待同步: dict[tuple[str, str, str, str], float] = globals().get("_群消息撤回待同步") or {}
+_按类型撤回待同步: dict[str, dict[tuple[str, str, str, str], float]] = globals().get("_按类型撤回待同步") or {
+    "group": globals().get("_群消息撤回待同步") or {}, "user": {},
+}
 群资源失效移除来源 = "resource_unavailable_11255_40011028"
 群非成员移除来源 = "bot_not_member_11293_40011026"
 # 实际发送额度统一由 QQ官方频率限制 统计，核心和插件不再各算一份。
@@ -1668,8 +1670,8 @@ def _执行消息持久化批次(项目列表: list[tuple[str, Any]], 配置: An
             撤回键 = (str(数据.get("_session") or ""), _规范消息ID(数据.get("message_id")))
             if 撤回键 in 已撤回消息待同步:
                 数据 = {**数据, "recalled": True}
-            群撤回键 = (数据库键, str(数据.get("appid") or ""), str(数据.get("_session") or ""), _规范消息ID(数据.get("message_id")))
-            if 数据.get("chat_type") == "group" and _群消息撤回标记有效(群撤回键):
+            作用域键 = (数据库键, str(数据.get("appid") or ""), *撤回键)
+            if _撤回标记有效(数据.get("chat_type"), 作用域键):
                 数据 = {**数据, "recalled": True}
             消息列表.append(数据)
         elif 类型 == "user_profile" and isinstance(数据, dict):
@@ -2384,13 +2386,14 @@ def _群成员状态上下文() -> tuple[Any, str]:
     return 快照, _消息存储.获取数据库初始化键(快照)
 
 
-def _群消息撤回标记有效(键: tuple[str, str, str, str]) -> bool:
-    时间 = _群消息撤回待同步.get(键)
+def _撤回标记有效(类型: str, 键: tuple[str, str, str, str]) -> bool:
+    待同步 = _按类型撤回待同步.get(类型, {})
+    时间 = 待同步.get(键)
     if 时间 is None:
         return False
     if time.time() - 时间 < 600:
         return True
-    _群消息撤回待同步.pop(键, None)
+    待同步.pop(键, None)
     return False
 
 
@@ -4756,7 +4759,7 @@ def 记录收到消息(
                     )
         撤回键 = (会话标识, 消息ID)
         _, 当前数据库键 = _群成员状态上下文()
-        if 类型 == "group" and _群消息撤回标记有效((当前数据库键, str(appid or ""), 会话标识, 消息ID)):
+        if _撤回标记有效(类型, (当前数据库键, str(appid or ""), 会话标识, 消息ID)):
             记录["recalled"] = True
         待同步时间 = 已撤回消息待同步.get(撤回键)
         if 待同步时间 is not None:
@@ -6064,8 +6067,12 @@ def _定位群成员撤回锚点(记录列表, 锚点消息ID):
 
 
 def 群消息清理代次(会话标识: str, appid: str) -> tuple[int, int]:
+    return _会话清理代次(会话标识, appid, "group")
+
+
+def _会话清理代次(会话标识: str, appid: str, 类型: str) -> tuple[int, int]:
     return (_聊天记录清理代次.get((appid, "", ""), 0),
-            _聊天记录清理代次.get((appid, "group", 会话标识), 0))
+            _聊天记录清理代次.get((appid, 类型, 会话标识), 0))
 
 
 async def 获取群成员最近可撤回消息编号(
@@ -6176,7 +6183,7 @@ async def 获取群成员最近可撤回消息编号(
     for 记录 in 窗口:
         编号 = 记录.get("_recall_id")
         if (not 编号 or 记录.get("recalled") or 记录.get("is_self") or 记录.get("is_bot") or _规范QQ群成员角色(记录.get("member_role")) in {"owner", "admin"}
-                or _群消息撤回标记有效((数据库键, appid, 会话标识, 编号))):
+                or _撤回标记有效("group", (数据库键, appid, 会话标识, 编号))):
             continue
         if 编号 not in 结果:
             结果.append(编号)
@@ -6184,22 +6191,30 @@ async def 获取群成员最近可撤回消息编号(
 
 
 async def 异步标记群消息撤回(会话标识: str, 消息ID: str, appid: str) -> bool:
-    """仅标记本数据库、本机器人、本群的真实消息；旧两元去重表不参与。"""
+    return await _异步标记会话撤回(会话标识, 消息ID, appid, "group")
+
+
+async def _异步标记会话撤回(会话标识: str, 消息ID: str, appid: str, 类型: str) -> bool:
+    """仅更新本数据库、机器人、会话类型及会话内的真实消息，不写入旧两元同步表。"""
+    if 类型 not in _按类型撤回待同步:
+        return False
     会话标识, 消息ID, appid = (str(值 or "").strip() for 值 in (会话标识, 消息ID, appid))
     if (not 会话标识 or not 消息ID or len(消息ID) > 512 or 是本地系统消息(消息ID)
             or not all(33 <= ord(字符) <= 126 for 字符 in 消息ID) or not re.fullmatch(r"[0-9]{4,32}", appid)):
         return False
     数据库快照, 数据库键 = _群成员状态上下文()
     当前时间 = time.time()
-    for 键, 时间 in list(_群消息撤回待同步.items()):
+    待同步 = _按类型撤回待同步[类型]
+    for 键, 时间 in list(待同步.items()):
         if 当前时间 - 时间 >= 600:
-            _群消息撤回待同步.pop(键, None)
-    _群消息撤回待同步[(数据库键, appid, 会话标识, 消息ID)] = 当前时间
-    会话 = _读取作用域会话缓存(会话标识, "group", appid)
+            待同步.pop(键, None)
+    待同步[(数据库键, appid, 会话标识, 消息ID)] = 当前时间
+    会话 = _读取作用域会话缓存(会话标识, 类型, appid)
     找到 = False
     for 记录 in 会话.get("messages") or ():
-        if (isinstance(记录, dict) and str(记录.get("appid") or "") == appid and 记录.get("chat_type") == "group"
-                and str(记录.get("_session") or 会话标识) == 会话标识 and _规范消息ID(记录.get("message_id")) == 消息ID):
+        if (isinstance(记录, dict) and str(记录.get("appid") or "") == appid and 记录.get("chat_type") == 类型
+                and str(记录.get("_session") or 会话标识) == 会话标识 and str(记录.get("chat_id") or 会话标识) == 会话标识
+                and _规范消息ID(记录.get("message_id")) == 消息ID):
             记录["recalled"] = True
             找到 = True
             _推送消息事件(记录, 会话)
@@ -6207,23 +6222,8 @@ async def 异步标记群消息撤回(会话标识: str, 消息ID: str, appid: s
         return 找到
     async with _数据库写入锁:
         已存 = await _异步执行消息记录同步(_消息存储.执行数据库配置快照操作, 数据库快照,
-            partial(_消息存储.标记群消息撤回, 会话标识, 消息ID, appid))
+            partial(_消息存储.标记作用域消息撤回, 会话标识, 消息ID, appid, 类型))
     return bool(找到 or 已存)
-
-
-async def 异步标记撤回(会话标识: str, 消息ID: str) -> bool:
-    """在事件循环更新展示，数据库写入使用消息专用线程池。"""
-    找到 = 标记撤回(会话标识, 消息ID, 持久化=False)
-    if _消息存储 is None or not _消息数据库已配置():
-        return 找到
-    try:
-        # 已开始的 INSERT 完成后再更新；尚未写入的批次从待同步表合并撤回状态。
-        async with _数据库写入锁:
-            存储已标记 = await _异步执行消息记录同步(_消息存储.标记消息撤回, 会话标识, 消息ID)
-        return bool(找到 or 存储已标记)
-    except Exception as exc:
-        logger.warning("消息撤回状态写入失败：错误类型=%s", type(exc).__name__)
-        return 找到
 
 
 def 标记撤回(会话标识: str, 消息ID: str, *, 持久化: bool = True) -> bool:
@@ -11042,20 +11042,31 @@ async def 发送消息(
     return {"ok": True, "message_id": 响应ID, "message": _图床发送返回记录(记录)}
 
 
-async def _读取群消息操作记录(会话标识: str, 消息ID: str, appid: str) -> dict[str, Any] | None:
+async def _读取撤回操作记录(会话标识: str, 消息ID: str, appid: str, 类型: str) -> dict[str, Any] | None:
     数据库快照, 数据库键 = _群成员状态上下文()
-    会话 = _读取作用域会话缓存(会话标识, "group", appid)
+    会话 = _读取作用域会话缓存(会话标识, 类型, appid)
     候选 = list(会话.get("messages") or [])
     读取 = getattr(_消息存储, "批量读取引用消息", None)
     if callable(读取) and _消息数据库已配置():
-        候选.extend(await _异步执行消息记录同步(_消息存储.执行数据库配置快照操作, 数据库快照, partial(读取, 会话标识, [消息ID], "group", appid)) or [])
+        候选.extend(await _异步执行消息记录同步(_消息存储.执行数据库配置快照操作, 数据库快照, partial(读取, 会话标识, [消息ID], 类型, appid)) or [])
     if _群成员状态上下文()[1] != 数据库键:
         return None
-    匹配 = [项 for 项 in 候选 if isinstance(项, dict) and _引用作用域匹配(项, 会话标识, "group", appid)
+    匹配 = [项 for 项 in 候选 if isinstance(项, dict) and _引用作用域匹配(项, 会话标识, 类型, appid)
+            and str(项.get("chat_id") or 会话标识) == 会话标识
             and _规范消息ID(项.get("message_id")) == 消息ID]
     if not 匹配 or len({(str(项.get("user_id") or ""), 项.get("is_self") is True) for 项 in 匹配}) != 1:
         return None
-    return 匹配[0]
+    if len(消息ID) == 128 and not (
+        匹配[0].get("is_self") is True
+        and (_会话作用域键(会话标识, 类型, appid), 消息ID) in 自己发送消息ID
+    ):
+        # 本次运行的自发消息有完整发送回执。旧库的 128 字符前缀不能直接用于撤回。
+        if 类型 != "group" or _消息存储 is None or any(
+            _消息存储.恢复群消息完整编号(消息ID, 项.get("raw_message"), 会话标识, 项.get("user_id"), appid) != 消息ID
+            for 项 in 匹配
+        ):
+            return None
+    return next((项 for 项 in 匹配 if 项.get("recalled") is True), 匹配[0])
 
 
 async def 撤回消息(
@@ -11064,7 +11075,8 @@ async def 撤回消息(
     会话标识 = str(会话标识 or "").strip()
     消息ID = str(消息ID or "").strip()
     会话类型 = str(类型 or "group").strip().lower()
-    if not 会话标识 or not 消息ID or 会话类型 not in {"group", "user"}:
+    if (会话类型 not in {"group", "user"} or not _OPENID规则.fullmatch(会话标识)
+            or not re.fullmatch(r"[!-~]{1,512}", 消息ID) or 消息ID in {".", ".."}):
         return {"ok": False, "message": "参数无效"}
     if 是本地系统消息(消息ID):
         return {"ok": False, "message": "系统通知不能撤回"}
@@ -11072,39 +11084,86 @@ async def 撤回消息(
     通道 = 获取HTTP通道(平台)
     if 通道 is None:
         return {"ok": False, "message": "QQ官方平台未加载"}
-    _, _http = 通道
+    _, http = 通道
     from 功能文件.管理功能.群聊功能 import 群管功能
-    from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明
+
+    固定数据库键 = _群成员状态上下文()[1]
+    清理代次 = _会话清理代次(会话标识, appid, 会话类型)
+    令牌 = http._token
+    沙箱 = http.is_sandbox
+    bot = _读取字段(平台, "client")
+    撤回键 = (固定数据库键, appid, 会话标识, 消息ID)
+
+    def 校验作用域():
+        if (_群成员状态上下文()[1] != 固定数据库键 or _读取字段(平台, "client") is not bot
+                or _读取字段(_读取字段(bot, "api"), "_http") is not http
+                or http._token is not 令牌 or str(令牌.app_id) != appid or http.is_sandbox != 沙箱):
+            raise 群管功能.QQ官方群操作错误("scope_mismatch")
+        if _会话清理代次(会话标识, appid, 会话类型) != 清理代次:
+            raise 群管功能.QQ官方群操作错误("history_changed")
+
+    阶段 = "message"
     try:
+        记录 = await _读取撤回操作记录(会话标识, 消息ID, appid, 会话类型)
+        校验作用域()
+        if 记录 is None:
+            raise 群管功能.QQ官方群操作错误("message_unknown")
+        自身 = 记录.get("is_self") is True
+        if 会话类型 == "user" and not 自身:
+            return {"ok": False, "message": "只能撤回机器人自己发送的私聊消息"}
+        if 记录.get("recalled") is True or _撤回标记有效(会话类型, 撤回键):
+            return {"ok": True, "message": "消息已撤回"}
         if 会话类型 == "user":
-            from botpy.http import Route
-            await _http.request(Route("DELETE", "/v2/users/{user_openid}/messages/{message_id}", user_openid=会话标识, message_id=消息ID))
-            await 异步标记撤回(会话标识, 消息ID)
+            阶段 = "session"
+            await http.check_session()
+            校验作用域()
+            阶段 = "delete"
+            成功 = await 群管功能._单次请求撤回(http, 会话标识, 消息ID, 群消息=False)
         else:
-            固定数据库键 = _群成员状态上下文()[1]
-            记录 = await _读取群消息操作记录(会话标识, 消息ID, appid)
-            if 记录 is None:
-                raise 群管功能.QQ官方群操作错误("message_unknown")
-            bot = _读取字段(平台, "client")
-            自身 = 记录.get("is_self") is True
             目标 = "" if 自身 else str(记录.get("user_id") or "")
             if not 自身 and not 目标:
                 raise 群管功能.QQ官方群操作错误("identity_unknown")
+            阶段 = "identity"
             身份 = await 群管功能.获取QQ官方群操作身份(bot, 会话标识, 目标)
             身份 = 群管功能.校验QQ官方群操作权限(身份, "recall", 自身消息=自身)
-            if _群成员状态上下文()[1] != 固定数据库键:
-                raise 群管功能.QQ官方群操作错误("scope_mismatch")
-            await 群管功能.使用QQ官方消息撤回(bot, 消息ID, 会话标识, 权限上下文=身份)
-            if _群成员状态上下文()[1] == 固定数据库键:
-                await 异步标记群消息撤回(会话标识, 消息ID, appid)
-        return {"ok": True, "message": "撤回成功"}
+            校验作用域()
+            身份["recall_generation"] = 清理代次
+            阶段 = "delete"
+            成功 = await 群管功能.使用QQ官方消息撤回(bot, 消息ID, 会话标识, 权限上下文=身份)
+        if 成功 is not True:
+            raise 群管功能.QQ官方撤回错误("invalid_response")
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        错误码 = 群管功能.获取QQ官方撤回错误码(exc)
-        logger.warning("消息记录撤回失败：错误类型=%s, http_status=%s, code=%s, reason=%s", type(exc).__name__, getattr(exc, "http_status", "unknown"), 错误码, getattr(exc, "reason", "request_failed"))
-        提示 = exc.message if isinstance(exc, 群管功能.QQ官方群操作错误) else 获取QQ官方异常说明(exc, "user_recall" if 会话类型 == "user" else "group_recall")
+        字段 = 提取QQ官方错误字段(exc)
+        原因 = exc.reason if isinstance(exc, (群管功能.QQ官方群操作错误, 群管功能.QQ官方撤回错误)) else "request_failed"
+        logger.warning("消息记录撤回失败：stage=%s, reason=%s, error_type=%s, http_status=%s, code=%s, err_code=%s",
+                       阶段, 原因, type(exc).__name__, 字段["http_status"], 字段["code"], 字段["err_code"])
+        if isinstance(exc, 群管功能.QQ官方群操作错误):
+            提示 = exc.message
+        elif 阶段 == "identity":
+            from 功能文件.管理功能.群聊功能 import 群聊设置
+
+            提示 = "未提交撤回，" + 群聊设置.群成员资料失败提示(群聊设置._群身份查询诊断(exc))
+        elif 阶段 == "message":
+            提示 = "未能读取消息归属，请刷新消息后重试"
+        elif 阶段 == "session" or 原因 == "authentication_missing":
+            提示 = "未提交撤回，机器人认证暂不可用"
+        elif (原因 in {"request_failed", "connection_error", "request_timeout", "invalid_response", "response_too_large"}
+              or (原因 == "upstream_error" and not 字段["code"] and not 字段["err_code"]
+                  and (not 字段["http_status"] or int(字段["http_status"]) >= 500))):
+            return {"ok": False, "outcome_unknown": True, "message": "撤回结果未确认，请核对 QQ 消息，避免重复操作"}
+        else:
+            提示 = 获取QQ官方异常说明(exc, "user_recall" if 会话类型 == "user" else "group_recall")
         return {"ok": False, "message": 提示}
+
+    # QQ 已明确确认，后续本地状态写入失败不能把它变成可以再次提交的失败。
+    try:
+        校验作用域()
+        await _异步标记会话撤回(会话标识, 消息ID, appid, 会话类型)
+    except Exception as exc:
+        logger.warning("QQ 已确认撤回，本地标记未完成：error_type=%s", type(exc).__name__)
+    return {"ok": True, "message": "撤回成功"}
 
 
 async def 禁言群成员(

@@ -1137,6 +1137,7 @@ class QQ官方群操作错误(RuntimeError):
             "target_protected": "群主、管理员和机器人不能执行此成员操作",
             "identity_unknown": "群成员身份未确认，请刷新资料后重试",
             "message_unknown": "消息归属未确认，请刷新消息后重试",
+            "history_changed": "聊天记录已清理，请重新选择消息",
             "rate_limited": "操作过于频繁，请稍后重试",
         }.get(reason, "群聊与机器人身份不匹配，请刷新资料后重试")
         super().__init__(self.message)
@@ -2056,6 +2057,11 @@ class 已核验群消息撤回范围(NamedTuple):
 def _校验消息撤回范围(bot: Any, 群号: str, 编号: str, 范围: Any) -> None:
     if not isinstance(范围, 已核验群消息撤回范围):
         _校验QQ官方固定权限(bot, 群号, 范围, "recall")
+        if "recall_generation" in 范围:
+            from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+
+            if 消息记录.群消息清理代次(群号, 范围["appid"]) != 范围["recall_generation"]:
+                raise QQ官方群操作错误("history_changed")
         return
     from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
@@ -2090,12 +2096,6 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
     _校验消息撤回范围(bot, 群号文本, 消息编号文本, 权限上下文)
     await http客户端.check_session()
     _校验消息撤回范围(bot, 群号文本, 消息编号文本, 权限上下文)
-    请求头 = dict(getattr(http客户端, "_headers", {}) or {})
-    if not str(请求头.get("Authorization", "")).startswith("QQBot "):
-        raise QQ官方撤回错误("authentication_missing")
-    地址 = "https://api.bot.qq.com/v2/groups/%s/messages/%s" % (
-        quote(群号文本, safe=""), quote(消息编号文本, safe=""),
-    )
     # 官方群消息撤回接口为 10 QPS；网页与广告撤回共用调度，留出间隔余量。
     appid = str(getattr(getattr(http客户端, "_token", None), "app_id", ""))
     调度 = QQ官方撤回调度.setdefault(appid, {"lock": asyncio.Lock(), "last": 0.0})
@@ -2104,6 +2104,22 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
         if 等待秒数 > 0:
             await asyncio.sleep(等待秒数)
         调度["last"] = time.monotonic()
+    _校验消息撤回范围(bot, 群号文本, 消息编号文本, 权限上下文)
+    return await _单次请求撤回(http客户端, 群号文本, 消息编号文本, 群消息=True)
+
+
+async def _单次请求撤回(http客户端: Any, 会话标识: str, 消息编号: str, *, 群消息: bool) -> bool:
+    """调用方已核实消息归属和权限。只借用认证连接池，在发送前复核当前认证头。"""
+    主机 = "sandbox.api.sgroup.qq.com" if http客户端.is_sandbox else "api.bot.qq.com"
+    路径 = "groups" if 群消息 else "users"
+    地址 = f"https://{主机}/v2/{路径}/{quote(会话标识, safe='')}/messages/{quote(消息编号, safe='')}"
+    请求头 = dict(http客户端._headers)
+    令牌 = http客户端._token
+    访问令牌 = getattr(令牌, "access_token", None)
+    if (not isinstance(访问令牌, str) or not 访问令牌.strip()
+            or 请求头.get("Authorization") != "QQBot " + 访问令牌
+            or str(请求头.get("X-Union-Appid") or "") != str(令牌.app_id)):
+        raise QQ官方撤回错误("authentication_missing")
     状态 = None
     try:
         # aiohttp 3.14 默认会重试幂等 DELETE。独立会话借用 SDK 连接池，
@@ -2112,15 +2128,6 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
             connector=http客户端._session.connector, connector_owner=False,
         ) as 撤回会话:
             撤回会话._retry_connection = False
-            _校验消息撤回范围(bot, 群号文本, 消息编号文本, 权限上下文)
-            if isinstance(权限上下文, 已核验群消息撤回范围):
-                # 等待共享 QPS 期间可能换号或续期。仅使用同一认证会话的当前请求头。
-                请求头 = dict(http客户端._headers)
-                访问令牌 = getattr(权限上下文.令牌, "access_token", None)
-                if (not isinstance(访问令牌, str) or not 访问令牌.strip()
-                        or 请求头.get("Authorization") != "QQBot " + 访问令牌
-                        or str(请求头.get("X-Union-Appid") or "") != 权限上下文.appid):
-                    raise QQ官方群操作错误("scope_mismatch")
             async with 撤回会话.request(
                 "DELETE", 地址, headers=请求头,
                 timeout=aiohttp.ClientTimeout(total=20), allow_redirects=False,
@@ -2140,7 +2147,7 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
                     if not isinstance(数据, dict):
                         raise QQ官方撤回错误("invalid_response", 状态)
                 业务码 = 获取QQ官方撤回错误码(数据)
-                if 业务码 == "40064010":
+                if 群消息 and 业务码 == "40064010":
                     return True
                 if 状态 not in (200, 204) or (数据 is not None and not 撤回响应成功(数据)):
                     原因 = {

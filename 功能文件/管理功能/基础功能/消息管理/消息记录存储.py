@@ -2710,17 +2710,21 @@ def 写入群成员移除状态(状态: dict[str, Any]) -> dict[str, Any] | None
         _关闭连接(连接)
 
 
-def 标记群消息撤回(会话标识: str, message_id: str, appid: str) -> bool:
-    """新群管理链只更新明确机器人、群和完整消息 ID。"""
-    if not appid or not 会话标识 or not message_id or not _MySQL可用():
+def 标记作用域消息撤回(会话标识: str, message_id: str, appid: str, 类型: str) -> bool:
+    """使用会话与消息索引定位，再精确区分机器人、会话类型及大小写。"""
+    if 类型 not in {"group", "user"} or not appid or not 会话标识 or not message_id or not _MySQL可用():
         return False
     连接 = _打开连接()
     if 连接 is None:
         return False
     try:
         with 连接.cursor() as 游标:
-            游标.execute(f"UPDATE `{消息记录表名}` SET recalled=1 WHERE BINARY 会话标识=BINARY %s AND BINARY message_id=BINARY %s AND BINARY appid=BINARY %s AND BINARY 消息类型=BINARY 'group'",
-                       (会话标识, message_id, appid))
+            游标.execute(
+                f"UPDATE `{消息记录表名}` SET recalled=1 WHERE 会话标识=%s AND message_id=%s "
+                "AND BINARY 会话标识=BINARY %s AND BINARY message_id=BINARY %s "
+                "AND BINARY appid=BINARY %s AND BINARY 消息类型=BINARY %s",
+                (会话标识, message_id, 会话标识, message_id, appid, 类型),
+            )
         连接.commit()
         return True
     finally:

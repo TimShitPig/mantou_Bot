@@ -5397,7 +5397,9 @@ async def _处理消息撤回(request: web.Request) -> web.Response:
             str((数据 or {}).get("appid") or ""),
             str((数据 or {}).get("chat_type") or ""),
         )
-        if not 结果.get("ok"):
+        if 结果.get("ok") is not True:
+            if 结果.get("outcome_unknown") is True:
+                return _控制台错误(502, "撤回结果未确认，请核对 QQ 消息，避免重复操作")
             return _控制台错误(409, str(结果.get("message") or "撤回失败"))
         清理消息列表缓存()
         return web.json_response({"ok": True, "message": "撤回成功"})

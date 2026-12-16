@@ -6763,13 +6763,12 @@
           : (current + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
         buttons[next].focus({preventScroll:true});
       });
-      const canRecallMsgRow = (row) => {
-        const isSelf = row.dataset.msgSelf === '1';
-        const protectedRole = !isSelf && ['owner', 'admin'].includes(String(row.dataset.msgRole || '').toLowerCase());
-        return Boolean(row.dataset.msgMid) && row.dataset.msgRecalled !== '1'
-          && !msgState.optimisticSends.get(row.dataset.msgOptimistic || '')
-          && (isSelf || (msgState.botIsAdmin && row.dataset.msgRole === 'member' && row.dataset.msgBot !== '1' && !protectedRole));
-      };
+      const canRecallMsg = (mid, self, role, bot) => !msgState.chatRemoved
+        && /^[\x21-\x7e]{1,512}$/.test(mid || '') && !/^(?:group|friend)-event:/.test(mid)
+        && (self || (msgState.chatType === 'group' && msgState.botIsAdmin && role === 'member' && !bot));
+      const canRecallMsgRow = ({dataset:d}) => d.msgRecalled !== '1'
+        && !msgState.optimisticSends.get(d.msgOptimistic || '')
+        && canRecallMsg(d.msgMid, d.msgSelf === '1', d.msgRole, d.msgBot === '1');
       // 成员列表批量移除使用页内确认，兼容禁用原生 confirm 的 AstrBot 隔离页。
       const confirmMsgKick = (question, blacklist = false) => {
         if (activeMsgModal() || resolveMsgKick) return false;
@@ -6794,11 +6793,12 @@
       const msgKickInFlight = new Set();
       const msgKickKey = (target, uid) => JSON.stringify([target.appid, target.chat_id, uid]);
       const msgMemberOperationContext = () => ({console:consoleGeneration, scope:msgMemberScopeGeneration});
-      const msgKickTargetCurrent = (target, generation) => {
+      const msgActionTargetCurrent = (target, generation) => {
         return activeView === 'messages' && consoleAppid === target.appid && consoleGeneration === generation?.console
           && msgMemberScopeGeneration === generation?.scope && !msgState.chatRemoved
-          && msgMatchesCurrent('group', target.chat_id, target.appid) && msgState.selectedAppid === target.appid;
+          && msgMatchesCurrent(target.chat_type, target.chat_id, target.appid);
       };
+      const msgKickTargetCurrent = (target, generation) => target.chat_type === 'group' && msgActionTargetCurrent(target, generation);
       const msgRecallResultText = (result) => {
         if (typeof result?.recall_message === 'string' && result.recall_message) return '，' + result.recall_message;
         return result?.recall_incomplete === true ? '，消息撤回未完成，请刷新确认' : '';
@@ -6901,7 +6901,7 @@
         if (items.length && !isSelf) items.push({sep:true});
         if (mid && (!optimistic || (optimistic.status || row.dataset.msgSendStatus) === 'sent')) items.push({label:'引用', action:() => setMsgQuote(mid, uid, nick, content, refidx)});
         if (content) items.push({label:'复制', action:() => copyMsgText(content, row)});
-        if (canRecall) items.push({label:'撤回', danger:true, action:() => recallMessage(mid)});
+        if (canRecall) items.push({label:'撤回', danger:true, action:() => recallMessages([mid], row)});
         const rawKey = row.dataset.msgRawKey || '';
         if (rawKey && Object.prototype.hasOwnProperty.call(window._msgRaw || {}, rawKey)) items.push({label:'原始数据', action:() => {
           $('msg-raw-content').textContent = formatMsgRaw(window._msgRaw?.[rawKey]);
@@ -7313,20 +7313,6 @@
         $('msg-multi-bar').hidden = true;
         $('msg-body').classList.remove('multi-mode');
         $('msg-body').querySelectorAll('.msg-row').forEach((row) => { row.classList.remove('multi-mode'); row.classList.remove('selected'); });
-      };
-      const recallSelected = async () => {
-        const ids = [...msgState.selected];
-        if (!ids.length) return toast('请先选择要撤回的消息');
-        if (!confirm(`确定撤回选中的 ${ids.length} 条消息吗？`)) return;
-        const target = {chat_id:msgState.chatId, chat_type:msgState.chatType, appid:msgState.chatAppid};
-        let okCount = 0; let failCount = 0;
-        for (const id of ids) {
-          if (!msgMatchesCurrent(target.chat_type, target.chat_id, target.appid)) return;
-          try { await api('message/recall', {method:'POST', body:JSON.stringify({...target, message_id:id})}); if (!msgMatchesCurrent(target.chat_type, target.chat_id, target.appid)) return; markLocalMessageRecalled(id); okCount++; }
-          catch (error) { if (!msgMatchesCurrent(target.chat_type, target.chat_id, target.appid)) return; failCount++; }
-        }
-        toast(`撤回完成：成功 ${okCount} 条${failCount ? `，失败 ${failCount} 条` : ''}`);
-        exitMultiMode();
       };
       const normalizeMsgIdentity = (value) => String(value ?? '')
         .replace(/[\u200b-\u200d\ufeff]/g, '')
@@ -9332,7 +9318,6 @@
             && !isSelf && !botAuthor && !memberTags.removed && m.appid === msgState.chatAppid
             && (!m._session || m._session === msgState.chatId) && (!m.chat_id || m.chat_id === msgState.chatId)
             ? msgScopeKey('group', msgState.chatId, msgState.chatAppid) : '';
-          const protectedRole = !isSelf && (memberRole === 'owner' || memberRole === 'admin');
           tags.push(...memberTags.tags);
           const renderText = (text) => String(text || '');
           // 引用标识只用于查找，未取得原消息时不把协议 ID 当作正文显示。
@@ -9377,7 +9362,7 @@
             ? `<div class="msg-inline-media">${mediaBeforeText ? `<span class="msg-media-text">${renderMsgMarkup(mediaBeforeText, profiles)}</span>` : ''}${media}${mediaAfterText ? `<span class="msg-media-text msg-media-text-after">${renderMsgMarkup(mediaAfterText, profiles)}</span>` : ''}</div>`
             : '';
           // 权限：撤回自己发的消息总是可以；撤回他人消息需要机器人为管理员；禁言需要机器人为管理员且对方非群主/管理员
-          const canRecall = Boolean(m.message_id) && !recalled && !optimisticEntry && (isSelf || (msgState.botIsAdmin && memberRole === 'member' && !botAuthor && !protectedRole));
+          const canRecall = !recalled && !optimisticEntry && canRecallMsg(m.message_id, isSelf, memberRole, botAuthor);
           const rawIdentity = String(m.id || m.message_id || m.messageId || `${m.timestamp || ''}_${m.user_id || ''}`).trim();
           const rawKey = `${msgState.chatId}_${rawIdentity}`;
           const hasRawMessage = typeof m.raw_message === 'string'
@@ -10362,11 +10347,59 @@
           {recallUpdate:true, previousTop:body?.scrollTop || 0, previousHeight:body?.scrollHeight || 0},
         );
       };
-      const recallMessage = async (messageId) => {
+      const msgRecallInFlight = new Set();
+      const recallMessages = async (ids, row = null) => {
+        if (!ids.length) return toast('请先选择要撤回的消息');
         const target = {chat_id:msgState.chatId, chat_type:msgState.chatType, appid:msgState.chatAppid};
-        if (!confirm('确定撤回这条消息吗？')) return;
-        try { await api('message/recall', {method:'POST', body:JSON.stringify({...target, message_id:messageId})}); if (!msgMatchesCurrent(target.chat_type, target.chat_id, target.appid)) return; markLocalMessageRecalled(messageId); toast('撤回成功'); }
-        catch (error) { toast(error.message); }
+        const scope = msgScopeKey(target.chat_type, target.chat_id, target.appid);
+        const generation = msgMemberOperationContext();
+        const current = () => msgActionTargetCurrent(target, generation);
+        if (!current()) return toast('会话状态已变化，请重新选择');
+        // 右键、长按和多选均直接提交，只拦截同一会话内仍在处理的同一消息。
+        const keys = ids.map((id) => JSON.stringify([scope, id]));
+        if (keys.some((key) => msgRecallInFlight.has(key))) return toast('正在撤回消息，请稍候');
+        const valid = () => row
+          ? row.isConnected && row.dataset.msgMid === ids[0] && canRecallMsgRow(row)
+          : msgState.multi && ids.length === msgState.selected.size && ids.every((id) => msgState.selected.has(id));
+        if (!valid()) return toast('消息已变化，请重新选择');
+        keys.forEach((key) => msgRecallInFlight.add(key));
+        let confirmed = 0, reason = '';
+        try {
+          for (const [index, id] of ids.entries()) {
+            if (!current() || (!row && !valid())) return;
+            if (msgConfirmedRecallScopes.get(scope)?.has(id)) { confirmed++; continue; }
+            toast(row ? '正在撤回消息…' : '正在撤回 ' + (index + 1) + ' / ' + ids.length, 5000);
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 60000);
+            try {
+              const result = await api('message/recall', {
+                method:'POST', body:JSON.stringify({...target, message_id:id}), signal:controller.signal,
+              });
+              if (!current()) return;
+              if (result.ok !== true) throw new Error('unconfirmed');
+            } catch (error) {
+              if (!current()) return;
+              if (error.status === 401) return showAuthError(error);
+              if (!error.status || error.status >= 500 || error.status < 400) {
+                reason = '撤回结果未确认，请核对 QQ 消息，避免重复操作';
+                break;
+              }
+              reason ||= error.data?.error || error.data?.message || '撤回失败，请刷新后重试';
+              continue;
+            } finally {
+              clearTimeout(timer);
+            }
+            markLocalMessageRecalled(id);
+            confirmed++;
+          }
+          if (row) toast(reason || '撤回成功', reason ? 5500 : 2200);
+          else if (valid()) {
+            exitMultiMode();
+            toast('已撤回 ' + confirmed + ' / ' + ids.length + ' 条' + (reason ? '，' + reason : ''), reason ? 6000 : 2500);
+          }
+        } finally {
+          keys.forEach((key) => msgRecallInFlight.delete(key));
+        }
       };
       const refreshGroupInfo = async () => {
         if (!msgState.chatId || msgState.chatType !== 'group') return;
@@ -12333,7 +12366,7 @@
       });
       $('msg-new-messages').addEventListener('click', () => { void returnMsgToLatest(); });
       $('msg-reload').addEventListener('click', refreshMsgConversation);
-      $('msg-multi-recall').addEventListener('click', recallSelected);
+      $('msg-multi-recall').addEventListener('click', () => recallMessages([...msgState.selected]));
       $('msg-multi-cancel').addEventListener('click', () => { exitMultiMode(); });
       $('msg-pan-account-select').addEventListener('change', saveMsgPanSelection);
       $('msg-refresh-info').addEventListener('click', () => { closeGroupSettings(); void refreshGroupInfo(); });
