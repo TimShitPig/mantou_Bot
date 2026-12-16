@@ -1,5 +1,18 @@
 const bridge = window.AstrBotPluginView;
 
+const acceptsGzip = typeof DecompressionStream === 'function' && typeof Blob.prototype.stream === 'function';
+if (acceptsGzip) window.__MANTOU_GZIP_RESPONSE__ = (packed) => {
+  let bytes;
+  if (typeof Uint8Array.fromBase64 === 'function') bytes = Uint8Array.fromBase64(packed);
+  else {
+    const raw = atob(packed);
+    bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  }
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(stream);
+};
+
 const copyAttributes = (target, source) => {
   for (const attribute of [...target.attributes]) target.removeAttribute(attribute.name);
   for (const attribute of [...source.attributes]) target.setAttribute(attribute.name, attribute.value);
@@ -66,7 +79,10 @@ if (!bridge) {
     // 从页面自身 URL 解析服务 origin，供旧控制台模板的同源 URL 构造使用。
     window.__MANTOU_PAGE_ORIGIN__ = new URL(location.href).origin;
     window.__MANTOU_HOST_THEME__ = context?.isDark === true ? 'dark' : 'light';
-    const themeReceived = await bridge.apiGet('console/theme').catch(() => null);
+    const [themeReceived, received] = await Promise.all([
+      bridge.apiGet('console/theme').catch(() => null),
+      bridge.apiGet('console/page', acceptsGzip ? {encoding:'gzip'} : {}),
+    ]);
     const themeData = themeReceived?.data && typeof themeReceived.data === 'object'
       ? themeReceived.data
       : themeReceived;
@@ -88,12 +104,12 @@ if (!bridge) {
         window.dispatchEvent(new Event('mantou-host-theme-change'));
       }
     });
-    const received = await bridge.apiGet('console/page');
-    const page = received?.html ? received : received?.data;
-    if (!page || typeof page.html !== 'string' || !page.html) throw new Error('page_unavailable');
+    const page = received?.html || received?.gzip_html ? received : received?.data;
+    const html = page?.gzip_html ? await window.__MANTOU_GZIP_RESPONSE__(page.gzip_html).text() : page?.html;
+    if (typeof html !== 'string' || !html) throw new Error('page_unavailable');
     window.__MANTOU_MEDIA_BASE__ = String(page.media_base || '').replace(/\/$/, '');
     window.__MANTOU_MEDIA_TOKEN__ = String(page.media_token || '');
-    await mountPage(page.html);
+    await mountPage(html);
   } catch (_) {
     showLoadError('控制台暂时无法加载，请刷新 AstrBot 插件页。');
   }

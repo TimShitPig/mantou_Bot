@@ -300,7 +300,9 @@ def 构造网页媒体字段(媒体: Any) -> Any:
             continue
         状态 = str(归档.get("status") or "")
         状态 = {"saved": "stored", "pending": "queued", "saving": "uploading"}.get(状态, 状态)
-        if 状态 in {"queued", "pending", "downloaded", "waiting_token", "waiting_source", "downloading", "uploading", "saving", "unknown", "failed", "saved", "stored"}:
+        if 状态 == "failed" and 归档.get("error_stage") == "source_expired":
+            项目["imgbed_status"] = "source_expired"
+        elif 状态 in {"queued", "pending", "downloaded", "waiting_token", "waiting_source", "downloading", "uploading", "saving", "unknown", "failed", "saved", "stored"}:
             项目["imgbed_status"] = 状态
         地址 = _图床地址(归档.get("url"))
         if 状态 in {"stored", "saved"} and 地址:
@@ -488,6 +490,11 @@ def 安排归档消息媒体(
             _释放本地描述(本地)
             接受 = True
             continue
+        if (恢复数据库键 is not None and 参数 is None and 本地 is None and 已上传 is None
+                and isinstance(原归档, dict) and 原归档.get("status") == "waiting_source"
+                and not _源地址(项目) and not any(原归档.get(k) for k in ("local_path", "local_complete", "progress", "url"))):
+            # 数据库已经是等待来源状态。没有新来源时不重复登记、回写同一状态。
+            continue
         精简记录 = {字段: copy.deepcopy(记录[字段]) for 字段 in 保存字段 if 字段 in 记录}
         if 参数 is None:
             参数 = {"record": 精简记录, "item": copy.deepcopy(项目), "index": 索引,
@@ -542,21 +549,27 @@ def _提交未知(归档: Any) -> bool:
     return 归档.get("status") == "unknown" or isinstance(进度, dict) and 进度.get("submitted") is True and 进度.get("confirmed") is not True
 
 
-def _旧大小拒绝可恢复(归档: Any) -> bool:
-    """只恢复旧客户端在任何上传提交之前作出的大小拒绝。"""
+_可修复的提交前错误 = frozenset({"source_too_large", "file_size", "image_size", "file_name"})
+
+
+def _旧提交前拒绝可恢复(归档: Any) -> bool:
+    """只恢复在提交上传之前因大小或文件名校验失败的旧任务。"""
     if (not isinstance(归档, dict) or 归档.get("status") != "failed"
-            or 归档.get("error_stage") not in {"source_too_large", "file_size", "image_size"}
+            or 归档.get("error_stage") not in _可修复的提交前错误
             or _提交未知(归档) or _图床地址(归档.get("url"))):
         return False
     进度 = 归档.get("progress")
     if 进度 is None or isinstance(进度, dict) and not 进度:
         return True
+    if 归档.get("error_stage") == "file_name":
+        # 一旦开始绑定原始文件名，不改名续传或重放。
+        return False
     return (isinstance(进度, dict) and 进度.get("submitted") is False and 进度.get("confirmed") is True
             and 进度.get("operation", "prepare") == "prepare" and 进度.get("stage", "ready") == "ready"
             and type(进度.get("next_chunk", 0)) is int and 进度.get("next_chunk", 0) == 0 and not 进度.get("upload_id"))
 
 
-def _解除旧大小拒绝(参数: dict[str, Any]) -> bool:
+def _解除旧提交前拒绝(参数: dict[str, Any]) -> bool:
     当前 = 参数.get("archive")
     if _提交未知(当前) or isinstance(当前, dict) and 当前.get("error_stage") == "source_expired":
         return False
@@ -569,21 +582,21 @@ def _解除旧大小拒绝(参数: dict[str, Any]) -> bool:
                     or 进度.get("operation", "prepare") != "prepare" or 进度.get("next_chunk", 0) != 0 or 进度.get("upload_id")):
                 return False
     待保存 = 参数.get("pending_state")
-    if not _旧大小拒绝可恢复(当前) and not _旧大小拒绝可恢复(待保存):
+    if not _旧提交前拒绝可恢复(当前) and not _旧提交前拒绝可恢复(待保存):
         return False
     参数.pop("terminal", None)
     参数.pop("source_failures", None)
     参数.pop("last_error", None)
     参数["retry_at"] = 0.0
-    if _旧大小拒绝可恢复(待保存):
+    if _旧提交前拒绝可恢复(待保存):
         参数.pop("pending_state", None)
     return True
 
 
-def _旧大小拒绝仍需保护(归档: Any) -> bool:
+def _旧提交前拒绝仍需保护(归档: Any) -> bool:
     return (isinstance(归档, dict) and 归档.get("status") == "failed"
-            and 归档.get("error_stage") in {"source_too_large", "file_size", "image_size"}
-            and not _旧大小拒绝可恢复(归档))
+            and 归档.get("error_stage") in _可修复的提交前错误
+            and not _旧提交前拒绝可恢复(归档))
 
 
 def _本地来源去旧大小标记(参数: dict[str, Any]) -> None:
@@ -890,9 +903,9 @@ async def _执行归档(参数: dict[str, Any]) -> None:
     if isinstance(已存, dict):
         参数["archive"] = 已存
     归档 = 参数.get("archive")
-    已解除大小拒绝 = _解除旧大小拒绝(参数)
-    if _旧大小拒绝可恢复(参数.get("pending_state")) and not 已解除大小拒绝 and isinstance(归档, dict):
-        # 较新的已提交/已确认状态优先于旧大小失败回填，不回退其进度。
+    已解除提交前拒绝 = _解除旧提交前拒绝(参数)
+    if _旧提交前拒绝可恢复(参数.get("pending_state")) and not 已解除提交前拒绝 and isinstance(归档, dict):
+        # 较新的已提交/已确认状态优先于旧提交前失败回填，不回退其进度。
         参数.pop("pending_state", None)
         if 参数.get("terminal") and not 参数.get("confirmed_result"):
             if 归档.get("status") in {"stored", "saved"} and _图床地址(归档.get("url")):
@@ -913,7 +926,7 @@ async def _执行归档(参数: dict[str, Any]) -> None:
     if _提交未知(归档) and not 参数.get("confirmed_result"):
         参数["terminal"] = True
         return
-    if _旧大小拒绝仍需保护(归档) and not 参数.get("confirmed_result"):
+    if _旧提交前拒绝仍需保护(归档) and not 参数.get("confirmed_result"):
         参数["terminal"] = True
         return
     if (isinstance(归档, dict) and 归档.get("error_stage") == "source_expired"
@@ -944,6 +957,8 @@ async def _执行归档(参数: dict[str, Any]) -> None:
             旧名 = _媒体文件名(来源名, "audio/mpeg" if 签名MIME == "audio/aac" else "")
             if 当前进度.get("original_name") == 旧名:
                 原名 = 旧名
+        if not 当前进度:
+            原名 = 自建图床.归档上传文件名(原名)
         本地["original_name"] = 原名
         await _保存状态(参数, _新状态(参数, "downloaded", local_path=str(路径), local_complete=True,
                                          media_kind=种类, content_type=识别MIME or "application/octet-stream"))
@@ -1039,7 +1054,10 @@ async def _处理任务(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
                 参数["retry_at"] = asyncio.get_running_loop().time() + 30.0
         if not 参数.get("terminal"):
             参数["retry_at"] = asyncio.get_running_loop().time() + 30.0
-        if 参数.get("last_error") != 阶段:
+        if 阶段 == "source_expired" and 参数.get("last_error") != 阶段 and not 参数.get("pending_state"):
+            logger.info("自建图床归档等待新来源：阶段=source_expired，QQ错误码=-5503007，媒体序号=%s", 参数["index"])
+            参数["last_error"] = 阶段
+        elif 参数.get("last_error") != 阶段:
             详情 = _存储错误字段(异常)
             上传详情 = _上传错误字段(异常)
             logger.warning(
@@ -1066,7 +1084,7 @@ async def _登记单项(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
             if isinstance(已有, dict):
                 参数["archive"] = 已有
             归档 = 参数.get("archive")
-            _解除旧大小拒绝(参数)
+            _解除旧提交前拒绝(参数)
             已完成 = _已完成进度结果(归档.get("progress")) if isinstance(归档, dict) else None
             if 已完成:
                 参数["confirmed_result"] = 已完成
@@ -1099,7 +1117,7 @@ async def _登记单项(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
                 参数["terminal"] = True
                 参数["registered"] = True
                 return
-            if _旧大小拒绝仍需保护(归档):
+            if _旧提交前拒绝仍需保护(归档):
                 参数["terminal"] = True
                 参数["registered"] = True
                 return
@@ -1224,7 +1242,7 @@ async def _恢复待处理任务(配置: Any, 网页就绪: asyncio.Event | None
         ):
             continue
         参数["config_source"] = 配置
-        _解除旧大小拒绝(参数)
+        _解除旧提交前拒绝(参数)
         if (参数.get("last_error") in {"not_configured", "state_unavailable", "state_conflict", "message_waiting"}
                 and not _提交未知(参数.get("archive")) and not _提交未知(参数.get("pending_state"))):
             参数.pop("terminal", None)

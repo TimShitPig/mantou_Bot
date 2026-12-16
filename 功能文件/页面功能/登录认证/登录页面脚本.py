@@ -130,7 +130,13 @@
           password.value = '';
           location.replace(location.pathname + '?view=dashboard');
         } catch (error) {
-          setMessage(error.status === 401 ? '账号或密码不正确。' : error.status === 503 ? '登录服务暂未启用，请联系管理员。' : '暂时无法登录，请稍后再试。');
+          const reasons = {
+            401:'账号或密码不正确。',
+            403:'无法识别当前用户，请重新打开 AstrBot 插件页。',
+            409:'登录期间配置发生变化，请重新登录。',
+            503:'暂时无法连接登录服务，请检查插件是否已启动。'
+          };
+          setMessage(reasons[error.status] || '暂时无法登录，请稍后再试。');
         } finally {
           button.disabled = false;
         }

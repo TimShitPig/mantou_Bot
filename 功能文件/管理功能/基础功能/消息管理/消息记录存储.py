@@ -2206,13 +2206,13 @@ def _图床存储错误(operation: str, stage: str, error: Exception) -> 图床�
     return 图床状态存储错误(operation, stage, 分类, 错误码, type(error).__name__)
 
 
-def _打开图床状态连接() -> Any:
+def _打开图床状态连接(*, 批次读取: bool = False) -> Any:
     """图床必须区分连接故障，不能把真实错误码吞成无连接。"""
     原有覆盖 = hasattr(_数据库线程配置, "严格读取")
     原有值 = getattr(_数据库线程配置, "严格读取", False)
     _数据库线程配置.严格读取 = True
     try:
-        return _打开连接()
+        return _打开连接(批次读取=批次读取)
     finally:
         if 原有覆盖:
             _数据库线程配置.严格读取 = 原有值
@@ -2488,6 +2488,14 @@ def _图床恢复行(行: Any, 编号: int) -> dict[str, Any] | None:
 
 
 def 列出待处理图床消息(*, after_id: int = 0, limit: int = 200) -> dict[str, Any]:
+    """在图床专用执行器中复用短时空闲的只读连接，不借用写事务。"""
+    from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
+
+    with 运行状态数据库.消息查询批次():
+        return _读取图床恢复页(after_id, limit)
+
+
+def _读取图床恢复页(after_id: int, limit: int) -> dict[str, Any]:
     """先按主键扫描有界原始页，再筛图床状态；空匹配页也必须推进扫描游标。"""
     连接 = None
     阶段 = "config"
@@ -2502,23 +2510,42 @@ def 列出待处理图床消息(*, after_id: int = 0, limit: int = 200) -> dict[
         if not _MySQL可用():
             raise 图床状态存储错误("restore", 阶段, "configuration")
         阶段 = "connect"
-        if (连接 := _打开图床状态连接()) is None:
+        if (连接 := _打开图床状态连接(批次读取=True)) is None:
             raise 图床状态存储错误("restore", 阶段, "unavailable")
         阶段 = "query"
         with 连接.cursor() as 游标:
             游标.execute(
-                f"SELECT {', '.join(_图床恢复字段)} FROM `{消息记录表名}` WHERE id>%s "
-                "ORDER BY id ASC LIMIT %s", (after_id, 上限 + 1),
+                f"SELECT id, media FROM `{消息记录表名}` WHERE id>%s ORDER BY id ASC LIMIT %s",
+                (after_id, 上限 + 1),
             )
             行列表 = 游标.fetchall()
+            阶段 = "decode"
+            扫描游标 = after_id
+            待查 = []
+            for 行 in 行列表[:上限]:
+                编号 = _行字段(行, 0, "id", 默认值=0)
+                if type(编号) is not int or 编号 <= 扫描游标:
+                    raise 图床状态存储错误("restore", 阶段, "invalid_data")
+                扫描游标 = 编号
+                原文 = _行字段(行, 1, "media")
+                # 普通文本消息不需要回传身份等十个字段。兼容键名含 JSON Unicode 转义的旧记录。
+                if 原文 and (not isinstance(原文, str) or "_imgbed_archives" in 原文 or "\\u" in 原文):
+                    待查.append(编号)
+            if not 待查:
+                return {"records": [], "next_id": 扫描游标, "has_more": len(行列表) > 上限}
+            阶段 = "query"
+            占位 = ",".join(["%s"] * len(待查))
+            游标.execute(
+                f"SELECT {', '.join(_图床恢复字段)} FROM `{消息记录表名}` WHERE id IN ({占位}) ORDER BY id",
+                tuple(待查),
+            )
+            归档行 = 游标.fetchall()
         阶段 = "decode"
         记录列表 = []
-        扫描游标 = after_id
-        for 行 in 行列表[:上限]:
+        for 行 in 归档行:
             编号 = _行字段(行, 0, "id", 默认值=0)
-            if type(编号) is not int or 编号 <= 扫描游标:
+            if type(编号) is not int or 编号 not in 待查:
                 raise 图床状态存储错误("restore", 阶段, "invalid_data")
-            扫描游标 = 编号
             try:
                 记录 = _图床恢复行(行, 编号)
             except (TypeError, ValueError, UnicodeError, RecursionError, OverflowError):

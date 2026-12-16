@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import codecs
+import gzip
 import hashlib
 from http.cookies import SimpleCookie
 import importlib
@@ -183,6 +185,7 @@ async def _调用旧API(
     查询: list[list[str]] | None = None,
     数据: Any = None,
     文件: list[dict[str, Any]] | None = None,
+    *, 消息压缩: bool = False,
 ) -> dict[str, Any]:
     """只转发到当前插件自己的 loopback 服务，不接受任意 URL。"""
     if not 用户:
@@ -230,6 +233,13 @@ async def _调用旧API(
     if cookie:
         headers["Cookie"] = f"{_SESSION_COOKIE_NAME}={cookie}"
     request_kwargs: dict[str, Any] = {"headers": headers, "allow_redirects": False}
+    消息查询 = method == "POST" and path in {"/api/message/chats", "/api/message/history"}
+    透传压缩 = 消息查询 and 消息压缩
+    if 透传压缩:
+        # 内层 aiohttp 已按请求压缩。Bridge 只能返回 JSON，用 Base64 保留这份 gzip，
+        # 避免在 AstrBot 主线程解压、展开几千个会话对象，再逐个序列化发给宿主。
+        headers["Accept-Encoding"] = "gzip"
+        request_kwargs["auto_decompress"] = False
     opened_files: list[Any] = []
     if 文件:
         if path != "/api/message/send" or method != "POST" or len(文件) > 2:
@@ -260,9 +270,17 @@ async def _调用旧API(
     elif 数据 is not None and method not in {"GET", "HEAD"}:
         request_kwargs["json"] = 数据
 
+    开始 = time.monotonic()
     try:
         async with _客户端().request(method, url, **request_kwargs) as response:
-            body = await _读取JSON响应(response, 消息查询=path in {"/api/message/chats", "/api/message/history"})
+            if 透传压缩 and response.headers.get("Content-Encoding", "").lower() == "gzip":
+                压缩正文 = await response.read()
+                return {
+                    "http_status": int(response.status),
+                    "gzip_body": base64.b64encode(压缩正文).decode("ascii"),
+                    "snapshot_tag": response.headers.get("X-Mantou-Snapshot", ""),
+                }
+            body = await _读取JSON响应(response, 消息查询=消息查询)
             if path == "/api/message/chats" and response.status == 200 and isinstance(body, dict):
                 标识 = response.headers.get("X-Mantou-Snapshot")
                 if 标识:
@@ -297,6 +315,9 @@ async def _调用旧API(
         logger.warning("AstrBot 插件页 Bridge 转发失败：stage=proxy, error_type=%s", type(exc).__name__)
         return {"http_status": 503, "body": {"ok": False, "error": "服务暂不可用"}}
     finally:
+        if (消息查询 or path == "/api/login") and time.monotonic() - 开始 >= 1:
+            logger.info("控制台 Bridge 转发较慢：接口=%s，耗时=%dms", path.rsplit("/", 1)[-1],
+                        round((time.monotonic() - 开始) * 1000))
         for handle in opened_files:
             try:
                 handle.close()
@@ -324,6 +345,12 @@ def _注入Bridge适配器(html: str) -> str:
     )
 
 
+def _压缩控制台模板() -> str:
+    # 仅打包静态模板，当前用户的媒体访问凭据仍单独返回。
+    html = _注入Bridge适配器(帮助网页页面.渲染控制台页面())
+    return base64.b64encode(gzip.compress(html.encode("utf-8"), compresslevel=4, mtime=0)).decode("ascii")
+
+
 async def _页面数据() -> Any:
     用户 = _用户()
     if not 用户:
@@ -341,12 +368,12 @@ async def _页面数据() -> Any:
     payload = token_result.get("body") if isinstance(token_result, dict) else {}
     media_token = str(payload.get("view_token") or "") if isinstance(payload, dict) else ""
     media_base = str(payload.get("media_base") or "") if isinstance(payload, dict) else ""
-    html = _注入Bridge适配器(帮助网页页面.渲染控制台页面())
-    return _json包装({
-        "html": html,
-        "media_base": media_base,
-        "media_token": media_token,
-    })
+    page = {"media_base": media_base, "media_token": media_token}
+    if request.query.get("encoding") == "gzip":
+        page["gzip_html"] = await 帮助网页.后端._控制台线程执行(_压缩控制台模板)
+    else:
+        page["html"] = _注入Bridge适配器(帮助网页页面.渲染控制台页面())
+    return _json包装(page)
 
 
 async def _分发旧API() -> Any:
@@ -363,7 +390,6 @@ async def _分发旧API() -> Any:
     if not isinstance(数据, dict):
         return _json包装({"http_status": 400, "body": {"ok": False, "error": "请求参数无效"}})
     request_id = str(数据.get("request_id") or "").strip()
-    task = asyncio.current_task()
     key = (用户, request_id)
     _清理取消请求()
     if _CANCELLED_REQUESTS.pop(key, 0.0) > time.time():
@@ -371,17 +397,26 @@ async def _分发旧API() -> Any:
             "http_status": 499,
             "body": {"ok": False, "error": "请求已取消", "outcome_unknown": False},
         })
-    if 用户 and request_id and task is not None:
+    # 只取消内部转发。取消 Starlette 自己的处理任务会导致中间件收不到响应，
+    # 快速切会话时宿主连接因此可能异常退出，后续的聊天请求也要排队。
+    task = asyncio.create_task(_调用旧API(
+        用户,
+        str(数据.get("path") or ""),
+        str(数据.get("method") or "GET"),
+        数据.get("query") if isinstance(数据.get("query"), list) else [],
+        数据.get("body"),
+        数据.get("files") if isinstance(数据.get("files"), list) else [],
+        消息压缩=数据.get("accept_gzip") is True,
+    ))
+    if request_id:
         _REQUESTS[key] = task
     try:
-        result = await _调用旧API(
-            用户,
-            str(数据.get("path") or ""),
-            str(数据.get("method") or "GET"),
-            数据.get("query") if isinstance(数据.get("query"), list) else [],
-            数据.get("body"),
-            数据.get("files") if isinstance(数据.get("files"), list) else [],
-        )
+        # 子任务主动取消时向宿主返回确定的 HTTP 包装；外部断开或服务停止仍传播取消。
+        result, = await asyncio.gather(task, return_exceptions=True)
+        if isinstance(result, asyncio.CancelledError):
+            return _json包装({"http_status": 499, "body": {"ok": False, "error": "请求已取消"}})
+        if isinstance(result, BaseException):
+            raise result
         return _json包装(result)
     finally:
         if request_id and _REQUESTS.get(key) is task:
@@ -502,7 +537,9 @@ async def _消息事件() -> Any:
         async def unavailable():
             yield "event: error\ndata: {\"error\":\"unavailable\"}\n\n"
         return stream_response(unavailable())
-    pairs = [(key, value) for key in request.query for value in request.query.getlist(key)]
+    # AstrBot 的 PluginMultiDict 支持按键访问，直接迭代会触发 __getitem__(0)。
+    query = request.query
+    pairs = [(key, value) for key in query.keys() for value in query.getlist(key)]
     url = f"{base}/api/message/events"
     if pairs:
         url += "?" + urlencode(pairs)

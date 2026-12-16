@@ -118,6 +118,13 @@ class _列表快照:
     时间: float
     正文: bytes
     标识: str
+    行摘要: bytes = b""
+    对照标识: str = ""
+    增量: bytes = b""
+
+    @property
+    def 字节数(self) -> int:
+        return len(self.正文) + len(self.行摘要) + len(self.增量)
 
 
 # 热重载丢弃旧快照。标识仅覆盖本次已编码的会话列表，不能作为消息历史的缓存版本。
@@ -357,11 +364,18 @@ async def 停止实时连接() -> None:
             控制台后台任务.discard(任务)
 
 
-def 清理消息列表缓存() -> None:
-    """清除网页会话列表缓存，写入/已读/置顶后立即读取最新状态。"""
+def 清理消息列表缓存(*, 仅保留行摘要: bool = False) -> None:
+    """写操作后必须重新查库。频繁的已读通知可保留单向摘要作传输对照，不保留旧正文。"""
     global 消息列表缓存版本
     消息列表缓存版本 += 1
-    消息列表缓存.clear()
+    if not 仅保留行摘要:
+        消息列表缓存.clear()
+        return
+    for 键, 快照 in list(消息列表缓存.items()):
+        if 快照.行摘要:
+            消息列表缓存[键] = _列表快照(0, b"", 快照.标识, 快照.行摘要)
+        else:
+            消息列表缓存.pop(键, None)
 
 
 def _编码消息响应(结果: dict[str, Any], appid: str) -> bytes:
@@ -408,25 +422,53 @@ def _合并消息查询(
     return 任务
 
 
+def _生成列表快照(结果: dict[str, Any], 键: _列表键, 旧快照: _列表快照 | None) -> _列表快照:
+    """整表按原逻辑校准。只有同一机器人的上一份完整列表可用作传输对照。"""
+    正文 = _编码消息响应(结果, 键[-1])
+    if 键[:4] != ("snapshot", "", 1, 0):
+        return _列表快照(time.monotonic(), 正文, "")
+    标识 = hashlib.sha256(正文).hexdigest()
+    if 旧快照 and 旧快照.标识 == 标识:
+        return _列表快照(time.monotonic(), 正文, 标识, 旧快照.行摘要, 旧快照.对照标识, 旧快照.增量)
+    会话 = 结果.get("chats") or []
+    if not 128 * 1024 <= len(正文) <= 消息列表缓存字节上限 or 结果.get("has_more") or 结果.get("total") != len(会话):
+        return _列表快照(time.monotonic(), 正文, 标识)
+
+    # 摘要覆盖每一行的所有字段，不能只比较末条 ID。备注、未读和成员数也会独立变化。
+    摘要 = [hashlib.sha256(json.dumps(项, separators=(",", ":")).encode("ascii")).digest() for 项 in 会话]
+    行摘要 = b"".join(摘要)
+    if not 旧快照 or not 旧快照.行摘要:
+        return _列表快照(time.monotonic(), 正文, 标识, 行摘要)
+    旧值 = 旧快照.行摘要
+    序号 = {旧值[i:i + 32]: i // 32 for i in range(0, len(旧值), 32)}
+    # 结果始终按本次真实顺序给出，删除的会话不占位，新增/变更的会话携带完整对象。
+    行 = [序号.get(指纹, 项) for 指纹, 项 in zip(摘要, 会话)]
+    头 = {k: v for k, v in 结果.items() if k != "chats"}
+    增量 = _编码消息响应({**头, "base_tag": 旧快照.标识, "chat_delta": 行}, 键[-1])
+    if len(增量) >= len(正文) // 2:
+        return _列表快照(time.monotonic(), 正文, 标识, 行摘要)
+    return _列表快照(time.monotonic(), 正文, 标识, 行摘要, 旧快照.标识, 增量)
+
+
 async def _刷新消息列表(键: _列表键, 版本: int) -> _列表快照:
     from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
+    旧快照 = 消息列表缓存.get(键)
+
     def 查询() -> _列表快照:
-        正文 = _编码消息响应(消息记录.获取聊天列表(*键), 键[-1])
-        标识 = hashlib.sha256(正文).hexdigest() if 键[:4] == ("snapshot", "", 1, 0) else ""
-        return _列表快照(time.monotonic(), 正文, 标识)
+        return _生成列表快照(消息记录.获取聊天列表(*键), 键, 旧快照)
 
     快照 = await _执行消息查询("会话列表", 查询, 首屏=键[2] == 1 and 0 < 键[3] <= 50)
     if 版本 != 消息列表缓存版本:
         return 快照
     # 按写入顺序淘汰。超大列表仍完整返回，但不挤掉其他机器人的缓存。
     消息列表缓存.pop(键, None)
-    if len(快照.正文) <= 消息列表缓存字节上限:
-        总大小 = len(快照.正文) + sum(len(项.正文) for 项 in 消息列表缓存.values())
+    if 快照.字节数 <= 消息列表缓存字节上限:
+        总大小 = 快照.字节数 + sum(项.字节数 for 项 in 消息列表缓存.values())
         while 消息列表缓存 and (
             len(消息列表缓存) >= 消息列表缓存最大条目 or 总大小 > 消息列表缓存字节上限
         ):
-            总大小 -= len(消息列表缓存.pop(next(iter(消息列表缓存))).正文)
+            总大小 -= 消息列表缓存.pop(next(iter(消息列表缓存))).字节数
         消息列表缓存[键] = 快照
     return 快照
 
@@ -1178,6 +1220,7 @@ def 同步控制台会话认证(配置: Any) -> bool:
     新指纹 = 获取控制台认证指纹(配置)
     一致 = bool(控制台会话认证指纹) and hmac.compare_digest(控制台会话认证指纹, 新指纹)
     if not 一致:
+        清理消息列表缓存()
         QQ阅读扫码启动代次.clear()
         起点扫码启动代次.clear()
         QQ阅读App登录代次.clear()
@@ -2062,12 +2105,20 @@ async def _处理控制台登录(request: web.Request) -> web.Response:
     配置用户名, 配置密码 = _读取控制台账号(配置快照)
     if not 配置用户名 or not 配置密码:
         return _控制台错误(503, "登录服务尚未配置")
-    if not (
-        hmac.compare_digest(用户名, 配置用户名)
-        and hmac.compare_digest(密码, 配置密码)
-    ):
+    # compare_digest 的字符串参数只接受 ASCII，中文账号和密码须按完整字节比较。
+    try:
+        匹配 = hmac.compare_digest(用户名.encode("utf-8"), 配置用户名.encode("utf-8")) and hmac.compare_digest(
+            密码.encode("utf-8"), 配置密码.encode("utf-8")
+        )
+    except UnicodeEncodeError:
+        匹配 = False
+    if not 匹配:
         return _控制台错误(401, "账号或密码错误")
 
+    # 登录不走 _请求已授权。配置发生切换时，先让旧凭据及旧数据库的会话失效，
+    # 避免正确的首次登录一直拿新指纹和旧值比较。持久化期间再切换仍须拒绝。
+    if not hmac.compare_digest(请求指纹, 控制台会话认证指纹):
+        同步控制台会话认证(_当前作用域配置())
     _清理控制台会话()
     会话值 = secrets.token_urlsafe(32)
     到期时间 = time.time() + 控制台会话有效期
@@ -2080,7 +2131,9 @@ async def _处理控制台登录(request: web.Request) -> web.Response:
         配置用户名,
         配置快照,
     )
-    if 会话值 in 控制台会话恢复排除 or not hmac.compare_digest(请求指纹, 控制台会话认证指纹):
+    if (会话值 in 控制台会话恢复排除 or 会话值 not in 控制台会话
+            or not hmac.compare_digest(请求指纹, 控制台会话认证指纹)
+            or not hmac.compare_digest(请求指纹, 获取控制台认证指纹(_当前作用域配置()))):
         控制台会话.pop(会话值, None)
         控制台会话身份.pop(会话值, None)
         控制台会话最后持久化.pop(会话值, None)
@@ -4969,15 +5022,16 @@ async def _处理消息聊天列表(request: web.Request) -> web.Response:
         已有标识 = ""
     快照 = 消息列表缓存.get(缓存键)
     try:
-        if 快照 is None or time.monotonic() - 快照.时间 >= 消息列表缓存秒数:
+        if 快照 is None or not 快照.正文 or time.monotonic() - 快照.时间 >= 消息列表缓存秒数:
             版本 = 消息列表缓存版本
             任务 = _合并消息查询(("列表", 版本, 缓存键), lambda: _刷新消息列表(缓存键, 版本))
             # 首屏可沿用缓存并后台校准。已有列表的条件查询必须等新快照，不能凭过期结果判定未变化。
-            if 快照 is None or 已有标识:
+            if 快照 is None or not 快照.正文 or 已有标识:
                 快照 = await asyncio.shield(任务)
         if 快照.标识 and 快照.标识 == 已有标识:
             return _消息响应(_编码消息响应({"appid": appid, "unchanged": True}, appid), appid)
-        响应 = _消息响应(快照.正文, appid)
+        用增量 = (数据 or {}).get("accept_delta") is True and 已有标识 and 已有标识 == 快照.对照标识
+        响应 = _消息响应(快照.增量 if 用增量 else 快照.正文, appid)
         if 快照.标识:
             响应.headers["X-Mantou-Snapshot"] = 快照.标识
         return 响应
@@ -5113,6 +5167,7 @@ async def _处理消息事件(request: web.Request) -> web.StreamResponse:
     if not _请求已授权(request):
         return web.Response(status=401, text="Unauthorized")
     当前任务: asyncio.Task[Any] | None = None
+    队列 = None
     try:
         from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
@@ -5150,20 +5205,18 @@ async def _处理消息事件(request: web.Request) -> web.StreamResponse:
             pass
         except Exception as exc:
             logger.debug("帮助控制台消息事件连接结束：错误类型=%s", type(exc).__name__)
-        finally:
-            消息记录.取消消息事件订阅(队列)
-            if 当前任务 is not None:
-                实时连接任务.discard(当前任务)
         return 响应
     except asyncio.CancelledError:
-        if 当前任务 is not None:
-            实时连接任务.discard(当前任务)
         raise
     except Exception as exc:
-        if 当前任务 is not None:
-            实时连接任务.discard(当前任务)
         logger.debug("帮助控制台消息事件启动失败：错误类型=%s", type(exc).__name__)
         return web.Response(status=503, text="Event stream unavailable")
+    finally:
+        # 切走页面也可能发生在发送首个 ready 之前。始终注销队列，避免后续广播继续写入。
+        if 队列 is not None:
+            消息记录.取消消息事件订阅(队列)
+        if 当前任务 is not None:
+            实时连接任务.discard(当前任务)
 
 
 def _实时事件属于机器人(事件: Any, appid: str) -> bool:
@@ -5569,7 +5622,7 @@ async def _处理消息已读(request: web.Request) -> web.Response:
         消息记录.设置会话已读(会话标识, 类型, appid)
         # 已读值已进入消息记录后台队列；不要让浏览器等待 MySQL 提交，
         # 否则每次打开群聊都会被数据库往返阻塞数百毫秒。
-        清理消息列表缓存()
+        清理消息列表缓存(仅保留行摘要=True)
         return web.json_response({"ok": True})
     except Exception as exc:
         logger.warning("帮助控制台会话已读失败：错误类型=%s", type(exc).__name__)

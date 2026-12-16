@@ -446,7 +446,7 @@
           if (previousView !== 'messages') {
             // 离开消息页期间可能错过另一浏览器的清理广播；重新进入时使用新的服务端快照。
             msgState.historyCache.clear(); msgState.realtimeChats.clear();
-            msgState.chatListTag = '';
+            dropMsgListBase();
             msgState.chatListTopPending = true;
             const chatList = $('msg-chats');
             if (chatList) chatList.scrollTop = 0;
@@ -3198,7 +3198,7 @@
       const msgHistoryRetryDelays = [300, 900];
       let msgHistoryEdgeIntent = null;
       const msgReturnLatest = {scope:'', pending:false};
-      const msgState = { selectedAppid:'', scopeGeneration:0, filter:'all', recalledOnly:false, search:'', chatId:'', chatType:'group', chatAppid:'', chatRemoved:false, chats:[], realtimeChats:new Map(), groupMembership:new Map(), messages:[], historyData:null, historyWindow:null, historyCache:new Map(), renderedChatId:'', messageRenderSignature:null, initialScrollChatId:'', positionToken:0, positionFrame:null, positionAbort:null, positionObserver:null, positionBody:null, positionTop:null, bottomFollowPaused:false, pendingNewMessages:0, historyRequest:0, historyOlderRequest:0, historyOlderLoading:false, historyScrollTop:0, chatListRequest:0, chatListAbort:null, chatListPromise:null, chatListKey:'', chatListRendered:false, chatListServerLoaded:false, chatListComplete:false, chatListTag:'', chatListFailed:false, chatListTopPending:false, chatListScrollActive:false, chatListPointerActive:false, chatListScrollTimer:null, chatListPendingData:null, chatListRows:[], chatListRowHeight:52, chatListWindowStart:-1, chatListWindowEnd:-1, historyAbort:null, historyOlderAbort:null, readInFlight:new Set(), chatRenderTimer:null, realtimeMessageTimer:null, realtimeMessageCount:0, realtimeToBottom:false, realtimeRenderChatId:'', quote:null, mute:{member:'',name:''}, mutes:new Map(), muteRequestAt:0, sendType:'text', sendMode:'default', muteMinutes:30, timer:null, muteTimer:null, eventSocket:null, eventSource:null, eventTransport:'', eventReconnect:null, eventRefreshTimer:null, eventKeys:new Set(), eventKeyOrder:[], eventKeyPrimaryIds:new Map(), adminByChat:new Map(), adminScanAttempted:new Set(), adminScanFailures:new Map(), adminCheckedAt:new Map(), adminRequestToken:0, lastRolesAt:0, lastRolesChatId:'', lastRolesAppid:'', botIsAdmin:false, botRole:'', panSelectionData:null, panSelectionRequest:0, panSelectionLoading:false, panSelectionSaving:false, profiles:{}, pastedImage:null, pastedImageFile:null, pastedImageSource:'', composerAttachment:null, mediaData:null, mediaFile:null, mediaName:'', mediaType:0, mediaMime:'', composerSelection:null, sending:false, optimisticSends:new Map(), optimisticSeq:0, multi:false, selected:new Set(), ctxMsg:null, ctxUser:null };
+      const msgState = { selectedAppid:'', scopeGeneration:0, filter:'all', recalledOnly:false, search:'', chatId:'', chatType:'group', chatAppid:'', chatRemoved:false, chats:[], realtimeChats:new Map(), groupMembership:new Map(), messages:[], historyData:null, historyWindow:null, historyCache:new Map(), renderedChatId:'', messageRenderSignature:null, initialScrollChatId:'', positionToken:0, positionFrame:null, positionAbort:null, positionObserver:null, positionBody:null, positionTop:null, bottomFollowPaused:false, pendingNewMessages:0, historyRequest:0, historyOlderRequest:0, historyOlderLoading:false, historyScrollTop:0, chatListRequest:0, chatListAbort:null, chatListPromise:null, chatListKey:'', chatListRendered:false, chatListServerLoaded:false, chatListComplete:false, chatListTag:'', chatListBase:null, chatListFailed:false, chatListTopPending:false, chatListScrollActive:false, chatListPointerActive:false, chatListScrollTimer:null, chatListPendingData:null, chatListRows:[], chatListRowHeight:52, chatListWindowStart:-1, chatListWindowEnd:-1, historyAbort:null, historyOlderAbort:null, readInFlight:new Set(), chatRenderTimer:null, realtimeMessageTimer:null, realtimeMessageCount:0, realtimeToBottom:false, realtimeRenderChatId:'', quote:null, mute:{member:'',name:''}, mutes:new Map(), muteRequestAt:0, sendType:'text', sendMode:'default', muteMinutes:30, timer:null, muteTimer:null, eventSocket:null, eventSource:null, eventTransport:'', eventReconnect:null, eventRefreshTimer:null, eventKeys:new Set(), eventKeyOrder:[], eventKeyPrimaryIds:new Map(), adminByChat:new Map(), adminScanAttempted:new Set(), adminScanFailures:new Map(), adminCheckedAt:new Map(), adminRequestToken:0, lastRolesAt:0, lastRolesChatId:'', lastRolesAppid:'', botIsAdmin:false, botRole:'', panSelectionData:null, panSelectionRequest:0, panSelectionLoading:false, panSelectionSaving:false, profiles:{}, pastedImage:null, pastedImageFile:null, pastedImageSource:'', composerAttachment:null, mediaData:null, mediaFile:null, mediaName:'', mediaType:0, mediaMime:'', composerSelection:null, sending:false, optimisticSends:new Map(), optimisticSeq:0, multi:false, selected:new Set(), ctxMsg:null, ctxUser:null };
       const msgSearchInput = $('msg-search-input');
       const msgSearchToggle = $('msg-search-toggle');
       let msgSearchFrame = null;
@@ -4629,7 +4629,7 @@
         Object.assign(msgState, {
           selectedAppid:next, filter:'all', search:'', recalledOnly:false, chatId:'', chatType:'group', chatAppid:next, chatRemoved:false, chats:[], messages:[], profiles:{},
           historyData:null, historyWindow:null, historyActiveScope:'', historyOlderLoading:false, renderedChatId:'', messageRenderSignature:null,
-          initialScrollChatId:'', bottomFollowPaused:false, chatListPromise:null, chatListKey:'', chatListRendered:false, chatListServerLoaded:false, chatListComplete:false, chatListTag:'', chatListFailed:false,
+          initialScrollChatId:'', bottomFollowPaused:false, chatListPromise:null, chatListKey:'', chatListRendered:false, chatListServerLoaded:false, chatListComplete:false, chatListTag:'', chatListBase:null, chatListFailed:false,
           chatListTopPending:true, chatListScrollActive:false, chatListPointerActive:false, chatListPendingData:null,
           chatListRows:[], chatListWindowStart:-1, chatListWindowEnd:-1,
           adminRequestToken:msgState.adminRequestToken + 1, lastRolesAt:0, lastRolesChatId:'', lastRolesAppid:'', botIsAdmin:false, botRole:'',
@@ -5506,6 +5506,27 @@
         chats.sort(compareMsgChats);
         return null;
       };
+      const dropMsgListBase = () => {
+        msgState.chatListTag = '';
+        msgState.chatListBase = null;
+      };
+      const expandMsgChatDelta = (data, tag) => {
+        // 只引用上次真正渲染过的原始快照。界面上的已读、置顶和实时覆盖不参与编号。
+        const base = msgState.chatListBase;
+        if (!tag || !base || msgState.chatListTag !== tag || data.base_tag !== tag
+          || !msgInSelectedBot(data) || !/^[0-9a-f]{64}$/.test(data.snapshot_tag)
+          || data.has_more || data.total !== data.chat_delta.length) return null;
+        const chats = [], seen = new Set();
+        for (const part of data.chat_delta) {
+          const chat = Number.isSafeInteger(part) && part >= 0 ? base[part] : part;
+          if (!msgInSelectedBot(chat) || !chat.chat_id || !['user','group'].includes(chat.chat_type)) return null;
+          const key = msgChatKey(chat);
+          if (seen.has(key)) return null;
+          seen.add(key);
+          chats.push(chat);
+        }
+        return {...data, chats};
+      };
       const updateMsgChatSnapshot = (data) => {
         if (data._server_snapshot) {
           msgState.chatListComplete = !data.has_more && !(Number(data.total) > data.chats.length);
@@ -5542,10 +5563,11 @@
           // 只有已提交到当前机器人页面的完整快照才可用于下一次校准。
           msgState.chatListTag = data._server_snapshot && msgState.chatListComplete && /^[0-9a-f]{64}$/.test(data.snapshot_tag)
             ? data.snapshot_tag : '';
+          msgState.chatListBase = msgState.chatListTag ? data.chats : null;
           [msgState.adminByChat, msgState.adminScanAttempted, msgState.adminScanFailures, msgState.adminCheckedAt]
             .forEach((map) => map.forEach((_value, key) => { if (!knownChatIds.has(String(key))) map.delete(key); }));
         }
-        if (sweepMsgChatOverlays(!changes)) msgState.chatListTag = '';
+        if (sweepMsgChatOverlays(!changes)) dropMsgListBase();
         if (msgState.chatId && (!changes || (!msgState.realtimeMessageTimer
             && updates.has(msgScopeKey(msgState.chatType, msgState.chatId, msgState.chatAppid))))) {
           updateMsgHead({});
@@ -5852,14 +5874,16 @@
       });
       const addMsgChatsRetry = (node) => {
         const retry = document.createElement('button');
-        retry.type = 'button'; retry.className = 'btn secondary'; retry.textContent = '重试';
+        retry.type = 'button'; retry.className = 'msg-load-retry'; retry.textContent = '重新加载';
         retry.dataset.msgChatsRetry = '';
         retry.addEventListener('click', () => {
           retry.disabled = true;
           retry.textContent = '正在加载…';
           void loadMsgChats(true);
         });
-        node.querySelector('.msg-empty').append(document.createElement('br'), retry);
+        const empty = node.querySelector('.msg-empty');
+        empty.classList.add('msg-load-error');
+        empty.append(retry);
       };
       // 只在即将进入消息页时预取列表首页，不预读任何会话正文。
       const msgFirstListSize = 50;
@@ -5913,7 +5937,7 @@
         const current = () => !controller.signal.aborted && requestId === msgState.chatListRequest
           && params.appid === msgState.selectedAppid;
         const fetchPage = async (size, tag) => {
-          const body = JSON.stringify({...params, page_size:size, ...(tag ? {snapshot_tag:tag} : {})});
+          const body = JSON.stringify({...params, page_size:size, ...(tag ? {snapshot_tag:tag, accept_delta:Boolean(msgState.chatListBase)} : {})});
           for (let attempt = 0; current(); attempt++) {
             const entry = !attempt && size === msgFirstListSize && !force && msgListIntent?.appid === params.appid
               && msgListIntent.promise ? msgListIntent : null;
@@ -5955,11 +5979,19 @@
             // 首屏和后续全量快照与输入解耦，返回时按最新关键词筛选。
             const initial = !msgState.chatListServerLoaded;
             for (const size of initial ? [msgFirstListSize, 0] : [0]) {
+              if (!size && msgOpeningRead) {
+                await msgOpeningRead.catch(() => {});
+                if (!current()) return;
+              }
               const tag = !size && !force && msgState.chatListComplete ? msgState.chatListTag : '';
-              const data = await fetchPage(size, tag);
+              let data = await fetchPage(size, tag);
               if (!current()) return;
+              if (Array.isArray(data?.chat_delta)) {
+                data = expandMsgChatDelta(data, tag) || await fetchPage(0, '');
+                if (!current()) return;
+              }
               if (data?.unchanged && tag && tag === msgState.chatListTag && msgInSelectedBot(data)) {
-                if (sweepMsgChatOverlays(true)) msgState.chatListTag = '';
+                if (sweepMsgChatOverlays(true)) dropMsgListBase();
                 if (msgState.chatListRows.length) scheduleAutoScanAdminGroups();
                 msgLastListAt = Date.now();
                 return data;
@@ -5998,7 +6030,9 @@
         msgState.chatListPromise = requestPromise;
         return requestPromise;
       };
+      let msgReconnectDelay = 3000;
       const closeMsgEvents = () => {
+        msgReconnectDelay = 3000;
         dropMsgListIntent(); dropMsgOpeningPrefetch();
         discardMsgHistoryPrefetch();
         cancelMsgQuoteJump(true);
@@ -6013,7 +6047,7 @@
         msgState.chatListScrollActive = false;
         msgState.chatListPointerActive = false;
         msgState.chatListPendingData = null;
-        msgState.chatListTag = '';
+        dropMsgListBase();
         cancelMsgRealtimeMessageRender();
         msgState.historyOlderLoading = false;
         if (msgState.chatListAbort) { msgState.chatListAbort.abort(); msgState.chatListAbort = null; }
@@ -6166,7 +6200,7 @@
         for (const key of msgState.historyCache.keys()) { try { const [appid, type, id] = JSON.parse(key); if (affects(type, id, appid)) msgState.historyCache.delete(key); } catch (_) {} }
         for (const [key, chat] of msgState.realtimeChats) if (!keepSummary(chat)) msgState.realtimeChats.delete(key);
         msgState.chats = msgState.chats.filter(keepSummary);
-        msgState.chatListTag = '';
+        dropMsgListBase();
         msgState.chatListRequest += 1; msgState.chatListAbort?.abort(); msgState.chatListAbort = null;
         msgState.chatListPromise = null; msgState.chatListKey = ''; msgState.chatListPendingData = null;
         msgState.chatListScrollActive = false; msgState.chatListPointerActive = false;
@@ -6248,7 +6282,8 @@
         msgState.eventReconnect = setTimeout(() => {
           msgState.eventReconnect = null;
           if (!$('page-messages')?.hidden) connectMsgEvents();
-        }, 3000);
+        }, msgReconnectDelay);
+        msgReconnectDelay = Math.min(30000, msgReconnectDelay * 2);
       };
       const connectMsgSse = () => {
         if (!consoleAppid || msgState.eventSource || msgState.eventSocket || $('page-messages')?.hidden) return;
@@ -6266,29 +6301,32 @@
         };
         msgState.eventSource = source;
         msgState.eventTransport = '';
+        const current = () => source.active && msgState.eventSource === source
+          && appid === consoleAppid && generation === consoleGeneration;
+        const disconnected = () => {
+          if (!current()) return;
+          source.close();
+          msgState.eventSource = null;
+          msgState.eventTransport = '';
+          scheduleMsgRealtimeReconnect();
+        };
         bridge.subscribeSSE('console/events', {
           onOpen: () => {
-            if (!source.active || msgState.eventSource !== source) return;
-            msgState.eventTransport = 'sse';
+            if (current()) msgState.eventTransport = 'sse';
           },
           onMessage: (event) => {
-            if (source.active && appid === consoleAppid && generation === consoleGeneration
-              && msgState.eventSource === source) handleMsgRealtimeData(event?.parsed ?? event?.raw ?? event);
+            if (!current()) return;
+            const data = event?.parsed ?? event?.raw ?? event;
+            if (event?.eventType === 'error') {
+              if (data?.error === 'unauthorized') { source.close(); showAuthError({status:401}); }
+              else disconnected();
+              return;
+            }
+            msgReconnectDelay = 3000;
+            handleMsgRealtimeData(data);
           },
-          onClose: () => {
-            if (!source.active) return;
-            source.close();
-            if (msgState.eventSource !== source) return;
-            msgState.eventSource = null; msgState.eventTransport = '';
-            scheduleMsgRealtimeReconnect();
-          },
-          onError: () => {
-            if (!source.active) return;
-            source.close();
-            if (msgState.eventSource !== source) return;
-            msgState.eventSource = null; msgState.eventTransport = '';
-            scheduleMsgRealtimeReconnect();
-          },
+          onClose: disconnected,
+          onError: disconnected,
         }, {appid}).then((subscriptionId) => {
           if (!source.active || msgState.eventSource !== source) {
             if (subscriptionId) void bridge.unsubscribeSSE(subscriptionId).catch(() => {});
@@ -6296,12 +6334,7 @@
           }
           source.subscriptionId = subscriptionId;
           msgState.eventTransport = 'sse';
-        }).catch(() => {
-          if (!source.active || msgState.eventSource !== source) return;
-          source.close();
-          msgState.eventSource = null; msgState.eventTransport = '';
-          scheduleMsgRealtimeReconnect();
-        });
+        }).catch(disconnected);
       };
       const connectMsgEvents = () => {
         connectMsgSse();
@@ -8267,7 +8300,7 @@
           const type = String(item.type || item.media_type || '文件');
           const contentType = String(item.content_type || item.mime_type || '').toLowerCase();
            const directSrc = msgImgbedUrl(item.imgbed_url) || item.src || item.url || item.download_url;
-           const saveLabel = ({queued:'保存中', downloading:'保存中', downloaded:'保存中', uploading:'保存中', submitting:'保存中', unknown:'保存结果待确认', failed:'保存失败', waiting_source:'等待附件地址', waiting_token:'待配置图床'})[String(item.imgbed_status || '')] || '';
+           const saveLabel = ({queued:'保存中', downloading:'保存中', downloaded:'保存中', uploading:'保存中', submitting:'保存中', unknown:'保存结果待确认', failed:'保存失败', waiting_source:'等待附件地址', source_expired:'QQ 附件地址已过期，等待新地址', waiting_token:'待配置图床'})[String(item.imgbed_status || '')] || '';
            const saveBadge = saveLabel ? `<small class="msg-media-save-status">${esc(saveLabel)}</small>` : '';
            const inlineSrc = String(item.optimistic_data || '').match(/^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/i) && String(item.optimistic_data).length <= 12000000 ? String(item.optimistic_data) : '';
            const src = safeMediaUrl(directSrc) || inlineSrc;
@@ -9854,7 +9887,9 @@
             controller.signal, false).then((data) => (
               data.chat_id === chatId && data.chat_type === chatType && String(data.appid || '') === appid
                 && data.recalled_only !== true ? data : null
-            )).catch(() => null);
+            ));
+          // 无人接收的预取也要处理拒绝。点选时仍需保留真实状态码，尤其不能重放 401。
+          void entry.promise.catch(() => {});
         };
         if (immediate) start();
         else msgOpeningPrefetch.pending = {row, scope, timer:setTimeout(start, 80)};
@@ -9993,6 +10028,27 @@
         startMsgHistoryPrefetch('before', scope, key, (signal) => requestMsgHistoryPage(chatId, chatType, chatAppid,
           beforeId, beforeKey, beforeId ? msgHistoryPrefetchSize : msgHistoryInitialPageSize, signal));
       };
+      // 只有用户点开的只读首屏可在一次短暂故障后重取。第一次包括已经在途的意图预取，
+      // 两次共用原有总时限。换群、清理和隐藏离页由外层 signal 终止，不补发请求。
+      let msgOpeningRead = null;
+      const readOpeningMsgPage = async (entry, signal, request) => {
+        const first = entry?.controller || new AbortController();
+        const stop = () => first.abort();
+        signal.addEventListener('abort', stop, {once:true});
+        let stalled = false;
+        const timer = setTimeout(() => { stalled = true; stop(); }, 3200);
+        try {
+          const data = await (entry?.promise || request(first.signal));
+          if (data && !signal.aborted) return data;
+        } catch (error) {
+          if (signal.aborted || !canRetryMsgHistory(error, stalled)) throw error;
+        } finally {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', stop);
+        }
+        if (signal.aborted) throw new DOMException('已取消', 'AbortError');
+        return request(signal);
+      };
       const loadMsgHistory = async (older = false, quiet = false, authoritative = false, opening = false,
         olderLimit = msgHistoryInitialPageSize, automatic = null) => {
         if (!msgState.chatId) return;
@@ -10023,7 +10079,7 @@
         const smallPage = opening && !older && !quiet && !returningWindow;
         const prefetched = older ? takeMsgHistoryPrefetch('before', requestScope, msgOlderPrefetchKey(beforeId, before))
           : smallPage && !msgState.recalledOnly ? takeMsgOpeningPrefetch(requestScope) : null;
-        const controller = prefetched?.controller || new AbortController();
+        const controller = (!smallPage && prefetched?.controller) || new AbortController();
         msgState[older ? 'historyOlderAbort' : 'historyAbort'] = controller;
         if (!older) msgState.historyActiveScope = requestScope;
         let timedOut = false;
@@ -10045,12 +10101,21 @@
         try {
           const historyLimit = older ? olderLimit
             : (smallPage || quiet) ? msgHistoryInitialPageSize : msgHistoryPageSize;
-          let data = prefetched ? await prefetched.promise : null;
+          const recalledOnly = msgState.recalledOnly;
+          const requestPage = (signal) => requestMsgHistoryPage(requestChatId, requestChatType, requestAppid,
+            beforeId, before, historyLimit, signal, recalledOnly);
+          let data;
+          if (smallPage) {
+            const read = msgOpeningRead = readOpeningMsgPage(prefetched, controller.signal, requestPage);
+            try { data = await read; }
+            finally { if (msgOpeningRead === read) msgOpeningRead = null; }
+          } else {
+            data = prefetched ? await prefetched.promise : null;
+            if (!data && requestIsCurrent() && !controller.signal.aborted) data = await requestPage(controller.signal);
+          }
           if (!requestIsCurrent()) return;
           if (timedOut) throw new DOMException('消息加载超时', 'TimeoutError');
           if (controller.signal.aborted) return automatic ? 'retry' : undefined;
-          if (!data) data = await requestMsgHistoryPage(requestChatId, requestChatType, requestAppid,
-            beforeId, before, historyLimit, controller.signal);
           requesting = false;
           if (!requestIsCurrent() || (!older && !returningWindow && msgState.historyWindow)
             || (data.recalled_only === true) !== msgState.recalledOnly
@@ -10168,7 +10233,7 @@
           if (error.status === 401) { showAuthError(error); return; }
           const message = timedOut ? '消息加载超时，请重试' : '消息加载失败，请重试';
           if (!older && !msgState.messages.length && body?.querySelector('.msg-loading')) {
-            body.innerHTML = `<div class="msg-empty" role="status">${message}<br><button type="button" class="btn secondary" data-msg-history-retry>重试</button></div>`;
+            body.innerHTML = `<div class="msg-empty msg-load-error" role="status">${message}<button type="button" class="msg-load-retry" data-msg-history-retry>重新加载</button></div>`;
             body.querySelector('[data-msg-history-retry]')?.addEventListener('click', () => {
               if (!msgMatchesCurrent(requestChatType, requestChatId, requestAppid)) return;
               body.innerHTML = '<div class="msg-loading" role="status" aria-label="正在加载消息"><span></span><span></span><span></span></div>';
@@ -10803,7 +10868,9 @@
         page.error = '';
         // 让首屏历史先占用 Bridge，快速切群时只为停留的群启动侧栏请求。
         const ready = !force && !retry && !page.loaded
-          ? new Promise((resolve) => setTimeout(resolve, 120)) : Promise.resolve();
+          ? new Promise((resolve) => setTimeout(resolve, 120)).then(() => {
+            if (isCurrent() && msgOpeningRead) return msgOpeningRead.catch(() => {});
+          }) : Promise.resolve();
         page.pending = ready.then(() => {
           if (!isCurrent()) return;
           return api(`message/group-${kind}`, {method:'POST', signal:controller.signal, body:JSON.stringify({

@@ -22,6 +22,7 @@ from PIL import Image
 
 图床地址 = "https://mantou-imgbed.pages.dev"
 上传分片大小 = 16 * 1024 * 1024
+_文件名字节上限 = 384
 _响应上限 = 64 * 1024
 _错误响应上限 = 16 * 1024
 _错误读取时限 = 10
@@ -175,11 +176,29 @@ def _规范文件名(文件名: Any) -> str:
         名称字节数 = len(名称.encode("utf-8"))
     except UnicodeError:
         raise 图床错误("file_name") from None
-    if not 名称 or 名称 in (".", "..") or 名称字节数 > 384 or any(
+    if not 名称 or 名称 in (".", "..") or 名称字节数 > _文件名字节上限 or any(
         ord(字符) < 32 or 127 <= ord(字符) <= 159 for 字符 in 名称
     ):
         raise 图床错误("file_name")
     return 名称
+
+
+def 归档上传文件名(名称: str) -> str:
+    """只修整归档上传副本的名称，不改 QQ 附件、磁盘路径或已绑定的上传进度。"""
+    名称 = 名称.replace("\\", "/").rsplit("/", 1)[-1]
+    名称 = re.sub(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]+", "_", 名称).strip()
+    if 名称 in {"", ".", ".."}:
+        return "file.bin"
+    原文 = 名称.encode("utf-8")
+    if len(原文) > _文件名字节上限:
+        主体, 后缀 = os.path.splitext(名称)
+        if len(后缀.encode("utf-8")) > 64:
+            主体, 后缀 = 名称, ""
+        # 长度按 UTF-8 计，保留扩展名，避免同前缀的长文件名被截成同名。
+        尾部 = "-" + hashlib.sha256(原文).hexdigest()[:12] + 后缀
+        限长 = _文件名字节上限 - len(尾部.encode("utf-8"))
+        名称 = 主体.encode("utf-8")[:限长].decode("utf-8", errors="ignore") + 尾部
+    return _规范文件名(名称)
 
 
 def _准备进度(旧进度, 资料: dict[str, Any], 上传Token: str) -> dict[str, Any]:

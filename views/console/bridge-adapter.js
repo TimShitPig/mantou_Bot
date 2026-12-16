@@ -12,6 +12,7 @@
     crypto.getRandomValues(bytes);
     return [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('');
   };
+  const unpack = window.__MANTOU_GZIP_RESPONSE__;
   const asResponse = (status, body) => {
     const code = Number.isInteger(status) && status >= 200 && status <= 599 ? status : 503;
     const payload = JSON.stringify(body ?? {});
@@ -38,6 +39,7 @@
     const requestId = newRequestId();
     const query = [...url.searchParams.entries()].map(([key, value]) => [key, value]);
     const envelope = {path:url.pathname, method, query, request_id:requestId};
+    if (decoded && unpack) envelope.accept_gzip = true;
     const files = [];
     const pendingUploads = new Set();
     let dispatchStarted = false;
@@ -92,6 +94,13 @@
       if (signal?.aborted) throw abortError();
       const received = unwrap(result);
       const status = received?.http_status;
+      if (decoded && typeof received?.gzip_body === 'string') {
+        const data = await wait(unpack(received.gzip_body).json());
+        if (signal?.aborted) throw abortError();
+        if (status !== 200) return asResponse(status, data);
+        if (received.snapshot_tag) data.snapshot_tag = received.snapshot_tag;
+        return {ok:true, status, json:async () => data};
+      }
       // 消息快照和历史已由 Bridge 解码。仅内部读取路径可直接消费对象，普通 fetch 仍返回标准 Response。
       if (decoded && status === 200 && received?.body && typeof received.body === 'object') {
         return {ok:true, status, json:async () => received.body};

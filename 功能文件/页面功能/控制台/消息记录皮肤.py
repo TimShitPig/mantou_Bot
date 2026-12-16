@@ -1,6 +1,25 @@
 """消息记录的日夜主题，与会话布局和交互样式分开维护。"""
 
 消息记录皮肤 = """
+    .messages-workspace .msg-empty.msg-load-error {
+      display:flex; flex-direction:column; align-items:center; justify-content:center;
+      gap:12px; padding:20px 12px; color:var(--ink); font-size:14px; line-height:1.55;
+    }
+    .messages-workspace .msg-body .msg-load-error {
+      margin:clamp(12px,5vh,52px) auto 8px; max-width:min(300px,94%); border:1px solid var(--line);
+      border-radius:20px; background:var(--panel); box-shadow:0 8px 25px #173c7714;
+    }
+    .messages-workspace .msg-body .msg-load-error::before {
+      content:""; width:56px; height:48px; background:url("./mantou.svg") center/contain no-repeat;
+    }
+    .messages-workspace .msg-load-retry {
+      min-height:40px; padding:8px 20px; border:0; border-radius:12px; cursor:pointer;
+      background:var(--msg-button-fill); color:white; font:inherit; font-weight:650;
+      box-shadow:0 5px 12px -5px #1c48bf85;
+    }
+    .messages-workspace .msg-load-retry:not(:disabled):hover { background:var(--msg-button-hover); }
+    .messages-workspace .msg-load-retry:disabled { opacity:.7; cursor:wait; }
+    .messages-workspace .msg-load-retry:focus-visible { outline:2px solid var(--primary); outline-offset:3px; }
     .msg-media-save-status { display:block; margin-top:4px; color:var(--muted); font-size:11px; }
     .msg-tag.member-removed { background:var(--danger-bg); color:var(--danger); }
     /* 与后台共用表面及控件色；气泡保留独立色值，手机 QQ 配色在下方覆盖。 */
