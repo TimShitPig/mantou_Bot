@@ -784,6 +784,8 @@ async def _执行批量移除(chat_id, appid, http, member_openids, add_to_membe
         if 保护:
             return _错误(保护, "不能移除群主、管理员或机器人", 403)
         名单 = _批量移除昵称快照(chat_id, appid, member_openids)
+        固定会话 = http._session
+        清理代次 = 消息记录.群消息清理代次(chat_id, appid)
         批次 = 消息记录.暂存批量群移除(chat_id, appid, member_openids, 名单)
         已确认 = False
         确认时间 = None
@@ -816,39 +818,73 @@ async def _执行批量移除(chat_id, appid, http, member_openids, add_to_membe
         try:
             联动结果 = await _移除后撤回消息(
                 chat_id, appid, http, member_openids, 确认时间, 固定数据库键,
-                固定令牌=固定令牌, anchor_message_id=anchor_message_id,
+                固定令牌=固定令牌, 固定会话=固定会话, 清理代次=清理代次, anchor_message_id=anchor_message_id,
             )
         except asyncio.CancelledError:
             raise
         except Exception as 异常:
             # QQ 已确认移除。后续处理失败不能让客户端误以为需要重发移除。
             logger.warning("群移除联动处理失败：阶段=after_remove，错误类型=%s", type(异常).__name__)
-            联动结果 = {"recall_incomplete": True, "recalled_message_ids": [], "member_state_persisted": False}
+            联动结果 = {"recall_incomplete": True, "recalled_message_ids": [], "member_state_persisted": False,
+                    "recall_message": "消息撤回未完成，请刷新确认"}
         return {"ok": True, "partial": bool(失败) or 黑名单未确认,
                 "member_openids": list(member_openids), "removed_openids": list(member_openids),
                 "add_to_member_blacklist_fail_openids": 失败 or [], "blacklist_unconfirmed": 黑名单未确认,
                 "message": 文案, **联动结果}
 
 
+_联动撤回提示 = {
+    "bot_not_admin": "机器人不是本群管理员，无法撤回成员消息",
+    "recall_disabled": "群主未开启「撤回他人消息」权限",
+    "bot_removed": "机器人已不在本群，无法撤回消息",
+    "permission_denied": "QQ 拒绝撤回，请核对群管理员身份和「撤回他人消息」权限",
+    "auth_expired": "机器人认证已失效，撤回未完成",
+    "rate_limited": "QQ 撤回请求受限，撤回未完成",
+    "scope_mismatch": "机器人或群会话已变化，已停止撤回",
+    "history_changed": "聊天记录已清理，已停止撤回",
+    "history_conflict": "消息归属不一致，已停止撤回",
+}
+
+
+def _联动撤回结果文案(汇总, 限制, 超时限数, 查询未完成, 有锚点):
+    if not 汇总["selected"] and not 限制 and not 查询未完成:
+        return "所点消息仅用于定位，前后没有可撤回的消息" if 有锚点 else "最近 40 条中没有可撤回的消息"
+    提示 = [f"已撤回 {汇总['succeeded']} 条"] if 汇总["succeeded"] else []
+    if 超时限数:
+        提示.append(f"{超时限数} 条超过 QQ 的 2 分钟撤回时限")
+    if 限制:
+        提示.append(_联动撤回提示[限制])
+    elif 汇总["failed"] > 超时限数 or 汇总["skipped"]:
+        提示.append(f"{汇总['failed'] - 超时限数 + 汇总['skipped']} 条未能撤回")
+    if 查询未完成:
+        提示.append("未能定位消息或读取完整记录，撤回未完成")
+    return "，".join(提示)
+
+
 async def _移除后撤回消息(
-    chat_id, appid, http, member_openids, 确认时间, 固定数据库键=None, *, 固定令牌, anchor_message_id=None,
+    chat_id, appid, http, member_openids, 确认时间, 固定数据库键, *, 固定令牌, 固定会话, 清理代次, anchor_message_id=None,
 ):
     """仅在移除已确认后处理本群目标成员；撤回失败不撤销移除结果。"""
     汇总 = {"selected": 0, "succeeded": 0, "failed": 0, "skipped": 0}
     资料 = {}
     已撤回 = []
-    待撤回 = []
+    待撤回 = {}
     标记完成 = True
     标记待持久化 = False
     标记保存失败 = False
     查询未完成 = False
     超时限数 = 0
     固定机器人 = SimpleNamespace(api=SimpleNamespace(_http=http))
-    if 固定数据库键 is None:
-        固定数据库键 = 消息记录._群成员状态上下文()[1]
 
     def 作用域仍有效():
         return 消息记录._群成员状态上下文()[1] == 固定数据库键
+
+    def 撤回限制():
+        if not 作用域仍有效() or http._token is not 固定令牌 or http._session is not 固定会话:
+            return "scope_mismatch"
+        if 消息记录.群消息清理代次(chat_id, appid) != 清理代次:
+            return "history_changed"
+        return 消息记录.联动撤回限制(chat_id, appid)
 
     for 成员 in member_openids:
         if not 作用域仍有效():
@@ -882,11 +918,10 @@ async def _移除后撤回消息(
                     "member_state_version": int(确认时间 * 1_000_000),
                 }
             logger.warning("群移除联动处理失败：阶段=member_state，错误类型=%s", type(异常).__name__)
-    # 移除成功不能证明有撤回权限。没有已核验的授权时也不必查询聊天历史。
-    授权 = 消息记录.读取联动撤回授权(http, chat_id, appid, 固定数据库键)
-    for 成员 in member_openids if 授权 is not None else ():
-        if not 作用域仍有效():
-            查询未完成 = True
+    # 资料接口可能没有白名单或正在冷却。只拦截明确拒绝，撤回授权由 QQ 对每条 DELETE 校验。
+    限制 = 撤回限制()
+    for 成员 in member_openids:
+        if 限制:
             break
         try:
             编号列表 = await 消息记录.获取群成员最近可撤回消息编号(
@@ -902,31 +937,49 @@ async def _移除后撤回消息(
         if not isinstance(编号列表, list) or any(not isinstance(编号, str) for 编号 in 编号列表):
             查询未完成 = True
             continue
-        待撤回.extend(list(dict.fromkeys(编号列表))[:40])
-    待撤回 = list(dict.fromkeys(待撤回))
+        for 编号 in 编号列表[:40]:
+            if 待撤回.setdefault(编号, 成员) != 成员:
+                限制 = "history_conflict"
+                break
+        限制 = 限制 or 撤回限制()
     汇总["selected"] = len(待撤回)
     范围 = 群管功能.移除联动撤回范围(
-        appid, chat_id, http, 固定令牌, 固定数据库键, 授权, frozenset(待撤回), time.monotonic(),
+        appid, chat_id, http, 固定令牌, 固定数据库键, 固定会话, 清理代次, frozenset(待撤回), time.monotonic(),
     )
 
+    被拒成员 = set()
+    标记任务 = []
+
     async def 撤回一个(编号):
-        nonlocal 标记完成, 超时限数
-        if not 作用域仍有效() or str(getattr(getattr(http, "_token", None), "app_id", "")) != appid:
-            汇总["skipped"] += 1
+        nonlocal 超时限数, 限制
+        if 待撤回[编号] in 被拒成员:
             return
         try:
             成功 = await 群管功能.使用QQ官方消息撤回(固定机器人, 编号, chat_id, 权限上下文=范围)
         except asyncio.CancelledError:
             raise
+        except 群管功能.QQ官方群操作错误 as 异常:
+            限制 = 异常.reason if 异常.reason in _联动撤回提示 else "scope_mismatch"
+            return
         except Exception as 异常:
             汇总["failed"] += 1
             错误码 = 群管功能.获取QQ官方撤回错误码(异常)
+            状态 = getattr(异常, "http_status", "none")
             if 错误码 == "40064004":
                 超时限数 += 1
                 return
+            if 错误码 == "40062003":
+                # QQ 也会因目标成员身份拒绝该请求，不能据此判断其他成员的消息。
+                被拒成员.add(待撤回[编号])
+            elif 错误码 == "11253" or 状态 == 403:
+                限制 = "permission_denied"
+            elif 状态 == 429:
+                限制 = "rate_limited"
+            elif 状态 == 401 or 错误码 == "11243":
+                限制 = "auth_expired"
             logger.warning(
                 "群移除联动处理失败：阶段=recall，HTTP状态=%s，业务码=%s，错误类型=%s",
-                getattr(异常, "http_status", "none"), 错误码, type(异常).__name__,
+                状态 if type(状态) is int else "unknown", 错误码, type(异常).__name__,
             )
             return
         if 成功 is not True:
@@ -934,7 +987,12 @@ async def _移除后撤回消息(
             return
         汇总["succeeded"] += 1
         已撤回.append(编号)
-        if not 作用域仍有效():
+        # 已确认的标记可能等待共享写锁，后续 DELETE 不能被本地排队耗尽撤回时限。
+        标记任务.append(asyncio.create_task(保存撤回标记(编号), name="移除成员撤回标记"))
+
+    async def 保存撤回标记(编号):
+        nonlocal 标记完成
+        if not 作用域仍有效() or 消息记录.群消息清理代次(chat_id, appid) != 清理代次:
             标记完成 = False
             return
         try:
@@ -945,24 +1003,46 @@ async def _移除后撤回消息(
             标记完成 = False
             # DELETE 已确认；只记录本地保存失败，不再次提交撤回。
             logger.warning("群移除联动处理失败：阶段=recall_state，错误类型=%s", type(异常).__name__)
-    # 一次批次统一调度；底层复用官方已验证单消息接口及其共享QPS调度。
-    任务 = [asyncio.create_task(撤回一个(编号), name="移除成员批量撤回") for 编号 in 待撤回]
+
+    # 第一条就是实际撤回。遇到明确拒绝不再对同一目标追加请求，其余消息共用原有 QPS 调度。
+    编号迭代 = iter(待撤回)
+
+    async def 消费():
+        for 编号 in 编号迭代:
+            if 限制:
+                return
+            await 撤回一个(编号)
+
+    任务 = []
     try:
-        await asyncio.gather(*任务)
+        if 待撤回 and not 限制:
+            await 撤回一个(next(编号迭代))
+        if not 限制 and len(待撤回) > 1:
+            任务 = [asyncio.create_task(消费(), name="移除成员批量撤回") for _ in range(min(4, len(待撤回) - 1))]
+            await asyncio.gather(*任务)
+        if 标记任务:
+            await asyncio.gather(*标记任务)
     finally:
-        for 单项 in 任务:
+        for 单项 in 任务 + 标记任务:
             if not 单项.done():
                 单项.cancel()
-        await asyncio.gather(*任务, return_exceptions=True)
-    if 超时限数:
-        logger.info("群移除联动撤回超出时限：业务码=40064004，条数=%s", 超时限数)
+        await asyncio.gather(*任务, *标记任务, return_exceptions=True)
+    限制 = 限制 or ("permission_denied" if 被拒成员 else "")
+    汇总["skipped"] = 汇总["selected"] - 汇总["succeeded"] - 汇总["failed"]
+    未完成 = bool(限制 or 查询未完成 or 汇总["failed"] or 汇总["skipped"])
+    if 未完成 or not 待撤回:
+        logger.info(
+            "群移除联动撤回：窗口=%s，选中=%s，成功=%s，失败=%s，跳过=%s，超时限(40064004)=%s，原因=%s",
+            "around_message" if anchor_message_id else "recent", 汇总["selected"], 汇总["succeeded"],
+            汇总["failed"], 汇总["skipped"], 超时限数, 限制 or ("history_unavailable" if 查询未完成 else "none"),
+        )
     return {
         "member_profiles": 资料 if 作用域仍有效() else {}, "member_state_persisted": 标记完成,
         "member_state_pending": 标记待持久化, "member_state_write_failed": 标记保存失败,
         "member_scope_current": 作用域仍有效(),
         "recall_summary": 汇总, "recalled_message_ids": 已撤回, "recall_expired": 超时限数,
-        "recall_authorization_missing": 授权 is None,
-        "recall_incomplete": 授权 is None or 查询未完成 or not 作用域仍有效() or bool(汇总["failed"] or 汇总["skipped"]),
+        "recall_incomplete": 未完成, "recall_reason": 限制,
+        "recall_message": _联动撤回结果文案(汇总, 限制, 超时限数, 查询未完成, bool(anchor_message_id)),
     }
 
 

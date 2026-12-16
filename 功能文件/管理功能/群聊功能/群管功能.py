@@ -364,7 +364,8 @@ async def 处理群踢人(event: AstrMessageEvent, 命令文本: str, 配置: An
     if 结果.get("reason") == "duplicate_event":
         return None
     if 结果.get("ok") is True:
-        return f"已移除 {len(目标)} 位成员"
+        提示 = 结果.get("recall_message")
+        return f"已移除 {len(目标)} 位成员" + (f"，{提示}" if 提示 else "")
     if 结果.get("reason") == "group_permission":
         return "成员移除失败：请群主开启移除成员权限"
     if 结果.get("reason") == "api_permission":
@@ -1977,7 +1978,8 @@ class 移除联动撤回范围(NamedTuple):
     客户端: Any
     令牌: Any
     数据库键: str
-    授权: object
+    认证会话: Any
+    清理代次: tuple[int, int]
     消息编号: frozenset[str]
     创建时间: float
 
@@ -1992,9 +1994,14 @@ def _校验消息撤回范围(bot: Any, 群号: str, 编号: str, 范围: Any) -
     if (appid != 范围.appid or 群号 != 范围.群号 or 编号 not in 范围.消息编号
             or http is not 范围.客户端 or http._token is not 范围.令牌
             or not 0 <= time.monotonic() - 范围.创建时间 <= 120
-            or 消息记录._群成员状态上下文()[1] != 范围.数据库键 or 范围.授权 is None
-            or 消息记录.读取联动撤回授权(http, 群号, appid, 范围.数据库键) is not 范围.授权):
+            or 消息记录._群成员状态上下文()[1] != 范围.数据库键
+            or getattr(http, "_session", None) is not 范围.认证会话 or getattr(范围.认证会话, "closed", True)):
         raise QQ官方群操作错误("scope_mismatch")
+    if 消息记录.群消息清理代次(群号, appid) != 范围.清理代次:
+        raise QQ官方群操作错误("history_changed")
+    限制 = 消息记录.联动撤回限制(群号, appid)
+    if 限制:
+        raise QQ官方群操作错误(限制)
 
 
 async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = "", *, 权限上下文: dict | 移除联动撤回范围 | None = None) -> bool:
@@ -2037,6 +2044,14 @@ async def 使用QQ官方消息撤回(bot: Any, 消息编号: Any, 群号: str = 
         ) as 撤回会话:
             撤回会话._retry_connection = False
             _校验消息撤回范围(bot, 群号文本, 消息编号文本, 权限上下文)
+            if isinstance(权限上下文, 移除联动撤回范围):
+                # 等待共享 QPS 期间可能换号或续期。仅使用同一认证会话的当前请求头。
+                请求头 = dict(http客户端._headers)
+                访问令牌 = getattr(权限上下文.令牌, "access_token", None)
+                if (not isinstance(访问令牌, str) or not 访问令牌.strip()
+                        or 请求头.get("Authorization") != "QQBot " + 访问令牌
+                        or str(请求头.get("X-Union-Appid") or "") != 权限上下文.appid):
+                    raise QQ官方群操作错误("scope_mismatch")
             async with 撤回会话.request(
                 "DELETE", 地址, headers=请求头,
                 timeout=aiohttp.ClientTimeout(total=20), allow_redirects=False,

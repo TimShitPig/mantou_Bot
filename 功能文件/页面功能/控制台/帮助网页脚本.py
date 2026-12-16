@@ -6800,20 +6800,8 @@
           && msgMatchesCurrent('group', target.chat_id, target.appid) && msgState.selectedAppid === target.appid;
       };
       const msgRecallResultText = (result) => {
-        if (result?.recall_authorization_missing === true) return '，未确认本群撤回权限，已跳过撤回';
-        const summary = result?.recall_summary;
-        if (!summary || !['selected','succeeded','failed','skipped'].every((key) => Number.isSafeInteger(summary[key]) && summary[key] >= 0)) {
-          return result?.recall_incomplete === true ? '，消息撤回未完成，请刷新确认' : '';
-        }
-        const incomplete = result.recall_incomplete === true || summary.failed > 0 || summary.skipped > 0;
-        const expired = Number.isSafeInteger(result.recall_expired) && result.recall_expired > 0
-          && result.recall_expired <= summary.failed ? result.recall_expired : 0;
-        const other = summary.failed - expired + summary.skipped;
-        let text = `，已撤回 ${summary.succeeded} 条`;
-        if (expired) text += `，${expired} 条超过 QQ 的 2 分钟撤回时限`;
-        if (other) text += `，${other} 条未能撤回`;
-        else if (incomplete && !expired) text += '，消息撤回未完成，请刷新确认';
-        return text;
+        if (typeof result?.recall_message === 'string' && result.recall_message) return '，' + result.recall_message;
+        return result?.recall_incomplete === true ? '，消息撤回未完成，请刷新确认' : '';
       };
       const applyMsgRemovedMembersResult = (target, generation, result, requested) => {
         if (result?.member_scope_current === false || !msgKickTargetCurrent(target, generation)) return new Set();
