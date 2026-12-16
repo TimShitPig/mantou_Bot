@@ -8,6 +8,7 @@ import ipaddress
 import re
 import socket
 import ssl
+from contextlib import contextmanager, nullcontext
 from typing import Any
 from urllib.parse import urlsplit
 from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取当前机器人AppID
@@ -71,6 +72,133 @@ def _配置缓存键(数据库配置: dict[str, Any], 表名: str) -> tuple[int,
     return _运行状态表结构版本, hashlib.sha256(配置文本.encode("utf-8")).hexdigest()
 
 
+# 仅供控制台会话列表和历史中的独立 SELECT。批次不越过工作线程，也不持有事务。
+_查询线程 = globals().get("_查询线程") or threading.local()
+_查询池锁 = globals().get("_查询池锁") or threading.Lock()
+_空闲查询连接: list[tuple[float, tuple[int, str], Any]] = globals().get("_空闲查询连接", [])
+_查询池代次 = globals().get("_查询池代次", 0)
+_查询回收器: threading.Timer | None = globals().get("_查询回收器")
+_查询连接空闲秒数 = 30.0
+_查询连接上限 = 4
+
+
+def _释放查询连接(连接: Any) -> None:
+    try:
+        连接.close()
+    except Exception:
+        pass
+
+
+def _安排查询回收() -> None:
+    # 整个池只保留一个计时器，空闲时也能释放数据库连接。
+    global _查询回收器
+    if _查询回收器 is None and _空闲查询连接:
+        剩余 = _空闲查询连接[0][0] + _查询连接空闲秒数 - time.monotonic()
+        _查询回收器 = threading.Timer(max(0.1, 剩余), _回收空闲查询连接)
+        _查询回收器.daemon = True
+        _查询回收器.start()
+
+
+def _回收空闲查询连接() -> None:
+    global _查询回收器
+    待关 = []
+    with _查询池锁:
+        if _查询回收器 is not threading.current_thread():
+            return
+        _查询回收器 = None
+        截止 = time.monotonic() - _查询连接空闲秒数
+        while _空闲查询连接 and _空闲查询连接[0][0] <= 截止:
+            待关.append(_空闲查询连接.pop(0)[2])
+        _安排查询回收()
+    for 连接 in 待关:
+        _释放查询连接(连接)
+
+
+def 关闭消息查询连接() -> None:
+    """停止服务时立即清空空闲连接，在途批次结束后自行关闭。"""
+    global _查询池代次, _查询回收器
+    with _查询池锁:
+        _查询池代次 += 1
+        if _查询回收器 is not None:
+            _查询回收器.cancel()
+            _查询回收器 = None
+        待关 = list(_空闲查询连接)
+        _空闲查询连接.clear()
+    for _, _, 连接 in 待关:
+        _释放查询连接(连接)
+
+
+@contextmanager
+def 消息查询批次():
+    """只复用物理连接。每条查询均读已提交数据，查询结果不存入连接池。"""
+    if hasattr(_查询线程, "批次"):
+        yield
+        return
+    代次 = _查询池代次
+    批次 = _查询线程.批次 = {}
+    成功 = False
+    try:
+        yield
+        成功 = True
+    finally:
+        del _查询线程.批次
+        for 键, 连接 in 批次.items():
+            if 连接 is None:
+                continue
+            if 成功 and 连接.open and 连接.get_autocommit():
+                # PyMySQL 在普通游标关闭后仍引用最后一批行。空闲期间不保留聊天内容。
+                if getattr(连接, "_result", None) is not None:
+                    连接._result = None
+                with _查询池锁:
+                    if 代次 == _查询池代次 and len(_空闲查询连接) < _查询连接上限:
+                        _空闲查询连接.append((time.monotonic(), 键, 连接))
+                        _安排查询回收()
+                        continue
+            _释放查询连接(连接)
+
+
+def 批次持有连接(连接: Any) -> bool:
+    批次 = getattr(_查询线程, "批次", None)
+    return bool(批次) and any(项 is 连接 for 项 in 批次.values())
+
+
+def 取得消息查询连接(数据库配置: dict[str, Any]) -> Any | None:
+    """仅在显式读取批次中借用；空闲连接复用前先核对完整配置并探活。"""
+    批次 = getattr(_查询线程, "批次", None)
+    if 批次 is None:
+        return None
+    键 = _配置缓存键(数据库配置, 数据库配置["runtime_state_table"])
+    if 键 in 批次:
+        连接 = 批次[键]
+        if 连接 is None or not 连接.open:
+            # 同一请求只等待一次建连超时；下一次请求可重新连接。
+            raise 数据库连接错误("network")
+        return 连接
+    while True:
+        with _查询池锁:
+            if not _空闲查询连接:
+                break
+            上次, 原键, 连接 = _空闲查询连接.pop()
+        if 原键 == 键 and time.monotonic() - 上次 < _查询连接空闲秒数:
+            try:
+                连接.ping(reconnect=False)
+            except Exception:
+                pass
+            else:
+                批次[键] = 连接
+                return 连接
+        _释放查询连接(连接)
+    批次[键] = None
+    连接 = 打开数据库连接(数据库配置, 自动提交=True)
+    批次[键] = 连接
+    return 连接
+
+
+def _使用查询连接(数据库配置: dict[str, Any]):
+    借用 = 取得消息查询连接(数据库配置)
+    return nullcontext(借用) if 借用 is not None else 打开数据库连接(数据库配置)
+
+
 def _确保运行状态表一次(连接: Any, 数据库配置: dict[str, Any], 表名: str) -> None:
     """进程内缓存建表结果，避免每次状态读写都执行 DDL 和提交。"""
     键 = _配置缓存键(数据库配置, 表名)
@@ -121,7 +249,7 @@ def 批量读取运行状态值(
     表名 = 数据库配置.get("runtime_state_table") or 运行状态数据库表名
     占位 = ",".join("(%s,%s)" for _ in 查询键)
     参数 = tuple(值 for 项 in 查询键 for 值 in 项)
-    with 打开数据库连接(数据库配置) as 连接:
+    with _使用查询连接(数据库配置) as 连接:
         _确保运行状态表一次(连接, 数据库配置, 表名)
         with 连接.cursor() as 游标:
             游标.execute(
@@ -231,7 +359,7 @@ def 读取运行状态命名空间(配置: Any, 命名空间: str) -> dict[str, 
     命名空间 = _机器人状态命名空间(配置, 命名空间)
     数据库配置 = 获取数据库配置(配置)
     表名 = 数据库配置.get("runtime_state_table") or 运行状态数据库表名
-    with 打开数据库连接(数据库配置) as 连接:
+    with _使用查询连接(数据库配置) as 连接:
         _确保运行状态表一次(连接, 数据库配置, 表名)
         with 连接.cursor() as 游标:
             游标.execute(
@@ -463,7 +591,7 @@ def _分类数据库连接异常(异常: BaseException) -> tuple[str, int | None
     return 原因, 错误码
 
 
-def _建立数据库连接(数据库配置: dict[str, Any]) -> Any:
+def _建立数据库连接(数据库配置: dict[str, Any], *, 自动提交: bool = False) -> Any:
     try:
         import pymysql
         from pymysql.constants import CLIENT
@@ -475,7 +603,7 @@ def _建立数据库连接(数据库配置: dict[str, Any]) -> Any:
     参数 = {
         "host": 数据库配置["host"], "port": 数据库配置["port"],
         "user": 数据库配置["user"], "password": 数据库配置["password"],
-        "database": 数据库配置["database"], "charset": "utf8mb4", "autocommit": False,
+        "database": 数据库配置["database"], "charset": "utf8mb4", "autocommit": 自动提交,
         "connect_timeout": 数据库配置.get("connect_timeout", 10),
         "read_timeout": max(15, 数据库配置.get("connect_timeout", 10)),
         "write_timeout": max(15, 数据库配置.get("connect_timeout", 10)),
@@ -529,14 +657,14 @@ def 测试运行状态数据库连接(配置: Any) -> dict[str, Any]:
                 pass
 
 
-def 打开数据库连接(数据库配置: dict[str, Any]) -> Any:
+def 打开数据库连接(数据库配置: dict[str, Any], *, 自动提交: bool = False) -> Any:
     """打开 MySQL 连接；目标库不存在时自动创建。"""
     库名 = str(数据库配置.get("database") or "").strip()
     if not 库名:
         raise 数据库连接错误("configuration")
     临时连接 = None
     try:
-        return _建立数据库连接(数据库配置)
+        return _建立数据库连接(数据库配置, 自动提交=自动提交)
     except Exception as 连接异常:
         # 只有 MySQL 1049（未知数据库）需要建库。网络/鉴权失败继续建库
         # 只会重复等待连接超时，占住控制台或消息写入线程。
@@ -551,7 +679,7 @@ def 打开数据库连接(数据库配置: dict[str, Any]) -> Any:
                     "DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
                 )
             临时连接.commit()
-            return _建立数据库连接(数据库配置)
+            return _建立数据库连接(数据库配置, 自动提交=自动提交)
         except Exception as 建库异常:
             原因, 错误码 = _分类数据库连接异常(建库异常)
             raise 数据库连接错误(原因, 错误码) from 建库异常

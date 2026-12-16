@@ -4518,7 +4518,7 @@
         const next = /^\d{4,32}$/.test(String(appid || '').trim()) ? String(appid).trim() : '';
         if (next === msgState.selectedAppid) return;
         msgChatAvatarObserver?.disconnect();
-        dropMsgOpeningPrefetch();
+        dropMsgListIntent(); dropMsgOpeningPrefetch();
         discardMsgHistoryPrefetch();
         closeMsgHeadMenu(); closeAdminPopover();
         msgState.scopeGeneration += 1;
@@ -5756,7 +5756,7 @@
           msgState.panSelectionRequest = Number(msgState.panSelectionRequest || 0) + 1;
         }
         updateMsgPanSelector();
-        if (chatType === 'user') maybeRefreshMsgPrivateProfile(chat);
+        if (chatType === 'user') queueMicrotask(() => maybeRefreshMsgPrivateProfile(chat));
       };
       $('msg-lightbox-close')?.addEventListener('click', () => closeMsgLightbox());
       $('msg-lightbox')?.addEventListener('click', (e) => { if (e.target === $('msg-lightbox') || e.target === $('msg-lightbox-img')) closeMsgLightbox(); });
@@ -5775,9 +5775,43 @@
         });
         node.querySelector('.msg-empty').append(document.createElement('br'), retry);
       };
+      // 只在即将进入消息页时预取列表首页，不预读任何会话正文。
+      const msgFirstListSize = 50;
+      const msgListParams = (appid) => ({appid, filter:'snapshot', page:1});
+      let msgListIntent = null;
+      const dropMsgListIntent = () => {
+        clearTimeout(msgListIntent?.timer);
+        msgListIntent?.controller.abort();
+        msgListIntent = null;
+      };
+      const prepareMsgList = (immediate) => {
+        const appid = msgState.selectedAppid;
+        if (!appid || appid !== consoleAppid || consoleEntering || activeView === 'messages'
+            || msgState.chatListServerLoaded || msgState.chatListPromise || document.hidden
+            || navigator.connection?.saveData || msgListIntent?.promise) return;
+        dropMsgListIntent();
+        const entry = msgListIntent = {appid, controller:new AbortController()};
+        const start = () => {
+          if (entry !== msgListIntent || appid !== consoleAppid || document.hidden) return;
+          const body = JSON.stringify({...msgListParams(appid), page_size:msgFirstListSize});
+          entry.promise = api('message/chats', {method:'POST', botAppid:appid, body, signal:entry.controller.signal});
+          entry.promise.catch(() => {}); // 点击后沿用列表的超时、重试和错误处理。
+          entry.timer = setTimeout(dropMsgListIntent, 2500);
+        };
+        if (immediate) start();
+        else entry.timer = setTimeout(start, 100);
+      };
+      document.querySelectorAll('[data-view="messages"]').forEach((tab) => {
+        tab.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') prepareMsgList(false); });
+        tab.addEventListener('pointerdown', (e) => { if (e.isPrimary && e.button === 0) prepareMsgList(true); });
+        tab.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') dropMsgListIntent(); });
+        tab.addEventListener('pointercancel', dropMsgListIntent);
+        tab.addEventListener('focus', () => { if (tab.matches(':focus-visible')) prepareMsgList(false); });
+        tab.addEventListener('blur', dropMsgListIntent);
+      });
       const loadMsgChats = (force = false) => {
         if (!msgState.selectedAppid) return loadBotProfile().then(() => msgState.selectedAppid ? loadMsgChats(force) : undefined);
-        const params = {appid:msgState.selectedAppid, filter:'snapshot', page:1};
+        const params = msgListParams(msgState.selectedAppid);
         const paramsKey = JSON.stringify(params);
         if (!force && msgState.chatListPromise && msgState.chatListKey === paramsKey) return msgState.chatListPromise;
         const requestId = Number(msgState.chatListRequest || 0) + 1;
@@ -5795,7 +5829,13 @@
         const fetchPage = async (size, tag) => {
           const body = JSON.stringify({...params, page_size:size, ...(tag ? {snapshot_tag:tag} : {})});
           for (let attempt = 0; current(); attempt++) {
-            const fetchController = new AbortController();
+            const entry = !attempt && size === msgFirstListSize && !force && msgListIntent?.appid === params.appid
+              && msgListIntent.promise ? msgListIntent : null;
+            if (entry) {
+              clearTimeout(entry.timer);
+              msgListIntent = null;
+            } else dropMsgListIntent();
+            const fetchController = entry?.controller || new AbortController();
             // Bridge 取消后仍可能等待原请求返回，超时也要能立即结束本次等待。
             let abort;
             const interrupted = new Promise((_, reject) => {
@@ -5808,7 +5848,7 @@
             const timeout = setTimeout(abort, 18000);
             try {
               return await Promise.race([
-                api('message/chats', {method:'POST', botAppid:params.appid, body, signal:fetchController.signal}),
+                entry?.promise || api('message/chats', {method:'POST', botAppid:params.appid, body, signal:fetchController.signal}),
                 interrupted,
               ]);
             } catch (error) {
@@ -5826,7 +5866,7 @@
           try {
             // 首屏和后续全量快照与输入解耦，返回时按最新关键词筛选。
             const initial = !msgState.chatListServerLoaded;
-            for (const size of initial ? [50, 0] : [0]) {
+            for (const size of initial ? [msgFirstListSize, 0] : [0]) {
               const tag = !size && !force && msgState.chatListComplete ? msgState.chatListTag : '';
               const data = await fetchPage(size, tag);
               if (!current()) return;
@@ -5871,7 +5911,7 @@
         return requestPromise;
       };
       const closeMsgEvents = () => {
-        dropMsgOpeningPrefetch();
+        dropMsgListIntent(); dropMsgOpeningPrefetch();
         discardMsgHistoryPrefetch();
         cancelMsgQuoteJump(true);
         stopMsgGroupSnapshots();
@@ -10598,10 +10638,17 @@
         const cursor = force ? '' : page.nextCursor;
         const controller = page.controller = new AbortController();
         const isCurrent = () => groupRailCurrent(rail) && rail[kind] === page && !controller.signal.aborted;
+        const retry = Boolean(page.error);
         page.error = '';
-        page.pending = api(`message/group-${kind}`, {method:'POST', signal:controller.signal, body:JSON.stringify({
-          ...rail.target, cursor, force, ...(kind === 'announces' ? {limit:10} : {}),
-        })}).then((data) => {
+        // 让首屏历史先占用 Bridge，快速切群时只为停留的群启动侧栏请求。
+        const ready = !force && !retry && !page.loaded
+          ? new Promise((resolve) => setTimeout(resolve, 120)) : Promise.resolve();
+        page.pending = ready.then(() => {
+          if (!isCurrent()) return;
+          return api(`message/group-${kind}`, {method:'POST', signal:controller.signal, body:JSON.stringify({
+            ...rail.target, cursor, force:force || retry, ...(kind === 'announces' ? {limit:10} : {}),
+          })});
+        }).then((data) => {
           if (!isCurrent()) return;
           if (!msgGroupSnapshotMatches(data, rail.target) || data.available === false || !Array.isArray(data[kind]) || typeof data.next_cursor !== 'string') throw new Error('群资料暂不可用');
           const cursors = new Set(cursor ? page.cursors : []);
@@ -10614,7 +10661,13 @@
         }).catch((error) => {
           if (!isCurrent()) return;
           if (error.status === 401) showAuthError(error);
-          page.error = error.data?.reason === 'api_permission' ? '暂未开通接口权限' : kind === 'members' ? '群成员加载失败' : '群公告加载失败，点击查看';
+          const reason = error.data?.reason;
+          const hint = reason === 'api_permission' ? '暂未开通接口权限'
+            : reason === 'group_permission' ? '该群未授予机器人所需权限'
+            : reason === 'rate_limited' || error.status === 429 ? '请求频繁，请稍后重试'
+            : reason === 'auth_expired' ? '机器人登录状态已失效'
+            : reason === 'invalid_response' ? '群资料返回不完整，请重试' : '';
+          page.error = hint || (kind === 'members' ? '群成员加载失败' : '群公告加载失败，点击查看');
         }).finally(() => {
           if (!isCurrent()) return;
           page.pending = page.controller = null;
@@ -12040,8 +12093,8 @@
         const mutes = msgState.chatType === 'group' && msgState.chatId ? loadMuteStates() : Promise.resolve();
         msgPollPromise = Promise.allSettled([loadMsgChats(), history, mutes]).finally(() => { msgPollPromise = null; });
       };
-      document.addEventListener('visibilitychange', () => { syncMsgNewMessagesDisplay(); if (document.visibilityState === 'visible') { msgLastPollAt = 0; pollLocalMessages(); void loadGroupRoles(true).then(() => loadMuteStates()); void refreshQuarkProfilesSilently(); } else { dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); } });
-      window.addEventListener('pagehide', () => { dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); setMsgModal('msg-clear-modal', false, false); setMsgModal('msg-kick-modal', false, false); });
+      document.addEventListener('visibilitychange', () => { syncMsgNewMessagesDisplay(); if (document.visibilityState === 'visible') { msgLastPollAt = 0; pollLocalMessages(); void loadGroupRoles(true).then(() => loadMuteStates()); void refreshQuarkProfilesSilently(); } else { dropMsgListIntent(); dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); } });
+      window.addEventListener('pagehide', () => { dropMsgListIntent(); dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); setMsgModal('msg-clear-modal', false, false); setMsgModal('msg-kick-modal', false, false); });
       setInterval(() => {
         void refreshQuarkProfilesSilently();
         if (document.visibilityState === 'visible') { void loadBotProfile(); }

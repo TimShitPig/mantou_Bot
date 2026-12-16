@@ -319,8 +319,13 @@ def _有效用户昵称SQL(表达式: str, 用户字段: str) -> str:
     if not 空白规则:
         # MySQL 5.7 的正则按字节工作；逐字符完整 UTF-8 备选项不使用多字节范围。
         # ASCII/C1 控制字符由下方 cntrl 排除，此处保持与消息层的 Unicode 空白规则一致。
+        # 基本平面外仅这些区段含 Cf，Zs/Zl/Zp 均在基本平面。再由当前 Python
+        # 的 Unicode 数据核验，避免第一次点开含进退群事件的会话遍历 111 万个码点。
         空白字符 = (
-            chr(码点) for 码点 in range(0x110000)
+            chr(码点) for 区段 in (
+                range(0x10000), range(0x11000, 0x13500),
+                range(0x1BCA0, 0x1D180), range(0xE0000, 0xE0080),
+            ) for 码点 in 区段
             if unicodedata.category(chr(码点)) in {"Cf", "Zs", "Zl", "Zp"}
             or (chr(码点).isspace() and unicodedata.category(chr(码点)) != "Cc")
         )
@@ -423,7 +428,7 @@ def _MySQL可用() -> bool:
         return False
 
 
-def _打开连接() -> Any | None:
+def _打开连接(*, 批次读取: bool = False) -> Any | None:
     """打开 MySQL 连接；失败返回 None。"""
     try:
         from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
@@ -431,6 +436,10 @@ def _打开连接() -> Any | None:
         if not 运行状态数据库.已配置运行状态数据库(_读取插件配置()):
             return None
         配置 = 运行状态数据库.获取数据库配置(_读取插件配置())
+        if 批次读取:
+            借用 = 运行状态数据库.取得消息查询连接(配置)
+            if 借用 is not None:
+                return 借用
         return 运行状态数据库.打开数据库连接(配置)
     except Exception as exc:
         logger.warning("消息记录 MySQL 连接失败：错误类型=%s", type(exc).__name__)
@@ -443,7 +452,10 @@ def _关闭连接(连接: Any | None) -> None:
     if 连接 is None:
         return
     try:
-        连接.close()
+        from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
+
+        if not 运行状态数据库.批次持有连接(连接):
+            连接.close()
     except Exception:
         pass
 
@@ -922,19 +934,20 @@ def _初始化数据库结构() -> bool:
                             "$.d.author.member_openid",
                         )
                     ) + ")"
-                    映射键表达式 = (
-                        "SHA2(CONCAT(COALESCE(appid,''),CHAR(31),会话标识,CHAR(31),"
-                        f"{成员OpenID表达式}),256)"
-                    )
+                    # ONLY_FULL_GROUP_BY 不推导组合表达式的函数依赖。先按完整身份聚合，
+                    # 再从已分组的列计算原映射键，避免阻断后续会话索引初始化。
                     游标.execute(
                         f"INSERT INTO `{群成员映射表名}` "
                         "(mapping_key, appid, group_openid, user_openid, member_openid, updated_at) "
-                        f"SELECT {映射键表达式}, COALESCE(appid,''), 会话标识, {用户OpenID表达式}, {成员OpenID表达式}, COALESCE(MAX(ts),0) "
+                        "SELECT SHA2(CONCAT(应用编号,CHAR(31),群编号,CHAR(31),成员编号),256), "
+                        "应用编号, 群编号, 用户编号, 成员编号, 最近时间 FROM ("
+                        "SELECT COALESCE(appid,'') AS 应用编号, 会话标识 AS 群编号, "
+                        f"{用户OpenID表达式} AS 用户编号, {成员OpenID表达式} AS 成员编号, COALESCE(MAX(ts),0) AS 最近时间 "
                         f"FROM `{消息记录表名}` "
                         "WHERE 消息类型='group' AND source IN ('group_member_join','group_member_leave') "
                         "AND message_id LIKE 'group-event:%' AND 会话标识<>'' AND JSON_VALID(raw_message) "
-                        f"AND {用户OpenID表达式} IS NOT NULL AND {成员OpenID表达式} IS NOT NULL "
-                        f"GROUP BY COALESCE(appid,''), 会话标识, {用户OpenID表达式}, {成员OpenID表达式} "
+                        "GROUP BY 应用编号, 群编号, 用户编号, 成员编号 "
+                        "HAVING 用户编号 IS NOT NULL AND 成员编号 IS NOT NULL) AS 成员事件 "
                         "ON DUPLICATE KEY UPDATE "
                         "user_openid=IF(VALUES(updated_at)>=updated_at,VALUES(user_openid),user_openid), "
                         "updated_at=GREATEST(updated_at,VALUES(updated_at))"
@@ -1919,19 +1932,29 @@ def 批量读取引用消息(
     标识列表 = list(dict.fromkeys(_规范消息ID(项) for 项 in (消息标识列表 or []) if _规范消息ID(项)))[:100]
     if not 会话标识 or 类型 not in {"group", "user"} or not 标识列表 or not _MySQL可用():
         return []
-    连接 = _打开连接()
+    连接 = _打开连接(批次读取=True)
     if 连接 is None:
         return []
     try:
         占位符 = ",".join("%s" for _ in 标识列表)
         字段 = _历史查询字段SQL.replace("recalled, media, reference_id", f"recalled, {_聊天摘要媒体SQL} AS media, reference_id")
+        # 两个标识各走自己的索引，避免优化器放弃 index_merge 时扫描整个群。
+        # 先按主键去重、限量，再读取原文和媒体；旧库不区分大小写时也要精确核对。
+        条件 = (
+            "会话标识=%s AND 消息类型=%s AND appid=%s "
+            "AND BINARY 会话标识=BINARY %s AND BINARY 消息类型=BINARY %s AND BINARY appid=BINARY %s"
+        )
+        参数 = (会话标识, 类型, appid, 会话标识, 类型, appid, *标识列表, *标识列表)
+        分支 = [
+            f"(SELECT id FROM `{消息记录表名}` FORCE INDEX ({索引}) WHERE {条件} "
+            f"AND {列} IN ({占位符}) AND BINARY {列} IN ({占位符}) ORDER BY id DESC LIMIT 100)"
+            for 列, 索引 in (("message_id", "idx_msg_records_session_message"), ("refidx", "idx_msg_records_scope_refidx"))
+        ]
         with 连接.cursor() as 游标:
             游标.execute(
-                f"SELECT {字段} FROM `{消息记录表名}` "
-                "WHERE 会话标识=%s AND 消息类型=%s AND appid=%s "
-                f"AND (message_id IN ({占位符}) OR refidx IN ({占位符})) "
-                "ORDER BY id DESC LIMIT %s",
-                (会话标识, 类型, appid, *标识列表, *标识列表, 100),
+                f"SELECT {字段} FROM ({' UNION '.join(分支)} ORDER BY id DESC LIMIT 100) AS refs "
+                f"JOIN `{消息记录表名}` USING (id) ORDER BY id DESC",
+                参数 * 2,
             )
             return [_行转记录(行) for 行 in (游标.fetchall() or [])]
     except Exception as 异常:
@@ -3009,7 +3032,7 @@ def 批量读取用户昵称(用户列表: list[dict[str, Any]]) -> dict[tuple[s
     ))
     if not 查询项:
         return 结果
-    连接 = _打开连接()
+    连接 = _打开连接(批次读取=True)
     if 连接 is None:
         return 结果
     try:
@@ -3057,7 +3080,7 @@ def 批量读取本群成员昵称(
             break
     if not 查询项:
         return 结果
-    连接 = _打开连接()
+    连接 = _打开连接(批次读取=True)
     if 连接 is None:
         return 结果
     try:
@@ -3103,19 +3126,30 @@ def _批量读取历史昵称行(
     当前用户 = list(用户标识列表)
     游标ID: int | None = None
     while 当前用户:
-        占位符 = ",".join("%s" for _ in 当前用户)
-        参数: list[Any] = list(当前用户)
-        if appid条件:
-            参数.append(appid)
+        # 合并多个成员和两种会话类型后再排序，优化器可能沿全表主键倒扫。
+        # 每个成员、类型各自沿已有复合索引取至多一页主键，再为全局前 N 条取原文。
+        页长 = min(200, max(8, 4 * len(当前用户))) if 游标ID is None and appid条件 else 200
         翻页条件 = " AND x.id<%s" if 游标ID is not None else ""
-        if 游标ID is not None:
-            参数.append(游标ID)
+        单项 = (
+            f"(SELECT x.id FROM `{消息记录表名}` x FORCE INDEX (idx_msg_records_user_id) "
+            "WHERE x.user_id=%s AND x.消息类型=%s AND x.is_self=0 AND BINARY x.user_id=BINARY %s "
+            f"{appid条件}{翻页条件} ORDER BY x.id DESC LIMIT %s)"
+        )
+        参数: list[Any] = []
+        for 标识 in 当前用户:
+            for 类型 in ("group", "user"):
+                参数.extend((标识, 类型, 标识))
+                if appid条件:
+                    参数.append(appid)
+                if 游标ID is not None:
+                    参数.append(游标ID)
+                参数.append(页长)
+        子查询 = " UNION ALL ".join([单项] * (len(当前用户) * 2))
         with 连接.cursor() as 游标:
             游标.execute(
                 "SELECT x.appid,x.user_id,x.nickname,x.ts,x.id,x.raw_message,x.消息类型 "
-                f"FROM `{消息记录表名}` x WHERE x.消息类型 IN ('group','user') "
-                f"AND x.is_self=0 AND x.user_id IN ({占位符}){appid条件}{翻页条件} "
-                "ORDER BY x.id DESC LIMIT 200", tuple(参数),
+                f"FROM ({子查询} ORDER BY id DESC LIMIT %s) AS h "
+                f"JOIN `{消息记录表名}` x ON x.id=h.id ORDER BY x.id DESC", (*参数, 页长),
             )
             行列表 = 游标.fetchall() or ()
         if not 行列表:
@@ -3146,9 +3180,81 @@ def _批量读取历史昵称行(
         游标ID = 下页ID
         if 严格应用 or appid:
             当前用户 = [标识 for 标识 in 当前用户 if (appid, 标识) not in 已找到]
-        if len(行列表) < 200:
+        if len(行列表) < 页长:
             break
     return list(已找到.values())
+
+
+def _批量读取关联昵称行(
+    连接: Any, appid: str, 用户列表: list[str],
+) -> list[Any]:
+    """先取已确认的成员映射，再按主键倒序批量检查每个成员的最新消息。"""
+    占位 = ",".join("%s" for _ in 用户列表)
+    应用条件 = " AND (appid=%s OR appid='')" if appid else ""
+    with 连接.cursor() as 游标:
+        游标.execute(
+            f"SELECT mapping_key,appid,user_openid,member_openid FROM `{群成员映射表名}` "
+            f"WHERE user_openid IN ({占位}){应用条件}",
+            (*用户列表, appid) if appid else tuple(用户列表),
+        )
+        映射 = 游标.fetchall() or ()
+    if not 映射:
+        return []
+
+    # MySQL 对关联子查询仍可能先逐行计算 JSON 再排序。把成员固定为参数，
+    # 每个分支只取一小页主键，外层才解析这些行的通用昵称。再次核对映射防止换绑。
+    消息条件 = " AND (r.appid=%s OR r.appid='')" if appid else ""
+    昵称字段 = _原始消息昵称表达式("m", "m.user_id")
+    结果 = []
+    for 起点 in range(0, len(映射), 16):
+        待查 = {
+            _行字段(行, 0, "mapping_key"): (
+                _行字段(行, 1, "appid"), _行字段(行, 2, "user_openid"), _行字段(行, 3, "member_openid"),
+            )
+            for 行 in 映射[起点:起点 + 16]
+        }
+        游标表: dict[str, int] = {}
+        while 待查:
+            页长 = min(100, 200 // len(待查)) if 游标表 else 2
+            翻页条件 = " AND r.id<%s" if 游标表 else ""
+            单项 = (
+                f"SELECT l.mapping_key,l.appid,l.user_openid,r.id FROM `{群成员映射表名}` l "
+                f"JOIN `{消息记录表名}` r FORCE INDEX (idx_msg_records_user_id) "
+                "ON r.会话标识=l.group_openid AND BINARY r.会话标识=BINARY l.group_openid "
+                "AND BINARY r.user_id=BINARY l.member_openid AND (l.appid='' OR r.appid=l.appid) "
+                "WHERE l.mapping_key=%s AND l.appid=%s AND BINARY l.user_openid=BINARY %s "
+                "AND r.user_id=%s AND r.消息类型='group' AND r.is_self=0 "
+                f"{消息条件}{翻页条件} ORDER BY r.id DESC LIMIT %s"
+            )
+            参数 = []
+            for 键, (应用, 用户, 成员) in 待查.items():
+                参数.extend((键, 应用, 用户, 成员))
+                if appid:
+                    参数.append(appid)
+                if 游标表:
+                    参数.append(游标表[键])
+                参数.append(页长)
+            子查询 = 单项 if len(待查) == 1 else " UNION ALL ".join([f"({单项})"] * len(待查))
+            with 连接.cursor() as 游标:
+                游标.execute(
+                    f"SELECT h.appid,h.user_openid,{昵称字段} AS nickname,m.ts,m.id,h.mapping_key "
+                    f"FROM ({子查询}) AS h JOIN `{消息记录表名}` m ON m.id=h.id ORDER BY m.id DESC",
+                    tuple(参数),
+                )
+                行列表 = 游标.fetchall() or ()
+            数量: dict[str, int] = {}
+            for 行 in 行列表:
+                键 = _行字段(行, 5, "mapping_key")
+                if 键 not in 待查:
+                    continue
+                if _行字段(行, 2, "nickname"):
+                    结果.append(行)
+                    del 待查[键]
+                else:
+                    数量[键] = 数量.get(键, 0) + 1
+                    游标表[键] = int(_行字段(行, 4, "id"))
+            待查 = {键: 项 for 键, 项 in 待查.items() if 数量.get(键) == 页长}
+    return 结果
 
 
 def 批量读取用户最近群聊昵称(用户列表: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
@@ -3168,7 +3274,7 @@ def 批量读取用户最近群聊昵称(用户列表: list[dict[str, Any]]) -> 
                 用户列表项.append(用户标识)
     if not 分组:
         return 结果
-    连接 = _打开连接()
+    连接 = _打开连接(批次读取=True)
     if 连接 is None:
         return 结果
     结果时间: dict[tuple[str, str], tuple[int, int]] = {}
@@ -3190,10 +3296,6 @@ def 批量读取用户最近群聊昵称(用户列表: list[dict[str, Any]]) -> 
                 结果时间[键] = 排序键
                 结果[键] = 昵称
 
-    def 昵称条件(消息别名: str, 用户字段: str) -> str:
-        昵称表达式 = _原始消息昵称表达式(消息别名, 用户字段)
-        return f"{昵称表达式}<>''"
-
     阶段 = "direct_user_index"
     try:
         for appid, 用户标识列表 in 分组.items():
@@ -3201,7 +3303,10 @@ def 批量读取用户最近群聊昵称(用户列表: list[dict[str, Any]]) -> 
                 分块 = 用户标识列表[起点 : 起点 + 200]
                 占位符 = ",".join("%s" for _ in 分块)
                 阶段 = "direct_user_index"
-                直接行列表 = _批量读取历史昵称行(连接, appid, 分块, 严格应用=bool(appid))
+                直接行列表 = [
+                    行 for 偏移 in range(0, len(分块), 32)
+                    for 行 in _批量读取历史昵称行(连接, appid, 分块[偏移:偏移 + 32], 严格应用=bool(appid))
+                ]
                 for 行 in 直接行列表:
                     记录appid = str(_行字段(行, 0, "appid", 默认值="") or "").strip()
                     用户标识 = str(_行字段(行, 1, "user_id", 默认值="") or "").strip()
@@ -3220,34 +3325,8 @@ def 批量读取用户最近群聊昵称(用户列表: list[dict[str, Any]]) -> 
                         not appid,
                     )
 
-                映射appid条件 = " AND (l.appid=%s OR l.appid='')" if appid else ""
-                映射消息appid条件 = " AND (m.appid=%s OR m.appid='')" if appid else ""
-                映射子消息appid条件 = " AND (r.appid=%s OR r.appid='')" if appid else ""
-                映射参数: list[str] = ([appid] if appid else []) + list(分块)
-                if appid:
-                    映射参数.extend((appid, appid))
-                有效映射昵称 = 昵称条件("m", "l.member_openid")
-                有效子查询昵称 = 昵称条件("r", "l.member_openid")
                 阶段 = "member_mapping"
-                with 连接.cursor() as 游标:
-                    游标.execute(
-                        "SELECT l.appid,l.user_openid,"
-                        f"{_原始消息昵称表达式('m', 'l.member_openid')} AS nickname,m.ts,m.id "
-                        f"FROM `{群成员映射表名}` l JOIN `{消息记录表名}` m "
-                        "ON m.会话标识=l.group_openid AND m.user_id=l.member_openid "
-                        "AND m.消息类型='group' AND m.is_self=0 "
-                        "AND (l.appid='' OR m.appid=l.appid) "
-                        f"{映射消息appid条件} "
-                        f"WHERE l.user_openid IN ({占位符}){映射appid条件} "
-                        f"AND {有效映射昵称} AND m.id=(SELECT MAX(r.id) "
-                        f"FROM `{消息记录表名}` r WHERE r.会话标识=l.group_openid "
-                        "AND r.user_id=l.member_openid AND r.消息类型='group' AND r.is_self=0 "
-                        "AND (l.appid='' OR r.appid=l.appid) "
-                        f"{映射子消息appid条件} "
-                        f"AND {有效子查询昵称}) ORDER BY m.ts DESC,m.id DESC",
-                        tuple(映射参数),
-                    )
-                    映射行列表 = 游标.fetchall() or ()
+                映射行列表 = _批量读取关联昵称行(连接, appid, 分块)
                 for 行 in 映射行列表:
                     # 未知应用的旧映射也只服务当前请求应用，不写共享空应用键。
                     记录appid = str(_行字段(行, 0, "appid", 默认值="") or "").strip() or appid
@@ -3377,6 +3456,57 @@ def 读取全部会话标识() -> list[str]:
         _关闭连接(连接)
 
 
+def _会话索引行(行: Any) -> dict[str, Any]:
+    return {
+        "appid": str(_行字段(行, 0, "appid", 默认值="") or ""),
+        "chat_type": str(_行字段(行, 1, "chat_type", 默认值="group") or "group"),
+        "会话标识": str(_行字段(行, 2, "会话标识", 默认值="") or ""),
+        "last_id": int(_行字段(行, 3, "last_id", 默认值=0) or 0),
+        "last_ts": int(_行字段(行, 4, "last_ts", 默认值=0) or 0),
+        "msg_count": int(_行字段(行, 5, "msg_count", 默认值=0) or 0),
+    }
+
+
+def 读取会话首屏索引(
+    appid: str, 上限: int, 补读标识: set[str],
+) -> tuple[list[dict[str, Any]], int] | None:
+    """一次读取最近会话、置顶及热点对应的索引和精确总数；未就绪时回退完整聚合。"""
+    if not appid or not 0 < 上限 <= 200 or len(补读标识) > 600 or not _MySQL可用():
+        return None
+    连接 = _打开连接(批次读取=True)
+    if 连接 is None:
+        return None
+    try:
+        来源 = f"FROM `{会话索引表名}` WHERE appid=%s AND message_count>0"
+        候选 = f"SELECT appid,chat_type,conversation_id,last_id,last_ts,message_count {来源}"
+        最近 = f"{候选} ORDER BY last_ts DESC,chat_type,conversation_id LIMIT %s"
+        参数 = [会话索引就绪键, appid, appid, 上限]
+        if 补读标识:
+            占位 = ",".join("%s" for _ in 补读标识)
+            最近 = f"({最近}) UNION {候选} AND conversation_id IN ({占位})"
+            参数.extend((appid, *补读标识))
+        with 连接.cursor() as 游标:
+            # 总数和候选必须来自同一条语句，以免新消息写入时首屏漏报后续页。
+            游标.execute(
+                "SELECT c.appid,c.chat_type,c.conversation_id AS 会话标识,c.last_id,c.last_ts,"
+                "c.message_count AS msg_count,s.total FROM ("
+                f"SELECT (SELECT state_value FROM `{会话索引状态表名}` WHERE state_key=%s) AS ready,"
+                f"COUNT(*) AS total {来源}) AS s "
+                f"LEFT JOIN ({最近}) AS c ON 1=1 WHERE s.ready='ready'",
+                tuple(参数),
+            )
+            行列表 = 游标.fetchall()
+        if not 行列表:
+            return None
+        总数 = int(_行字段(行列表[0], 6, "total", 默认值=0) or 0)
+        return ([_会话索引行(行) for 行 in 行列表] if 总数 else []), 总数
+    except Exception as 异常:
+        logger.debug("会话首屏回退完整索引：错误类型=%s", type(异常).__name__)
+        return None
+    finally:
+        _关闭连接(连接)
+
+
 def 聚合聊天列表(
     上限: int = 200, 类型过滤: str = "", appid: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -3388,7 +3518,7 @@ def 聚合聊天列表(
     except (TypeError, ValueError):
         上限 = 200
     上限 = 0 if 上限 <= 0 else min(上限, 5000)
-    连接 = _打开连接()
+    连接 = _打开连接(批次读取=True)
     if 连接 is None:
         return []
     try:
@@ -3423,12 +3553,7 @@ def 聚合聊天列表(
                 查询 += " ORDER BY last_ts DESC, last_id DESC LIMIT %s"
                 参数.append(上限)
             游标.execute(查询, tuple(参数))
-            return [{"appid": str(_行字段(行, 0, "appid", 默认值="") or ""),
-                     "chat_type": str(_行字段(行, 1, "chat_type", 默认值="group") or "group"),
-                     "会话标识": str(_行字段(行, 2, "会话标识", 默认值="") or ""),
-                     "last_id": int(_行字段(行, 3, "last_id", 默认值=0) or 0),
-                     "last_ts": int(_行字段(行, 4, "last_ts", 默认值=0) or 0),
-                     "msg_count": int(_行字段(行, 5, "msg_count", 默认值=0) or 0)} for 行 in 游标.fetchall()]
+            return [_会话索引行(行) for 行 in 游标.fetchall()]
     except Exception as 异常:
         logger.debug("消息记录聊天摘要读取失败：错误类型=%s", type(异常).__name__)
         if getattr(_数据库线程配置, "严格读取", False):
@@ -3519,7 +3644,7 @@ def 批量读取最后消息摘要(id列表: list[int]) -> dict[int, dict[str, A
     结果: dict[int, dict[str, Any]] = {}
     if not id列表 or not _MySQL可用():
         return 结果
-    连接 = _打开连接()
+    连接 = _打开连接(批次读取=True)
     if 连接 is None:
         return 结果
     try:
@@ -3568,7 +3693,7 @@ def 读取历史锚点(
         return 0
     连接 = None
     try:
-        连接 = _打开连接()
+        连接 = _打开连接(批次读取=True)
         if 连接 is None:
             return None
         with 连接.cursor() as 游标:
@@ -3615,7 +3740,7 @@ def 分页读取历史(
     before_id = max(0, int(before_id or 0))
     before_ts = max(0, int(before_ts or 0))
     会话类型 = str(会话类型 or "").strip().lower()
-    连接 = _打开连接()
+    连接 = _打开连接(批次读取=True)
     if 连接 is None:
         return []
     try:
@@ -3735,7 +3860,7 @@ def 读取全部元数据() -> dict[str, Any]:
     if not _MySQL可用():
         return {}
     结果: dict[str, Any] = {}
-    连接 = _打开连接()
+    连接 = _打开连接(批次读取=True)
     if 连接 is None:
         return {}
     状态表名 = _运行状态表名()

@@ -102,6 +102,7 @@ QQ阅读扫码启动代次: dict[str, str] = globals().get("QQ阅读扫码启动
 晋江网页扫码会话: dict[str, dict[str, Any]] = globals().get("晋江网页扫码会话") or {}
 晋江扫码启动代次: dict[str, str] = globals().get("晋江扫码启动代次") or {}
 _控制台执行器: ThreadPoolExecutor | None = globals().get("_控制台执行器")
+_消息首屏执行器: ThreadPoolExecutor | None = globals().get("_消息首屏执行器")
 _控制台执行器锁 = globals().get("_控制台执行器锁") or threading.Lock()
 控制台执行器最大并发数 = 4
 消息列表缓存秒数 = 3.0
@@ -260,15 +261,45 @@ async def _控制台线程执行(函数: Any, *参数: Any, **关键字参数: A
     return await loop.run_in_executor(_获取控制台执行器(), 调用)
 
 
+async def _执行消息查询(类型: str, 查询: Callable[[], _查询类型], *, 首屏: bool) -> _查询类型:
+    """首屏与后台全量列表、历史翻页和其他控制台操作分开排队。"""
+    global _消息首屏执行器
+    from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
+
+    排队 = time.monotonic()
+
+    def 读取() -> _查询类型:
+        开始 = time.monotonic()
+        with 运行状态数据库.消息查询批次():
+            结果 = 查询()
+        完成 = time.monotonic()
+        if 完成 - 排队 >= 1:
+            logger.info("控制台%s较慢：排队=%dms，读取及编码=%dms", 类型,
+                        round((开始 - 排队) * 1000), round((完成 - 开始) * 1000))
+        return 结果
+
+    if not 首屏:
+        return await _控制台线程执行(读取)
+    with _控制台执行器锁:
+        if _消息首屏执行器 is None or getattr(_消息首屏执行器, "_shutdown", False):
+            _消息首屏执行器 = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mantou-message-open")
+        执行器 = _消息首屏执行器
+    return await asyncio.get_running_loop().run_in_executor(执行器, contextvars.copy_context().run, 读取)
+
+
 def 关闭控制台执行器() -> None:
     """停止网页服务时释放独立执行器，重载后重新建立。"""
-    global _控制台执行器
+    global _控制台执行器, _消息首屏执行器
+    from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
+
     清理消息列表缓存()
     with _控制台执行器锁:
-        执行器 = _控制台执行器
-        _控制台执行器 = None
-    if 执行器 is not None:
-        执行器.shutdown(wait=False, cancel_futures=True)
+        执行器列表 = (_控制台执行器, _消息首屏执行器)
+        _控制台执行器 = _消息首屏执行器 = None
+    for 执行器 in 执行器列表:
+        if 执行器 is not None:
+            执行器.shutdown(wait=False, cancel_futures=True)
+    运行状态数据库.关闭消息查询连接()
 
 
 async def 获取媒体代理会话() -> ClientSession:
@@ -384,7 +415,7 @@ async def _刷新消息列表(键: _列表键, 版本: int) -> _列表快照:
         标识 = hashlib.sha256(正文).hexdigest() if 键[:4] == ("snapshot", "", 1, 0) else ""
         return _列表快照(time.monotonic(), 正文, 标识)
 
-    快照 = await _控制台线程执行(查询)
+    快照 = await _执行消息查询("会话列表", 查询, 首屏=键[2] == 1 and 0 < 键[3] <= 50)
     if 版本 != 消息列表缓存版本:
         return 快照
     # 按写入顺序淘汰。超大列表仍完整返回，但不挤掉其他机器人的缓存。
@@ -4980,7 +5011,8 @@ async def _合并查询消息历史(
                 消息项["media"] = 消息记录.清理网页媒体内部字段(媒体)
         return _编码消息响应(结果, appid)
 
-    任务 = _合并消息查询(键, lambda: _控制台线程执行(查询))
+    首屏 = not (历史窗口 or 仅撤回 or before_date or before_id or before_origin) and limit <= 16
+    任务 = _合并消息查询(键, lambda: _执行消息查询("聊天历史", 查询, 首屏=首屏))
     return await asyncio.shield(任务)
 
 

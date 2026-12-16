@@ -3082,6 +3082,9 @@ def _提取消息提及资料(消息: Any) -> dict[str, str]:
                 待检查.append((值, 标识提示))
                 return
             for 键, 子值 in 值.items():
+                # 旧版事件包装可能同时含成员和操作者，操作人资料不是提及。
+                if 键 == "operator":
+                    continue
                 键文本 = str(键 or "").strip()
                 待检查.append((子值, 键文本 if _OPENID规则.fullmatch(键文本) else 标识提示))
             return
@@ -3333,6 +3336,9 @@ def _提取消息场景索引(消息: Any, 字段: str) -> str:
 
 def _提取REFIDX(消息: Any) -> str:
     """从官方 message_scene.ext.msg_idx 提取消息自身的引用索引。"""
+    # 扫描一整个会话的引用时，普通原文无需逐条解码；转义键仍走完整解析。
+    if isinstance(消息, str) and "message_scene" not in 消息 and "\\" not in 消息:
+        return ""
     return _提取消息场景索引(消息, "msg_idx")
 
 
@@ -4236,6 +4242,7 @@ def _补齐群成员系统消息昵称(消息列表: list[dict[str, Any]]) -> in
     """历史读取/成员事件的工作线程批量补名；实时载荷不做数据库查询。"""
     待查 = []
     查询 = {}
+    分组 = {}
     补齐数 = 0
     for 记录 in 消息列表:
         if not isinstance(记录, dict) or 记录.get("source") not in {"group_member_join", "group_member_leave"} or 记录.get("is_self"):
@@ -4253,20 +4260,20 @@ def _补齐群成员系统消息昵称(消息列表: list[dict[str, Any]]) -> in
             continue
         应用 = 应用 or 会话应用
         标识列表 = _群成员系统消息候选标识(记录, 应用)
-        昵称 = ""
-        for 标识 in 标识列表:
-            昵称 = _读取群缓存昵称(群标识, 标识, 应用)
+        分组.setdefault((应用, 群标识), []).append((记录, 标识列表))
+    for (应用, 群标识), 项目 in 分组.items():
+        成员列表 = {标识 for _, 标识列表 in 项目 for 标识 in 标识列表}
+        缓存 = _批量读取群缓存昵称(群标识, 成员列表, 应用)
+        for 记录, 标识列表 in 项目:
+            昵称 = next((缓存[标识] for 标识 in 标识列表 if 标识 in 缓存), "")
             if 昵称:
-                break
-        if 昵称:
-            记录["nickname"] = 昵称
-            记录["nickname_blank"] = False
-            补齐数 += 1
-            continue
-        if 应用:
-            待查.append((记录, 应用, 标识列表))
-            for 标识 in 标识列表:
-                查询[(应用, 标识)] = {"appid": 应用, "user_id": 标识}
+                记录["nickname"] = 昵称
+                记录["nickname_blank"] = False
+                补齐数 += 1
+            elif 应用:
+                待查.append((记录, 应用, 标识列表))
+                for 标识 in 标识列表:
+                    查询[(应用, 标识)] = {"appid": 应用, "user_id": 标识}
     if not 待查 or _消息存储 is None or not _消息数据库已配置():
         return 补齐数
     昵称表 = {}
@@ -4455,33 +4462,26 @@ def _有效用户昵称(值: Any, 用户标识: str = "") -> str:
     return 昵称
 
 
-def _群消息包含成员标识(记录: dict[str, Any], 成员标识: str) -> bool:
-    目标标识 = str(成员标识 or "").strip()
-    if not 目标标识:
-        return False
-    if str(记录.get("user_id") or "").strip() == 目标标识:
-        return True
-    原始消息 = _解析消息结构(记录.get("raw_message"))
-    if not isinstance(原始消息, dict):
-        return False
-    容器列表 = [原始消息]
-    for 外层 in (原始消息.get("data"), 原始消息.get("d"), 原始消息.get("raw_data")):
-        if isinstance(外层, dict):
-            容器列表.append(外层)
-    for 容器 in 容器列表:
-        for 作者字段 in ("author", "member", "user"):
-            作者 = 容器.get(作者字段)
-            if not isinstance(作者, dict):
+def _群消息作者标识(记录: dict[str, Any], 原始消息: Any) -> set[str]:
+    """只提取作者及其显式别名，不展开操作人或被引用的消息。"""
+    标识 = {str(记录.get("user_id") or "").strip()}
+    if isinstance(原始消息, dict):
+        for 容器 in (原始消息, 原始消息.get("data"), 原始消息.get("d"), 原始消息.get("raw_data")):
+            if not isinstance(容器, dict):
                 continue
-            for 标识字段 in ("member_openid", "user_openid", "openid", "id"):
-                if str(作者.get(标识字段) or "").strip() == 目标标识:
-                    return True
-    return False
+            for 作者字段 in ("author", "member", "user"):
+                作者 = 容器.get(作者字段)
+                if isinstance(作者, dict):
+                    for 键 in ("member_openid", "user_openid", "openid", "id"):
+                        标识.add(str(作者.get(键) or "").strip())
+    标识.discard("")
+    return 标识
 
 
-def _读取群缓存昵称(
-    群标识: str, 成员标识: str, appid: str = "", *, 扫描消息: bool = True
-) -> str:
+def _批量读取群缓存昵称(
+    群标识: str, 成员列表: set[str], appid: str = "", *, 扫描消息: bool = True,
+) -> dict[str, str]:
+    """同一页的进退群事件共用一次逆序扫描，按成员分别保留最新的有效名字。"""
     应用 = str(appid or "").strip()
     群键 = str(群标识 or "").strip()
     会话 = (
@@ -4491,40 +4491,52 @@ def _读取群缓存昵称(
     群资料 = 群信息缓存.get(群键) or {}
     会话应用 = str(会话.get("appid") or 群资料.get("appid") or "").strip()
     if str(会话.get("chat_type") or "") != "group" and not 群资料:
-        return ""
+        return {}
     if 应用 and 会话应用 and 会话应用 != 应用:
-        return ""
+        return {}
     # 成员详情或晚到资料可能早于消息页加载，不要求对应群消息仍在热点缓存中。
-    资料 = (成员资料缓存.get(群键) or {}).get(成员标识) or {}
-    资料应用 = str(资料.get("appid") or "").strip() if isinstance(资料, dict) else ""
-    if isinstance(资料, dict) and not 资料.get("is_bot") and (not 应用 or 资料应用 == 应用):
-        for 字段 in ("nickname", "username"):
-            昵称 = _有效用户昵称(资料.get(字段), 成员标识)
-            if 昵称:
-                return 昵称
-    if not 扫描消息:
-        return ""
-    for 记录 in reversed(会话.get("messages") or []):
-        if not isinstance(记录, dict) or bool(记录.get("is_self")):
+    结果 = {}
+    成员表 = 成员资料缓存.get(群键) or {}
+    for 标识 in 成员列表:
+        资料 = 成员表.get(标识)
+        if not isinstance(资料, dict) or 资料.get("is_bot"):
             continue
-        if 应用 and str(记录.get("appid") or "").strip() != 应用:
+        if 应用 and str(资料.get("appid") or "").strip() != 应用:
+            continue
+        for 字段 in ("nickname", "username"):
+            昵称 = _有效用户昵称(资料.get(字段), 标识)
+            if 昵称:
+                结果[标识] = 昵称
+                break
+    缺失 = 成员列表.difference(结果)
+    if not 扫描消息 or not 缺失:
+        return 结果
+    for 记录 in reversed(会话.get("messages") or []):
+        if not isinstance(记录, dict) or 记录.get("is_self"):
+            continue
+        if 应用 and not _引用作用域匹配(记录, 群键, "group", 应用):
             continue
         原始消息 = _解析消息结构(记录.get("raw_message"))
-        提及昵称 = _有效用户昵称(_提取消息提及资料(原始消息).get(成员标识), 成员标识)
-        if 提及昵称:
-            return 提及昵称
-        if not _群消息包含成员标识(记录, 成员标识):
-            continue
-        昵称 = _有效用户昵称(
-            记录.get("nickname"), str(记录.get("user_id") or 成员标识)
-        )
-        if 昵称:
-            return 昵称
-        if isinstance(原始消息, dict):
-            昵称 = _有效用户昵称(_提取成员昵称(原始消息), 成员标识)
+        for 标识, 名称 in _提取消息提及资料(原始消息).items():
+            if 标识 in 缺失 and (昵称 := _有效用户昵称(名称, 标识)):
+                结果[标识] = 昵称
+                缺失.remove(标识)
+        for 标识 in 缺失.intersection(_群消息作者标识(记录, 原始消息)):
+            昵称 = _有效用户昵称(记录.get("nickname"), str(记录.get("user_id") or 标识))
+            if not 昵称 and isinstance(原始消息, dict):
+                昵称 = _有效用户昵称(_提取成员昵称(原始消息), 标识)
             if 昵称:
-                return 昵称
-    return ""
+                结果[标识] = 昵称
+                缺失.remove(标识)
+        if not 缺失:
+            break
+    return 结果
+
+
+def _读取群缓存昵称(
+    群标识: str, 成员标识: str, appid: str = "", *, 扫描消息: bool = True,
+) -> str:
+    return _批量读取群缓存昵称(群标识, {成员标识}, appid, 扫描消息=扫描消息).get(成员标识, "")
 
 
 def 记录收到消息(
@@ -9086,15 +9098,60 @@ def _快照分页来源(来源: dict, 置顶顺序: dict[str, int]):
         yield heappop(堆)[2]
 
 
+def _首屏会话来源(
+    appid: str, 每页: int, 置顶顺序: dict[str, int], 热点: list[tuple[str, dict[str, Any]]],
+) -> tuple[list[dict[str, Any]], int] | None:
+    """仅首屏快照可裁掉较旧索引。返回候选及确定不可能进入首屏的会话数。"""
+    读取 = getattr(_消息存储, "读取会话首屏索引", None)
+    if not callable(读取):
+        return None
+    # 包含所有热点，才能识别尚未入库的会话，并避免在总数中重复计数。
+    补读 = {标识 for 标识, 会话 in 热点 if str(会话.get("appid") or "").strip() == appid}
+    for 键 in 置顶顺序:
+        if 键.startswith("["):
+            try:
+                作用域 = json.loads(键)
+            except ValueError:
+                作用域 = None
+            if isinstance(作用域, list) and len(作用域) == 3 and isinstance(作用域[2], str):
+                if 作用域[0] == appid:
+                    补读.add(作用域[2])
+                continue
+        补读.add(键)
+    上限 = 每页 * 2
+    首屏 = 读取(appid, 上限, 补读)
+    if 首屏 is None:
+        return None
+    候选, 总数 = 首屏
+    省略 = 总数 - len(候选)
+    if 省略 > 0:
+        # 置顶和热点只会让已入选的会话提前。若最近两页中普通会话可能不足一页，
+        # 必须读取完整索引，再将已移除会话排在所有普通会话之后。
+        已移除 = sum(_聊天已移除({"chat_type": 项["chat_type"], **_聊天群成员状态(
+            项["会话标识"], 项["chat_type"], appid,
+        )}) for 项 in 候选)
+        if 已移除 > 上限 - 每页:
+            return None
+    return 候选, 省略
+
+
 def _数据库聚合聊天项(
     过滤: str, 搜索: str, 本地数据: dict[str, Any], 置顶顺序: dict[str, int],
     appid: str | None = None, 页码: int = 1, 每页: int = 0,
 ) -> tuple[list[dict[str, Any]], int]:
     """先合并精确作用域的索引和热点，再为入选会话补齐摘要。"""
     来源: dict[tuple[str, str, str], tuple[dict[str, Any], dict[str, Any], dict[str, Any], int]] = {}
+    热点 = _遍历作用域会话缓存()
+    省略 = 0
     if _消息存储 is not None:
         try:
-            骨架 = _消息存储.聚合聊天列表(0, 类型过滤=过滤 if 过滤 in {"group", "user"} else "", appid=appid)
+            首屏 = None
+            if 过滤 == "snapshot" and not 搜索 and 页码 == 1 and 每页 and appid:
+                首屏 = _首屏会话来源(appid, 每页, 置顶顺序, 热点)
+            if 首屏 is not None:
+                骨架, 省略 = 首屏
+            else:
+                骨架 = _消息存储.聚合聊天列表(0, 类型过滤=过滤 if 过滤 in {"group", "user"} else "", appid=appid)
             for 项 in 骨架:
                 标识, 类型, 应用 = str(项.get("会话标识") or ""), str(项.get("chat_type") or "group"), str(项.get("appid") or "").strip()
                 if not 标识 or (appid is not None and 应用 != appid):
@@ -9102,7 +9159,7 @@ def _数据库聚合聊天项(
                 来源[(应用, 类型, 标识)] = (项, {}, {}, int(项.get("msg_count") or 0))
         except Exception as 异常:
             logger.debug("消息记录作用域索引读取失败：错误类型=%s", type(异常).__name__)
-    for 标识, 会话 in _遍历作用域会话缓存():
+    for 标识, 会话 in 热点:
         类型, 应用 = str(会话.get("chat_type") or "group"), str(会话.get("appid") or "").strip()
         if appid is not None and 应用 != appid:
             continue
@@ -9163,7 +9220,7 @@ def _数据库聚合聊天项(
             if 普通数量 == 终点:
                 break
 
-    总数 = len(来源) if 快照分页 else len(候选)
+    总数 = (len(来源) if 快照分页 else len(候选)) + 省略
     # 首屏、翻页及全量刷新共用索引与热点的同一排序快照，不让摘要中的旧时间跨页移动会话。
     if not 搜索 and 每页 and 起点 >= 总数:
         return [], 总数
