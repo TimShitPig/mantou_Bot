@@ -273,9 +273,21 @@
       body:not(.msg-mobile-chat-view):has(#console-dock:not([hidden])) > #toast { bottom:1.4rem; }
       body.messages-workspace .shell { height:100dvh; overflow:hidden; }
       body.messages-workspace .main { padding:.5rem var(--studio-space) .6rem; }
+      /* 消息区已有完整插画，外围只留天空色，分栏间隙给列表缩放手柄。 */
+      body.messages-workspace .shell::before {
+        background:linear-gradient(135deg,var(--primary-soft),var(--raised) 55%,var(--primary-soft));
+      }
       :root body.messages-workspace .msg-shell {
+        --msg-pane-gap:clamp(12px,.78vw,20px);
+        overflow:visible; gap:var(--msg-pane-gap); background:transparent;
+      }
+      :root body.messages-workspace .msg-panel {
         border:1px solid var(--line); border-radius:var(--card-radius); box-shadow:var(--studio-shadow);
       }
+      .messages-workspace .msg-chats { border-radius:0 0 var(--card-radius) var(--card-radius); }
+      .messages-workspace .msg-work { overflow:hidden; }
+      .messages-workspace .msg-list-resizer { right:calc(-1 * var(--msg-pane-gap)); width:var(--msg-pane-gap); }
+      .messages-workspace .msg-list-resizer::before { left:50%; width:3px; }
     }
     @media (min-width:1051px) and (max-width:1500px) {
       .shell:not(.bot-picker-open) .studio-brand { flex-direction:column; gap:.08rem; align-items:flex-start; }

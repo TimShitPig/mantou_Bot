@@ -95,7 +95,9 @@ from .帮助网页脚本 import 控制台脚本
                 </div>
               </div>
               <div class="msg-chats" id="msg-chats"><div class="msg-empty">正在加载会话...</div></div>
-              <button class="msg-list-resizer" id="msg-list-resizer" type="button" aria-label="拖动调整会话列表宽度" title="拖动调整会话列表宽度"><span aria-hidden="true"></span></button>
+              <div class="msg-list-resizer" id="msg-list-resizer" role="separator" tabindex="0" aria-orientation="vertical"
+                aria-controls="msg-chat-list-panel" aria-valuemin="220" aria-valuemax="680" aria-valuenow="273"
+                aria-label="会话列表宽度" title="拖动或按左右方向键调整列表宽度"></div>
             </div>
             <div class="msg-panel msg-work">
               <div class="msg-head">
@@ -103,10 +105,23 @@ from .帮助网页脚本 import 控制台脚本
                 <span class="msg-chat-avatar msg-head-avatar" id="msg-head-avatar" aria-hidden="true" hidden></span>
                 <div class="msg-head-title">
                   <button class="msg-head-name" id="msg-head-name" type="button" disabled aria-haspopup="dialog" aria-expanded="false" aria-controls="msg-group-settings">选择一个会话</button>
-                  <div class="msg-head-sub" id="msg-head-sub">左侧列表选择群聊或私聊查看消息</div>
+                  <div class="msg-head-meta">
+                    <svg class="msg-meta-group" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.9" aria-hidden="true">
+                      <circle cx="9" cy="8" r="3.8"/><path d="M2.5 20a6.5 5.6 0 0 1 13 0M16 4a4 4 0 0 1 0 8m2 2.7a6 6 0 0 1 4 5.3"/>
+                    </svg>
+                    <svg class="msg-meta-user" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.9" aria-hidden="true">
+                      <path d="M8 20H5a2 2 0 0 1-2-2v-7a9 8 0 1 1 9 8h-2l-2 1Z" stroke-linejoin="round"/><path d="M8 10h8m-8 4h5"/>
+                    </svg>
+                    <div class="msg-head-sub" id="msg-head-sub"></div>
+                  </div>
                 </div>
                 <div class="msg-head-actions msg-head-menu">
-                  <button class="msg-btn msg-recall-filter" id="msg-recall-filter" type="button" aria-pressed="false" aria-controls="msg-body" hidden>显示撤回</button>
+                  <button class="msg-btn msg-recall-filter" id="msg-recall-filter" type="button" aria-pressed="false" aria-controls="msg-body" hidden>
+                    <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true">
+                      <path d="M9 4 3.5 9.5 9 15M4 9.5h10a6.5 6.5 0 0 1 6.5 6.5v3"/>
+                    </svg>
+                    显示撤回
+                  </button>
                   <button class="msg-btn msg-head-menu-toggle" id="msg-head-menu-toggle" type="button" aria-label="会话操作" title="会话操作" aria-expanded="false" aria-controls="msg-head-menu-panel"><span aria-hidden="true">⋮</span></button>
                   <div class="msg-head-menu-panel" id="msg-head-menu-panel" role="group" aria-label="会话操作" hidden>
                   <button class="msg-btn" id="msg-reload" type="button">刷新</button>
@@ -114,68 +129,100 @@ from .帮助网页脚本 import 控制台脚本
                   </div>
                 </div>
               </div>
-              <div class="msg-multi-bar" id="msg-multi-bar" hidden><span id="msg-multi-count">已选 0 条</span><button class="msg-btn primary" id="msg-multi-recall" type="button">撤回选中</button><button class="msg-btn" id="msg-multi-cancel" type="button">取消</button></div>
-               <div class="msg-body-wrap" id="msg-body-wrap">
-                 <div class="msg-body" id="msg-body" tabindex="-1"><div class="msg-empty msg-choose-chat">从左侧选择会话开始查看</div></div>
-                 <div class="msg-scroll-date" id="msg-scroll-date" aria-hidden="true"></div>
-                 <button class="msg-new-messages" id="msg-new-messages" type="button" hidden title="回到底部" aria-label="回到底部" aria-controls="msg-body"><span class="msg-new-messages-dot" aria-hidden="true" hidden></span><span id="msg-new-messages-label">回到底部</span><span class="msg-new-messages-arrow" aria-hidden="true">↓</span></button>
-              </div>
-              <div class="msg-composer" id="msg-composer" hidden>
-                <button class="msg-composer-resizer" id="msg-composer-resizer" type="button" aria-label="拖动调整编辑区高度" title="拖动调整编辑区高度"><span aria-hidden="true"></span></button>
-                <div class="msg-composer-topbar">
-                  <button class="msg-panel-toggle msg-composer-toggle" id="msg-composer-toggle" type="button" aria-expanded="true" aria-label="收起编辑区" title="收起编辑区">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                  </button>
-                  <label class="msg-tool-btn" title="选择图片" id="msg-img-pick" aria-label="选择图片">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
-                    <input id="msg-img-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
-                  </label>
-                  <label class="msg-tool-btn" title="选择视频" id="msg-video-pick" aria-label="选择视频">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m10 8 6 4-6 4z" stroke-linejoin="round"/></svg>
-                    <input id="msg-video-file" type="file" accept="video/mp4,video/*" hidden>
-                  </label>
-                  <label class="msg-tool-btn" title="选择文件" id="msg-file-pick" aria-label="选择文件">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-                    <input id="msg-attachment-file" type="file" accept="*/*" hidden>
-                  </label>
-                  <span class="msg-composer-top-hint">图片、视频或文件</span>
+              <div class="msg-stream">
+                <div class="msg-multi-bar" id="msg-multi-bar" hidden><span id="msg-multi-count">已选 0 条</span><button class="msg-btn primary" id="msg-multi-recall" type="button">撤回选中</button><button class="msg-btn" id="msg-multi-cancel" type="button">取消</button></div>
+                <div class="msg-body-wrap" id="msg-body-wrap">
+                   <div class="msg-body" id="msg-body" tabindex="-1"><div class="msg-empty msg-choose-chat">请在左侧选择会话</div></div>
+                   <div class="msg-scroll-date" id="msg-scroll-date" aria-hidden="true"></div>
+                   <button class="msg-new-messages" id="msg-new-messages" type="button" hidden title="回到底部" aria-label="回到底部" aria-controls="msg-body"><span class="msg-new-messages-dot" aria-hidden="true" hidden></span><span id="msg-new-messages-label">回到底部</span><span class="msg-new-messages-arrow" aria-hidden="true">↓</span></button>
                 </div>
-                <div class="msg-composer-mode" hidden>
-                  <select id="msg-send-mode" aria-label="发送方式">
-                    <option value="default">默认（全量群主动/其他被动）</option>
-                    <option value="passive">被动（msg_id）</option>
-                    <option value="active">主动</option>
-                    <option value="custom_msg_id">自定义 msg_id</option>
-                    <option value="custom_event_id">自定义事件 ID</option>
-                  </select>
-                  <input id="msg-custom-id" type="text" placeholder="自定义 msg_id / 事件 ID" hidden>
-                </div>
-                <div class="msg-extra" id="msg-extra" hidden></div>
-                <div class="msg-composer-tabs" id="msg-composer-tabs" hidden>
-                  <button type="button" data-msg-type="text" class="active">文本</button>
-                  <button type="button" data-msg-type="markdown">Markdown</button>
-                  <button type="button" data-msg-type="media">媒体</button>
-                  <button type="button" data-msg-type="ark">ARK模板</button>
-                  <button type="button" data-msg-type="card">图文卡片</button>
-                </div>
-                <div class="msg-input-box" id="msg-input-box">
-                  <div id="msg-editor" class="msg-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="msg-mention-picker" aria-expanded="false" data-placeholder="输入消息..." aria-label="消息内容"></div>
-                </div>
-                <template id="msg-quote-template">
-                  <div class="msg-quote-preview msg-composer-quote" id="msg-quote-preview" data-composer-quote="1" contenteditable="false">
-                    <span class="msg-quote-text" id="msg-quote-text"></span>
-                    <button class="msg-action" id="msg-quote-clear" type="button" title="取消引用" aria-label="取消引用">×</button>
+                <div class="msg-composer" id="msg-composer" hidden>
+                  <div class="msg-composer-resizer" id="msg-composer-resizer" role="separator" tabindex="0" aria-orientation="horizontal"
+                    aria-controls="msg-input-box" aria-valuemin="123" aria-valuemax="420" aria-valuenow="173"
+                    aria-label="编辑区高度" title="拖动或按上下方向键调整编辑区高度"></div>
+                  <div class="msg-draft">
+                    <div class="msg-composer-mode" hidden>
+                      <select id="msg-send-mode" aria-label="发送方式">
+                        <option value="default">默认（全量群主动/其他被动）</option>
+                        <option value="passive">被动（msg_id）</option>
+                        <option value="active">主动</option>
+                        <option value="custom_msg_id">自定义 msg_id</option>
+                        <option value="custom_event_id">自定义事件 ID</option>
+                      </select>
+                      <input id="msg-custom-id" type="text" placeholder="自定义 msg_id / 事件 ID" hidden>
+                    </div>
+                    <div class="msg-extra" id="msg-extra" hidden></div>
+                    <div class="msg-composer-tabs" id="msg-composer-tabs" hidden>
+                      <button type="button" data-msg-type="text" class="active">文本</button>
+                      <button type="button" data-msg-type="markdown">Markdown</button>
+                      <button type="button" data-msg-type="media">媒体</button>
+                      <button type="button" data-msg-type="ark">ARK模板</button>
+                      <button type="button" data-msg-type="card">图文卡片</button>
+                    </div>
+                    <div class="msg-input-box" id="msg-input-box">
+                      <div id="msg-editor" class="msg-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="msg-mention-picker" aria-expanded="false" data-placeholder="输入消息…" enterkeyhint="send" aria-label="消息内容" aria-placeholder="输入消息"></div>
+                      <div class="msg-paper-plane" aria-hidden="true">
+                        <svg viewBox="0 0 166 62" fill="none">
+                          <path d="M3 42c19 10 46 7 60-10 11-13-3-23-11-9-10 18 32 46 104-11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="4 6"/>
+                          <path d="M106 6q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9Z" fill="#ffbe42"/>
+                          <circle cx="34" cy="23" r="3.5" fill="currentColor"/>
+                        </svg>
+                      </div>
+                    </div>
+                    <template id="msg-quote-template">
+                      <div class="msg-quote-preview msg-composer-quote" id="msg-quote-preview" data-composer-quote="1" contenteditable="false">
+                        <span class="msg-quote-text" id="msg-quote-text"></span>
+                        <button class="msg-action" id="msg-quote-clear" type="button" title="取消引用" aria-label="取消引用">×</button>
+                      </div>
+                    </template>
+                    <template id="msg-media-template">
+                      <div class="msg-attachment-inline" id="msg-media-inline" data-composer-attachment="1" contenteditable="false">
+                        <span class="msg-attachment-icon" id="msg-media-icon" aria-hidden="true"></span>
+                        <span class="msg-attachment-name" id="msg-media-name">待发送附件</span>
+                        <button class="msg-img-remove" id="msg-media-clear" type="button" aria-label="移除附件">×</button>
+                      </div>
+                    </template>
+                    <div class="msg-toolbar">
+                      <div class="msg-tools" role="group" aria-label="添加附件">
+                        <button class="msg-tool-btn" type="button" title="选择图片" id="msg-img-pick" aria-label="选择图片">
+                          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="2.5" y="3.5" width="19" height="17" rx="4"/><circle cx="8.2" cy="9" r="2" fill="currentColor" stroke="none"/>
+                            <path d="m3 17 4.7-4 3.9 3.1 5-5L21 15v1.5a4 4 0 0 1-4 4H7a4 4 0 0 1-4-3.5Z" fill="currentColor" fill-opacity=".17"/>
+                          </svg>
+                          <span>图片</span>
+                        </button>
+                        <input id="msg-img-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+                        <button class="msg-tool-btn" type="button" title="选择视频" id="msg-video-pick" aria-label="选择视频">
+                          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="2.5" y="3.5" width="19" height="17" rx="4" fill="currentColor" fill-opacity=".08"/>
+                            <path d="m10 8.6 5.6 3.4-5.6 3.4Z" fill="currentColor" stroke-width="1.5"/>
+                          </svg>
+                          <span>视频</span>
+                        </button>
+                        <input id="msg-video-file" type="file" accept="video/mp4,video/*" hidden>
+                        <button class="msg-tool-btn" type="button" title="选择文件" id="msg-file-pick" aria-label="选择文件">
+                          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M2 10V7a3 3 0 0 1 3-3h4l2.5 2.5H19a3 3 0 0 1 3 3v1"/>
+                            <path d="M2 10h20v7a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3Z" fill="currentColor" fill-opacity=".19"/>
+                          </svg>
+                          <span>文件</span>
+                        </button>
+                        <input id="msg-attachment-file" type="file" accept="*/*" hidden>
+                      </div>
+                      <span class="msg-key-hint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> 换行</span>
+                      <button class="msg-btn primary" id="msg-send" type="button" title="Enter 发送 · Ctrl+Enter 换行" aria-keyshortcuts="Enter">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="M2.1 9.6 20.8 2c.8-.3 1.5.3 1.3 1.2l-5.4 17.9c-.3 1-1.4 1.2-2.1.5l-4.5-4.8 1-2.7L19 5 8 12.7 2 11.4c-1-.3-1-1.4.1-1.8Z"/>
+                          <path d="m8 12.7 11-7.8-8 9.3-2.4 5.5Z" opacity=".65"/>
+                        </svg>
+                        发送
+                      </button>
+                    </div>
+                    <button class="msg-panel-toggle msg-composer-toggle" id="msg-composer-toggle" type="button" aria-expanded="true" aria-label="收起编辑区" title="收起编辑区" aria-controls="msg-input-box">
+                      <span>展开输入框</span>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
                   </div>
-                </template>
-                <template id="msg-media-template">
-                  <div class="msg-attachment-inline" id="msg-media-inline" data-composer-attachment="1" contenteditable="false">
-                    <span class="msg-attachment-icon" id="msg-media-icon" aria-hidden="true">□</span>
-                    <span class="msg-attachment-name" id="msg-media-name">待发送附件</span>
-                    <button class="msg-img-remove" id="msg-media-clear" type="button" aria-label="移除附件">×</button>
-                  </div>
-                </template>
-                <div class="msg-toolbar">
-                  <button class="msg-btn primary" id="msg-send" type="button" title="Enter 发送 · Ctrl+Enter 换行">发送</button>
                 </div>
               </div>
               <aside id="msg-group-rail" aria-label="当前群的公告与成员" hidden>

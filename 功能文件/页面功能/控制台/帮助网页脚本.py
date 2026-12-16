@@ -3414,6 +3414,8 @@
         }
         const composer = $('msg-composer');
         if (composer) composer.style.height = next.composerCollapsed ? '38px' : `${next.composerHeight}px`;
+        $('msg-list-resizer').setAttribute('aria-valuenow', String(next.listWidth));
+        $('msg-composer-resizer').setAttribute('aria-valuenow', String(next.composerHeight));
         const listToggle = $('msg-list-collapse');
         if (listToggle) {
           listToggle.setAttribute('aria-expanded', String(!next.listCollapsed));
@@ -3469,6 +3471,19 @@
         if (!shell) return;
         listToggle?.addEventListener('click', () => { msgLayout.listCollapsed = !msgLayout.listCollapsed; applyMsgLayout(msgLayout, true); });
         composerToggle?.addEventListener('click', () => { msgLayout.composerCollapsed = !msgLayout.composerCollapsed; applyMsgLayout(msgLayout, true); });
+        // 焦点在分隔条时才处理方向键，沿用拖动的范围约束和布局保存逻辑。
+        const resizeByKey = (event) => {
+          const list = event.currentTarget === listResizer;
+          const amount = list ? {ArrowLeft:-12, ArrowRight:12} : {ArrowDown:-12, ArrowUp:12};
+          const delta = amount[event.key];
+          if (!delta || event.altKey || event.ctrlKey || event.metaKey) return;
+          event.preventDefault();
+          applyMsgLayout(list
+            ? {...msgLayout, listWidth:msgLayout.listWidth + delta}
+            : {...msgLayout, composerHeight:msgLayout.composerHeight + delta, composerCollapsed:false}, true);
+        };
+        listResizer?.addEventListener('keydown', resizeByKey);
+        composerResizer?.addEventListener('keydown', resizeByKey);
         const finishPointer = (event, move, end) => {
           event.preventDefault();
           event.stopPropagation();
@@ -4500,7 +4515,8 @@
         const nonce = Number(msgState.avatarRefresh?.get(String(url)) || 0);
         const refreshed = nonce && source !== url && new URL(source, location.href).pathname.endsWith('/api/message/media') ? source + '&avatar_refresh=' + nonce : source;
         const sourceAttribute = defer ? 'data-avatar-list-src' : 'src';
-        return `<img class="${esc(className)}" ${sourceAttribute}="${esc(refreshed)}" data-avatar-direct="${esc(url)}" alt="" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="if(this.dataset.avatarRetried!=='1' && this.getAttribute('src')!==this.dataset.avatarDirect){this.dataset.avatarRetried='1';this.src=this.dataset.avatarDirect;return;}const box=this.closest('.msg-chat-avatar, .msg-avatar, .msg-mention-avatar, .bot-selector-avatar, .bot-avatar');box?.classList.add('avatar-fallback');box?.classList.remove('has-image');if(this.dataset.avatarListSrc)this.hidden=true;else this.remove();">`;
+        // 列表需保留失败节点以复用加载状态。用局部标记，避免频繁变更 hidden 触发外层 :has() 重算。
+        return `<img class="${esc(className)}" ${sourceAttribute}="${esc(refreshed)}" data-avatar-direct="${esc(url)}" alt="" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="if(this.dataset.avatarRetried!=='1' && this.getAttribute('src')!==this.dataset.avatarDirect){this.dataset.avatarRetried='1';this.src=this.dataset.avatarDirect;return;}const box=this.closest('.msg-chat-avatar, .msg-avatar, .msg-mention-avatar, .bot-selector-avatar, .bot-avatar');box?.classList.add('avatar-fallback');box?.classList.remove('has-image');if(this.dataset.avatarListSrc)this.toggleAttribute('data-avatar-failed',true);else this.remove();">`;
       };
       const avatarHtml = (url, letter, appid = consoleAppid, defer = false) => {
         const firstLetter = Array.from(String(letter || '?'))[0];
@@ -4548,6 +4564,7 @@
         setMsgChatAvatar($('msg-head-avatar'), null);
         title.textContent = '请选择会话';
         title.dataset.chatKey = '';
+        delete title.dataset.kind;
         title.classList.remove('admin');
         title.removeAttribute('title');
         title.removeAttribute('aria-label');
@@ -6453,7 +6470,11 @@
         const blankContact = msgState.chatType === 'user' && !curChat?.remark && contactState?.nickname_blank;
         const name = blankContact ? '\u00a0' : (knownName || previousName || String(msgState.chatId || '') || '未命名会话');
         if (nameEl.textContent !== name) nameEl.textContent = name;
-        if (nameEl.dataset.chatKey !== headKey) nameEl.dataset.chatKey = headKey;
+        if (nameEl.dataset.chatKey !== headKey) {
+          nameEl.dataset.chatKey = headKey;
+          nameEl.dataset.kind = msgState.chatType;
+          getComposerEditor().dataset.placeholder = msgState.chatType === 'group' ? '输入消息，按 @ 提及群成员' : '输入消息…';
+        }
         syncMsgChatAvatar(scope, name, knownInfo, contactProfile);
         const chatKey = String(msgState.chatId || '');
         const isAdmin = msgState.adminByChat.has(chatKey)
@@ -6488,7 +6509,7 @@
           ? `群聊 · ${msgState.chatId}${hasMemberCount ? ` · 群成员 ${gNum} 人` : ' · 人数未知'}${removed ? ` · ${msgChatRemovedText(groupState)}` : ''}`
           : `私聊 · ${msgState.chatId}${removed ? ' · 对方已删除机器人好友 · 保留聊天记录' : ''}`;
         const subtitle = msgState.chatType === 'group'
-          ? (removed ? msgChatRemovedText(groupState) : (hasMemberCount ? `${gNum}人` : '人数未知'))
+          ? (removed ? msgChatRemovedText(groupState) : (hasMemberCount ? `${gNum} 人` : '人数未知'))
           : (removed ? '对方已删除机器人好友' : '私聊');
         if ($('msg-head-sub').textContent !== subtitle) $('msg-head-sub').textContent = subtitle;
         $('msg-head-sub').title = headDetails; nameEl.title = canOpenGroupInfo ? '查看群信息' : headDetails;
@@ -8385,8 +8406,12 @@
         msgState.mediaType = Number(fileType || 4) === 2 ? 2 : 4;
         msgState.mediaMime = String(mime || '').trim();
         // 附件类型由发送时的 hasMedia 决定，保留原文字模式供移除或发送后继续使用。
-        attachment.querySelector('#msg-media-name').textContent = msgState.mediaName;
-        attachment.querySelector('#msg-media-icon').textContent = msgState.mediaType === 2 ? '▶' : '□';
+        const fileName = attachment.querySelector('#msg-media-name');
+        fileName.textContent = fileName.title = msgState.mediaName;
+        const icon = attachment.querySelector('#msg-media-icon');
+        const video = msgState.mediaType === 2;
+        icon.classList.toggle('video', video);
+        icon.replaceChildren($(video ? 'msg-video-pick' : 'msg-file-pick').querySelector('svg').cloneNode(true));
         const preview = msgState.quote?.preview;
         if (editor.contains(preview)) preview.after(attachment);
         else editor.prepend(attachment);
@@ -11697,6 +11722,13 @@
         }
       };
       document.querySelectorAll('#msg-editor').forEach((node) => {
+        // 全选删除后浏览器可能保留一个占位 br。只更新提示，不移动光标或清理真实空行。
+        const syncDraftHint = () => {
+          const first = node.firstChild;
+          node.toggleAttribute('data-empty', !first || (first.nodeName === 'BR' && !first.nextSibling));
+        };
+        syncDraftHint();
+        new MutationObserver(syncDraftHint).observe(node, {childList:true});
         node.addEventListener('keydown', handleComposerKeydown);
         node.addEventListener('keyup', () => { saveComposerSelection(); scheduleComposerMentionPicker(); });
         node.addEventListener('mouseup', () => { saveComposerSelection(); scheduleComposerMentionPicker(); });
@@ -11814,8 +11846,12 @@
         $('msg-input-box')?.classList.remove('has-inline-image');
         getComposerEditor()?.focus();
       };
-      $('msg-img-pick').addEventListener('mousedown', saveComposerSelection);
-      $('msg-img-pick').addEventListener('click', () => $('msg-img-file').click());
+      // 原生按钮同时支持鼠标和键盘。每次操作只打开一次文件选择器。
+      for (const [buttonId, inputId] of [['msg-img-pick','msg-img-file'], ['msg-video-pick','msg-video-file'], ['msg-file-pick','msg-attachment-file']]) {
+        const picker = $(buttonId);
+        picker.addEventListener('mousedown', saveComposerSelection);
+        picker.addEventListener('click', () => $(inputId).click());
+      }
       $('msg-img-file').addEventListener('change', (e) => {
         const file = e.target.files && e.target.files[0];
         if (!file) return;
