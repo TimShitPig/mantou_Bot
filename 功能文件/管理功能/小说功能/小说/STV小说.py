@@ -507,7 +507,8 @@ class STVClient:
             flag = fields[3].strip().lower() if len(fields) > 3 else ""
             result.append({
                 "cid": cid, "title": fields[2].strip(),
-                "vip_locked": flag in {"vip", "unvip"} and cid not in unlocked,
+                # vip 是锁定图标；unvip 是已解锁图标，可直接读取。
+                "vip_locked": flag == "vip" and cid not in unlocked,
             })
         if not result:
             raise STVError("catalog_empty", 200)
