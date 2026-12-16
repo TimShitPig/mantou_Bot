@@ -3416,14 +3416,12 @@
         if (composer) composer.style.height = next.composerCollapsed ? '38px' : `${next.composerHeight}px`;
         const listToggle = $('msg-list-collapse');
         if (listToggle) {
-          listToggle.textContent = next.listCollapsed ? '›' : '‹';
           listToggle.setAttribute('aria-expanded', String(!next.listCollapsed));
           listToggle.setAttribute('aria-label', next.listCollapsed ? '展开会话列表' : '收起会话列表');
           listToggle.title = next.listCollapsed ? '展开会话列表' : '收起会话列表';
         }
         const composerToggle = $('msg-composer-toggle');
         if (composerToggle) {
-          composerToggle.textContent = next.composerCollapsed ? '⌃' : '⌄';
           composerToggle.setAttribute('aria-expanded', String(!next.composerCollapsed));
           composerToggle.setAttribute('aria-label', next.composerCollapsed ? '展开编辑区' : '收起编辑区');
           composerToggle.title = next.composerCollapsed ? '展开编辑区' : '收起编辑区';
@@ -4489,10 +4487,9 @@
           last_message_id:String(payload.last_message_id || message.message_id || ''),
         };
       };
-      const avatarUrl = (openid, type, appid) => {
+      const userAvatarUrl = (openid, appid) => {
         const id = String(openid || '').trim();
         if (!id) return '';
-        if (type === 'group') { const qq = window.msgGroupQQ?.[id] || ''; return /^\d{5,12}$/.test(String(qq)) ? `https://p.qlogo.cn/gh/${qq}/${qq}/100/` : ''; }
         const aid = String(appid || '').trim();
         // QQ 官方群成员使用 AppID 作用域 OpenID；腾讯官方 qlogo
         // 接口接受该 OpenID，不能先按 QQ 号数字格式过滤。
@@ -4501,7 +4498,7 @@
       const avatarImg = (url, letter, className = '', appid = consoleAppid, defer = false) => {
         const source = mediaProxyUrl(url, 'avatar', '', appid);
         const nonce = Number(msgState.avatarRefresh?.get(String(url)) || 0);
-        const refreshed = nonce && source.startsWith('/api/') ? source + '&avatar_refresh=' + nonce : source;
+        const refreshed = nonce && source !== url && new URL(source, location.href).pathname.endsWith('/api/message/media') ? source + '&avatar_refresh=' + nonce : source;
         const sourceAttribute = defer ? 'data-avatar-list-src' : 'src';
         return `<img class="${esc(className)}" ${sourceAttribute}="${esc(refreshed)}" data-avatar-direct="${esc(url)}" alt="" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" onerror="if(this.dataset.avatarRetried!=='1' && this.getAttribute('src')!==this.dataset.avatarDirect){this.dataset.avatarRetried='1';this.src=this.dataset.avatarDirect;return;}const box=this.closest('.msg-chat-avatar, .msg-avatar, .msg-mention-avatar, .bot-selector-avatar, .bot-avatar');box?.classList.add('avatar-fallback');box?.classList.remove('has-image');if(this.dataset.avatarListSrc)this.hidden=true;else this.remove();">`;
       };
@@ -4510,9 +4507,56 @@
         if (!url) return esc(firstLetter);
         return `<span class="avatar-letter" data-tone="${firstLetter.codePointAt(0) % 4}">${esc(firstLetter)}</span>` + avatarImg(url, letter, '', appid, defer);
       };
+
+      // 群资料和成员消息使用不同字段。群号只取当前会话的备注，不从 OpenID 猜测。
+      const msgAvatarSource = (...values) => {
+        for (const value of values) {
+          if (typeof value !== 'string' || !/^(?:https?:)?\/\//i.test(value.trim())) continue;
+          const url = safeMediaUrl(value);
+          if (url) return url;
+        }
+        return '';
+      };
+      const msgGroupPhoto = (chat) => msgAvatarSource(chat?.group_avatar, chat?.group_avatar_url);
+      const msgChatAvatarHtml = (chat, defer = false) => {
+        const {chat_type:type, chat_id:id, appid} = chat;
+        if (type === 'group') {
+          const qq = String(chat.group_qq || '').trim();
+          const url = msgGroupPhoto(chat) || (/^\d{5,12}$/.test(qq) ? `https://p.qlogo.cn/gh/${qq}/${qq}/100/` : '');
+          return '<span class="msg-group-default"></span>' + (url ? avatarImg(url, '', 'msg-group-photo', appid, defer) : '');
+        }
+        const url = msgAvatarSource(chat.avatar, chat.avatar_url) || userAvatarUrl(id, appid);
+        return avatarHtml(url, chat.nickname || id, appid, defer);
+      };
+      // 同一头像保持原节点，刷新人数、未读数、消息内容时不重新请求图片。
+      const msgFixedAvatars = new WeakMap();
+      const setMsgChatAvatar = (node, chat) => {
+        const html = chat ? msgChatAvatarHtml(chat) : '';
+        const key = chat ? msgChatKey(chat) + html : '';
+        if (msgFixedAvatars.get(node) === key) return;
+        msgFixedAvatars.set(node, key);
+        node.classList.remove('avatar-fallback');
+        node.hidden = !chat;
+        node.innerHTML = html;
+      };
       const botProfileForAppid = (appid) => {
         const id = String(appid || '').trim();
         return id ? (window.msgBotProfiles || []).find((profile) => profile.appid === id) || {} : {};
+      };
+      const resetMsgHead = () => {
+        const title = $('msg-head-name'), sub = $('msg-head-sub');
+        setMsgChatAvatar($('msg-head-avatar'), null);
+        title.textContent = '请选择会话';
+        title.dataset.chatKey = '';
+        title.classList.remove('admin');
+        title.removeAttribute('title');
+        title.removeAttribute('aria-label');
+        title.setAttribute('aria-expanded', 'false');
+        title.disabled = true;
+        sub.textContent = '';
+        sub.removeAttribute('title');
+        $('msg-composer').hidden = $('msg-admin-tag').hidden = true;
+        syncMsgHeadAction(false);
       };
       const switchMsgBotScope = (appid) => {
         const next = /^\d{4,32}$/.test(String(appid || '').trim()) ? String(appid).trim() : '';
@@ -4554,12 +4598,9 @@
         syncMsgFilterButtons();
         const body = $('msg-body');
         if (body) { cancelMsgBottomPosition(body, true); body.innerHTML = '<div class="msg-empty msg-choose-chat">请在左侧选择会话</div>'; }
-        $('msg-head-name').textContent = '请选择会话'; $('msg-head-sub').textContent = '';
-        $('msg-head-name').removeAttribute('title'); $('msg-head-sub').removeAttribute('title');
-        $('msg-head-name').disabled = true; $('msg-head-name').setAttribute('aria-expanded','false'); $('msg-head-name').removeAttribute('aria-label');
-        $('msg-composer').hidden = true; syncMsgHeadAction(false);
+        resetMsgHead();
         $('msg-chats').innerHTML = next ? '<div class="msg-empty">正在加载会话…</div>' : '<div class="msg-empty">请先选择机器人</div>';
-        window.msgGroupQQ = {}; msgLastPollAt = 0; msgLastListAt = 0;
+        msgLastPollAt = 0; msgLastListAt = 0;
         if (next && !$('page-messages')?.hidden) void loadMsgChats(true);
       };
       const showBotPicker = (message = '') => {
@@ -5025,8 +5066,10 @@
             keepContactOverlay ? overlay : null) : null;
           const contactName = isPrivate && contactState
             ? (contactState.nickname_blank ? '\u00a0' : contactState.nickname) : '';
-          const contactAvatar = isPrivate ? String(current.avatar || overlay.avatar || '') : '';
           const serverNewer = msgSummaryIsNewer(current, overlay);
+          const preferIncoming = !serverNewer && (!serverSnapshot || msgSummaryIsNewer(overlay, current));
+          const contactAvatar = isPrivate ? String((preferIncoming && overlay.avatar)
+            || current.avatar || current.avatar_url || overlay.avatar || overlay.avatar_url || '') : '';
           // 同一条摘要补齐昵称时，不让先到的实时占位覆盖服务器结果。
           const sameSummary = current.last_message_id || overlay.last_message_id
             ? current.last_message_id === overlay.last_message_id
@@ -5054,6 +5097,8 @@
             ? Boolean(msgState.adminByChat.get(chatId))
             : Boolean(current.is_admin || overlay.is_admin);
           const groupProfile = Number(current.group_info_updated_at || 0) > Number(overlay.group_info_updated_at || 0) ? current : overlay;
+          const preferServerPhoto = serverSnapshot && Number(current.group_info_updated_at || 0) === Number(overlay.group_info_updated_at || 0);
+          const photo = preferServerPhoto ? current : groupProfile;
           const groupName = String(groupProfile.group_name || current.group_name || overlay.group_name || '');
           const memberNum = msgKnownGroupMemberCount(groupProfile.member_num, groupProfile.group_member_num,
             current.member_num, current.group_member_num, overlay.member_num, overlay.group_member_num);
@@ -5066,7 +5111,9 @@
             group_member_num:memberNum,
             ...(isPrivate && contactState ? contactState : {}),
             nickname:current.remark || (current.chat_type === 'group' && groupName) || contactName || current.nickname || overlay.nickname,
-            ...(isPrivate ? {avatar:contactAvatar, ...friendState} : groupState),
+            ...(isPrivate ? {avatar:contactAvatar, ...friendState} : {...groupState,
+              group_avatar:photo.group_avatar ?? photo.group_avatar_url ?? current.group_avatar ?? overlay.group_avatar ?? '',
+              group_avatar_url:photo.group_avatar_url || ''}),
             remark:Object.prototype.hasOwnProperty.call(current, 'remark') ? String(current.remark || '') : String(overlay.remark || ''),
             group_qq:Object.prototype.hasOwnProperty.call(current, 'group_qq') ? String(current.group_qq || '') : String(overlay.group_qq || ''),
             pinned:Object.prototype.hasOwnProperty.call(current, 'pinned') ? Boolean(current.pinned) : Boolean(overlay.pinned),
@@ -5316,11 +5363,6 @@
         : null;
       const renderMsgChatRow = (chat, height) => {
         const placement = `position:absolute;left:0;right:0;height:${height}px;`;
-        const avatarSource = chat.chat_type === 'group'
-          ? (chat.group_avatar || chat.group_avatar_url || '')
-          : (chat.avatar || chat.avatar_url || '');
-        const av = safeMediaUrl(String(avatarSource).trim())
-          || avatarUrl(chat.chat_id, chat.chat_type, chat.appid);
         const typeTag = chat.chat_type === 'user' ? '<span class="msg-chat-type">私聊</span>' : '<span class="msg-chat-type">群聊</span>';
         const viewing = msgMatchesCurrent(chat.chat_type, chat.chat_id, chat.appid);
         const removed = msgChatIsRemoved(chat);
@@ -5333,8 +5375,8 @@
           if (msgSearchMatches(chat.chat_id)) preview = `${chat.chat_type === 'group' ? '群 ID' : '用户 ID'}：${chat.chat_id}`;
           else if (chat.chat_type === 'group' && msgSearchMatches(chat.group_qq)) preview = `群号：${chat.group_qq}`;
         }
-        return `<button type="button" class="msg-chat ${chat.pinned ? 'pinned' : ''} ${viewing ? 'active' : ''}${removed ? ' removed' : ''}" style="${placement}" data-msg-chat="${esc(chat.chat_id)}" data-msg-type="${esc(chat.chat_type)}" data-msg-appid="${esc(chat.appid)}" data-msg-key="${esc(msgChatKey(chat))}" data-msg-list-render-key="chat:${esc(msgChatKey(chat))}" data-msg-pinned="${chat.pinned ? '1' : '0'}" data-msg-removed="${removed ? '1' : '0'}" title="${removed ? removedText : (chat.pinned ? '取消置顶' : '置顶')}">
-          <span class="msg-chat-avatar">${avatarHtml(av, chat.nickname || '群', chat.appid, Boolean(msgChatAvatarObserver))}</span>
+        return `<button type="button" class="msg-chat ${chat.pinned ? 'pinned' : ''} ${viewing ? 'active' : ''}${removed ? ' removed' : ''}" style="${placement}" aria-current="${viewing}" data-msg-chat="${esc(chat.chat_id)}" data-msg-type="${esc(chat.chat_type)}" data-msg-appid="${esc(chat.appid)}" data-msg-key="${esc(msgChatKey(chat))}" data-msg-list-render-key="chat:${esc(msgChatKey(chat))}" data-msg-pinned="${chat.pinned ? '1' : '0'}" data-msg-removed="${removed ? '1' : '0'}" title="${esc([chat.nickname || chat.chat_id, removed ? removedText : (chat.pinned ? '已置顶' : '')].filter(Boolean).join(' · '))}">
+          <span class="msg-chat-avatar" aria-hidden="true">${msgChatAvatarHtml(chat, Boolean(msgChatAvatarObserver))}</span>
           <span class="msg-chat-main"><span class="msg-chat-top"><strong class="${chat.is_admin ? 'admin' : ''}">${esc(chat.nickname || chat.chat_id)}</strong>${typeTag}<small>${esc(fmtChatTime(chat.last_time))}</small></span>
           <span class="msg-chat-sub-row"><span class="msg-chat-sub"${msgState.search ? ` title="${esc(preview)}"` : ''}>${esc(preview)}</span>${unread > 0 ? `<span class="msg-chat-badge">${unread}</span>` : ''}</span>
           <span class="msg-chat-meta">${chat.chat_type === 'group' ? `群消息 ${chat.msg_count} 条` : `私聊消息 ${chat.msg_count} 条`}${chat.remark ? ' · 已备注' : ''}</span></span>
@@ -5433,13 +5475,10 @@
         pendingMsgChatKeys.clear();
         let localAdmins;
         let adminsChanged = false;
-        if (!changes || !window.msgGroupQQ) window.msgGroupQQ = {};
         const knownChatIds = changes ? null : new Set();
         for (const c of updates.values()) {
           const id = String(c.chat_id || '');
           knownChatIds?.add(id);
-          if (c.group_qq) window.msgGroupQQ[id] = c.group_qq;
-          else if (changes && c.chat_type === 'group') delete window.msgGroupQQ[id];
           if (c.chat_type !== 'group') continue;
           if (msgState.adminByChat.has(id)) c.is_admin = Boolean(msgState.adminByChat.get(id));
           else {
@@ -5749,7 +5788,10 @@
         }
         const key = msgChatKey(chat);
         $('msg-chats')?.querySelectorAll('[data-msg-chat]').forEach((node) => {
-          node.classList.toggle('active', node.dataset.msgKey === key);
+          const current = node.dataset.msgKey === key;
+          if (node.classList.contains('active') === current) return;
+          node.classList.toggle('active', current);
+          node.setAttribute('aria-current', String(current));
         });
         if (msgState.chatType !== 'group') {
           msgState.panSelectionData = null;
@@ -6090,10 +6132,7 @@
             resetComposer(); updateMsgPanSelector(); syncMsgRecallFilter();
             const body = $('msg-body'); cancelMsgBottomPosition(body, true); body.classList.remove('msg-positioning');
             body.innerHTML = '<div class="msg-empty msg-choose-chat">请在左侧选择会话</div>';
-            $('msg-head-name').textContent = '请选择会话'; $('msg-head-name').dataset.chatKey = ''; $('msg-head-name').classList.remove('admin');
-            $('msg-head-sub').textContent = ''; $('msg-head-name').removeAttribute('title'); $('msg-head-sub').removeAttribute('title');
-            $('msg-head-name').disabled = true; $('msg-head-name').setAttribute('aria-expanded','false'); $('msg-head-name').removeAttribute('aria-label');
-            $('msg-composer').hidden = $('msg-admin-tag').hidden = true; syncMsgHeadAction(false);
+            resetMsgHead();
             setMsgMobileChatOpen(false);
           } else {
             msgState.historyData = {...(msgState.historyData || {}), references:{}, has_more:false, messages:msgState.messages};
@@ -6350,13 +6389,44 @@
           }
         }
       };
+      const currentMsgGroupInfo = (info) => msgGroupProfileMatches(info)
+        && (!info.chat_id || String(info.chat_id) === msgState.chatId)
+        && (!info.chat_type || info.chat_type === 'group') ? info : {};
+      const syncMsgChatAvatar = (scope, name, knownInfo, contactProfile = null) => {
+        // 历史页只补缺失的联系人头像，不能用群成员、系统事件或旧的历史覆盖新资料。
+        const curChat = msgChatIndex.get(scope);
+        const isGroup = msgState.chatType === 'group';
+        const currentTime = Number(curChat?.group_info_updated_at || 0);
+        const infoTime = Number(knownInfo.updated_at || 0), newerGroupInfo = infoTime > currentTime;
+        const photoField = isGroup ? 'group_avatar' : 'avatar';
+        const existingPhoto = isGroup ? msgGroupPhoto(curChat) : msgAvatarSource(curChat?.avatar, curChat?.avatar_url);
+        let photo = existingPhoto;
+        if (isGroup) {
+          const infoPhoto = msgGroupPhoto(knownInfo);
+          if (infoTime >= currentTime && infoPhoto && (!photo || newerGroupInfo)) photo = infoPhoto;
+          else if (newerGroupInfo && knownInfo.group_avatar === '') photo = '';
+        } else if (!photo && contactProfile && msgPrivateContactScope(msgState.chatId, contactProfile)) {
+          photo = msgAvatarSource(contactProfile.avatar, contactProfile.avatar_url);
+        }
+        if (curChat && photo !== existingPhoto) {
+          for (const chat of [curChat, msgState.realtimeChats.get(scope)]) {
+            if (!chat || (isGroup && infoTime < Number(chat.group_info_updated_at || 0))) continue;
+            chat[photoField] = photo;
+            if (isGroup) {
+              delete chat.group_avatar_url;
+              chat.group_info_updated_at = infoTime;
+            }
+          }
+          scheduleMsgChatRender(scope);
+        }
+        const avatarChat = {chat_id:msgState.chatId, chat_type:msgState.chatType, appid:msgState.chatAppid,
+          nickname:curChat?.nickname || name, group_qq:curChat?.group_qq ?? knownInfo.group_qq, [photoField]:photo};
+        setMsgChatAvatar($('msg-head-avatar'), msgState.chatId ? avatarChat : null);
+        if (isGroup && groupSettingsCurrent(groupSettingsState.session)) setMsgChatAvatar($('msg-group-avatar'), avatarChat);
+      };
       const updateMsgHead = (data) => {
         if (msgState.chatType === 'user') data = {...data, ...syncMsgFriendState(msgState.chatId, data)};
-        const responseInfo = data.group_info || {};
-        if ((responseInfo.appid && String(responseInfo.appid) !== String(msgState.chatAppid || ''))
-          || (responseInfo.group_openid && String(responseInfo.group_openid) !== String(msgState.chatId || ''))) {
-          data = {...data, group_info:{}};
-        }
+        if (msgState.chatType === 'group') data = {...data, group_info:currentMsgGroupInfo(data.group_info)};
         const scope = msgScopeKey(msgState.chatType, msgState.chatId, msgState.chatAppid);
         const curChat = msgChatIndex.get(scope);
         const previousGroupState = msgState.chatType === 'group' ? readMsgGroupState(curChat) : null;
@@ -6366,7 +6436,8 @@
           || previousGroupState.membership_dismiss !== groupState?.membership_dismiss)) scheduleMsgChatRender(scope);
         const nameEl = $('msg-head-name');
         const knownInfo = data.group_info || {};
-        const newerGroupInfo = Number(knownInfo.updated_at || 0) > Number(curChat?.group_info_updated_at || 0);
+        const infoTime = Number(knownInfo.updated_at || 0), currentTime = Number(curChat?.group_info_updated_at || 0);
+        const newerGroupInfo = infoTime > currentTime;
         const groupName = newerGroupInfo ? (knownInfo.group_name || curChat?.group_name) : (curChat?.group_name || knownInfo.group_name);
         const headKey = scope;
         const liveContactName = msgState.chatType === 'user'
@@ -6383,6 +6454,7 @@
         const name = blankContact ? '\u00a0' : (knownName || previousName || String(msgState.chatId || '') || '未命名会话');
         if (nameEl.textContent !== name) nameEl.textContent = name;
         if (nameEl.dataset.chatKey !== headKey) nameEl.dataset.chatKey = headKey;
+        syncMsgChatAvatar(scope, name, knownInfo, contactProfile);
         const chatKey = String(msgState.chatId || '');
         const isAdmin = msgState.adminByChat.has(chatKey)
           ? Boolean(msgState.adminByChat.get(chatKey))
@@ -6395,7 +6467,6 @@
         const gInfo = data.group_info || {};
         const infoCount = msgKnownGroupMemberCount(gInfo.member_num, gInfo.group_member_num);
         const currentCount = msgKnownGroupMemberCount(curChat?.member_num, curChat?.group_member_num);
-        const infoTime = Number(gInfo.updated_at || 0), currentTime = Number(curChat?.group_info_updated_at || 0);
         const gNum = currentTime > infoTime ? msgKnownGroupMemberCount(currentCount, infoCount)
           : msgKnownGroupMemberCount(infoCount, currentCount);
         if (msgState.chatType === 'group' && curChat && infoCount !== null && infoTime >= currentTime) {
@@ -6810,7 +6881,7 @@
           const blank = profile.nickname_blank || isBlankMsgNickname(profile.nickname || profile.username);
           if (!name && !blank) return;
           const avatar = safeMediaUrl(profile.avatar) || safeMediaUrl(profile.avatar_url)
-            || (currentAppid ? avatarUrl(id, 'user', currentAppid) : '');
+            || (currentAppid ? userAvatarUrl(id, currentAppid) : '');
           items.push({id, name:name || '空白昵称', nickname:name || '\u00a0', avatar, detail:'群成员', disabled:false});
         });
         return items.filter((item) => !wanted || item.name.toLocaleLowerCase().includes(wanted) || (wanted.length >= 5 && item.id.toLocaleLowerCase().includes(wanted)));
@@ -8921,6 +8992,12 @@
           ? serverMessages : mergeOptimisticMessages(msgState.chatId, serverMessages);
         // 历史缓存只保存服务器消息；待发送/失败消息由 optimisticSends 单独维护。
         msgState.historyData = {...data, messages:serverMessages};
+        // 先归并当前页联系人，首次进入时标题和消息就能用同一份资料。
+        const profiles = mergeMsgProfiles(
+          msgState.profiles === data.member_profiles ? msgState.profiles : mergeMsgProfileMaps(msgState.profiles, data.member_profiles),
+          msgs,
+        );
+        msgState.profiles = profiles;
         // 会话 AppID 只由所选机器人和会话决定，历史消息不能反向切换发送身份。
         updateMsgHead(data);
         updateMsgAdminTag();
@@ -8936,11 +9013,6 @@
           clearMsgNewMessages();
           return;
         }
-        const profiles = mergeMsgProfiles(
-          msgState.profiles === data.member_profiles ? msgState.profiles : mergeMsgProfileMaps(msgState.profiles, data.member_profiles),
-          msgs,
-        );
-        msgState.profiles = profiles;
         syncMsgMentionPreview();
         void lookupMsgReplyMention();
         renderMsgQuotePreview();
@@ -9005,17 +9077,26 @@
         let lastDay = '';
         const rows = [];
         let renderedDepartureEnd = 0;
+        // 一天首条就是系统事件时，把日期和时间放进通知，同时保留翻阅日期的定位标记。
+        const systemRow = (key, renderKey, message, notice, firstOfDay) => {
+          const added = message.source === 'group_member_join' || message.source === 'friend_add';
+          const label = firstOfDay ? fmtDayLabel(message.timestamp) : '';
+          const when = [label !== '今天' && label, fmtMsgTime(message.timestamp)].filter(Boolean).join(' ');
+          const dayMark = firstOfDay ? ` data-msg-scroll-day="${esc(firstOfDay)}"` : '';
+          rows.push({key, html:`<div class="msg-system-row" data-msg-render-key="${esc(renderKey)}"${dayMark}>
+            <div class="msg-system-notice" role="note">
+              <svg class="msg-system-icon${added ? ' joined' : ''}" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <circle cx="9" cy="8" r="3.8"/><path d="M2.5 20a6.5 5.5 0 0 1 13 0M16 10h6${added ? 'm-3-3v6' : ''}"/>
+              </svg>
+              <span class="msg-system-text">${notice}</span>${when ? `<time class="msg-system-time">${esc(when)}</time>` : ''}
+            </div></div>`});
+        };
         if (data.has_more) rows.push({key:'before', html:'<button class="msg-load-older" id="msg-load-older" type="button">加载更早消息</button>'});
         msgs.forEach((m, index) => {
           if (index < renderedDepartureEnd) return;
           const day = String(m.timestamp||'').slice(0,10);
-          if (day !== lastDay && day) {
-            const label = fmtDayLabel(m.timestamp);
-            const clock = fmtMsgTime(m.timestamp);
-            const separator = label === '今天' ? clock : [label, clock].filter(Boolean).join(' ');
-            rows.push({key:'day:' + day, html:`<div class="msg-day" data-msg-scroll-day="${esc(day)}" title="${esc(label)}">${esc(separator)}</div>`});
-            lastDay = day;
-          }
+          const firstOfDay = day && day !== lastDay ? day : '';
+          if (firstOfDay) lastDay = day;
           const systemSource = String(m.source || '');
           const renderKey = String(m.message_id || m.messageId || m.id || m.optimistic_id || '').trim();
           const key = renderKey ? 'message:' + renderKey : null;
@@ -9024,9 +9105,7 @@
             const notice = names.length
               ? '机器人将' + names.map((name) => '<span class="msg-system-name">' + esc(name) + '</span>').join('、') + '移出了群聊。'
               : esc(String(m.content || '').trim() || '机器人将成员移出了群聊。');
-            rows.push({key, html:'<div class="msg-system-row" data-msg-render-key="' + esc(renderKey) + '">'
-              + '<span class="msg-system-time">' + esc(fmtMsgTime(m.timestamp)) + '</span>'
-              + '<span class="msg-system-notice" role="note">' + notice + '</span></div>'});
+            systemRow(key, renderKey, m, notice, firstOfDay);
             return;
           }
           if (systemSource === 'group_member_leave') {
@@ -9045,17 +9124,21 @@
             const members = names.length === count ? named
               : named ? named + '等 ' + count + ' 位成员'
               : count > 1 ? count + ' 位成员' : '成员';
-            rows.push({key, html:'<div class="msg-system-row" data-msg-render-key="' + esc(renderKey) + '">'
-              + '<span class="msg-system-time">' + esc(fmtMsgTime(m.timestamp)) + '</span>'
-              + '<span class="msg-system-notice" role="note">' + members + '离开了群聊。</span></div>'});
+            systemRow(key, renderKey, m, members + '离开了群聊。', firstOfDay);
             return;
           }
           if (['group_member_join','friend_add','friend_del'].includes(systemSource)) {
             const fallbackName = systemSource.startsWith('friend_') ? '用户' : systemSource === 'group_member_join' ? '新成员' : '成员';
             const memberName = displayMsgNickname(m, profiles[String(m.user_id || '').trim()] || {}, fallbackName);
             const actionText = {group_member_join:'加入了群聊。', friend_add:'添加了机器人好友。', friend_del:'删除了机器人好友。'}[systemSource];
-            rows.push({key, html:`<div class="msg-system-row" data-msg-render-key="${esc(renderKey)}"><span class="msg-system-time">${esc(fmtMsgTime(m.timestamp))}</span><span class="msg-system-notice"><span class="msg-system-name">${esc(memberName)}</span>${actionText}</span></div>`});
+            systemRow(key, renderKey, m, `<span class="msg-system-name">${esc(memberName)}</span>${actionText}`, firstOfDay);
             return;
+          }
+          if (firstOfDay) {
+            const label = fmtDayLabel(m.timestamp);
+            const clock = fmtMsgTime(m.timestamp);
+            const separator = label === '今天' ? clock : [label, clock].filter(Boolean).join(' ');
+            rows.push({key:'day:' + day, html:`<div class="msg-day" data-msg-scroll-day="${esc(day)}" title="${esc(label)}"><span>${esc(separator)}</span></div>`});
           }
           const isSelf = Boolean(m.is_self) || ['bot_active', 'bot_send', 'web_panel'].includes(String(m.source || ''));
           const botMessage = String(m.source || '').startsWith('bot') || String(m.source || '') === 'web_panel';
@@ -9081,7 +9164,7 @@
           const groupAuthorAvatar = msgState.chatType === 'group'
             ? safeMediaUrl(String(m.avatar || m.avatar_url || '').trim()) : '';
           const av = isSelf && botMessage ? botProfileAvatar
-            : (isSelf ? '' : (groupAuthorAvatar || profileAvatar || avatarUrl(m.user_id, 'user', m.appid || msgState.chatAppid)));
+            : (isSelf ? '' : (groupAuthorAvatar || profileAvatar || userAvatarUrl(m.user_id, m.appid || msgState.chatAppid)));
           const tags = [];
           const botAuthor = msgIsBot(m, profile);
           if (botAuthor) tags.push('<span class="msg-tag bot">BOT</span>');
@@ -9170,7 +9253,7 @@
           rows.push({key, html:`<div class="msg-row ${isSelf ? 'self' : ''}${isMuted ? ' muted' : ''}${msgState.multi ? ' multi-mode' : ''}${isSelected ? ' selected' : ''}${multiEnabled ? '' : ' no-multi'}${optimisticEntry ? ' optimistic' : ''}" tabindex="0" aria-haspopup="menu" aria-label="消息，右键或按 Shift+F10 打开操作菜单" data-msg-render-key="${esc(renderKey)}" data-msg-mid="${esc(m.message_id)}" data-msg-uid="${esc(m.user_id)}" data-msg-nick="${esc(displayNickname)}" data-msg-refidx="${esc(m.refidx || '')}" data-msg-role="${esc(memberRole)}" data-msg-bot="${botAuthor ? '1' : '0'}" data-msg-member-removed="${memberTags.removed ? '1' : '0'}" data-msg-kick-scope="${esc(kickScope)}" data-msg-self="${isSelf ? '1' : ''}" data-msg-recalled="${recalled ? '1' : ''}" data-msg-optimistic="${esc(optimisticId)}" data-msg-send-status="${esc(sendState)}" data-msg-raw-key="${hasRawData ? esc(rawKey) : ''}" data-msg-content="${esc(m.content || '')}">
             <span class="msg-pos">
               <span class="msg-multi-check"></span>
-              <span class="msg-avatar${isMuted ? ' muted' : ''}">${avatarHtml(av, displayNickname || '?')}</span>
+              <span class="msg-avatar${isMuted ? ' muted' : ''}">${avatarHtml(av, displayNickname || '?', msgState.chatAppid)}</span>
             </span>
             <div class="msg-bubble-wrap"><div class="msg-bubble-name">${esc(displayNickname)}${tags.length ? `<span class="msg-tags">${tags.join('')}</span>` : ''}</div>
               <div class="msg-bubble ${recalled ? 'recalled' : ''}">${quote}${segmentedMedia || (hasInlineMediaText ? inlineMediaHtml : `${contentHtml ? `<div class="msg-text-content">${contentHtml}</div>` : ''}${media}`)}${welcomeKeyboardHtml}</div>
@@ -9534,7 +9617,8 @@
           unread,
         };
         msgState.realtimeChats.set(chatKey, overlay);
-        if (friendChanged || contactNameChanged || isNewEvent || overlay.last_content !== existing.last_content || overlay.last_ts !== existing.last_ts
+        const avatarChanged = eventIsContact && overlayAvatar !== existingAvatar;
+        if (friendChanged || contactNameChanged || avatarChanged || isNewEvent || overlay.last_content !== existing.last_content || overlay.last_ts !== existing.last_ts
           || JSON.stringify(overlay.mention_profiles) !== JSON.stringify(existing.mention_profiles)
             || !msgChatIndex.has(chatKey)) {
           scheduleMsgChatRender(chatKey);
@@ -9607,9 +9691,10 @@
       const applyMsgGroupInfo = (payload) => {
         if (!msgInSelectedBot(payload) || (payload.chat_type && payload.chat_type !== 'group')) return;
         const chatId = String(payload?.chat_id || payload?.group_openid || '').trim();
-        if (!chatId) return;
+        if (!chatId || (payload.group_openid && String(payload.group_openid) !== chatId)) return;
         const memberNum = msgKnownGroupMemberCount(payload?.member_num, payload?.group_member_num);
         const groupName = String(payload?.group_name || '').trim();
+        const groupPhoto = msgGroupPhoto(payload);
         const appid = String(payload?.appid || '').trim();
         const updatedAt = Number(payload?.updated_at || 0);
         const membership = syncMsgGroupState(chatId, payload, appid);
@@ -9619,6 +9704,10 @@
           const next = {...chat};
           if (memberNum !== null) next.member_num = next.group_member_num = memberNum;
           if (groupName) { next.group_name = groupName; next.nickname = String(next.remark || groupName); }
+          if (groupPhoto || payload.group_avatar === '') {
+            next.group_avatar = groupPhoto;
+            delete next.group_avatar_url;
+          }
           groupProfileFields.forEach((field) => {
             const value = payload[field];
             if (field === 'group_tags' ? Array.isArray(value) : typeof value === 'string') next[field] = field === 'group_tags' ? value.filter((tag) => typeof tag === 'string') : value;
@@ -9636,7 +9725,7 @@
         }
         const session = groupSettingsState.session;
         if (groupSettingsCurrent(session) && session.target.chat_id === chatId) renderGroupSettingsProfile(session, payload);
-        if (groupName || readMsgGroupState(payload)) scheduleMsgChatRender(scope);
+        if (groupPhoto || payload.group_avatar === '' || groupName || readMsgGroupState(payload)) scheduleMsgChatRender(scope);
       };
 
       const toggleMsgSelect = (row, mid) => {
@@ -9920,12 +10009,12 @@
             && JSON.stringify(data.references || {}) === JSON.stringify(msgState.historyData?.references || {})
             && Boolean(data.has_more) === Boolean(msgState.historyData?.has_more);
           if (sameRenderedPage) {
-            updateMsgHead(data);
             msgState.historyData = {...(msgState.historyData || {}), ...data, messages:incoming};
             msgState.profiles = mergeMsgProfiles(
               mergeMsgProfileMaps(msgState.profiles, data.member_profiles),
               incoming,
             );
+            updateMsgHead(data);
             cacheMsgHistory(historyCacheKey, {...data, messages:incoming.map((message) => ({...message}))});
             loadedPage = true;
             if (forceInitialBottom) {
@@ -10147,7 +10236,7 @@
           msgState.avatarRefresh = msgState.avatarRefresh || new Map();
           if (msgState.avatarRefresh.size >= 256) msgState.avatarRefresh.clear();
           const nonce = Date.now();
-          [avatar, current?.avatar, avatarUrl(chatId, 'user', appid)].filter(Boolean)
+          [avatar, current?.avatar, userAvatarUrl(chatId, appid)].filter(Boolean)
             .forEach((url) => msgState.avatarRefresh.set(String(url), nonce));
         }
         msgState.historyCache.delete(scope);
@@ -10360,7 +10449,7 @@
         return data;
       };
       const groupMemberName = (member) => displayMsgNickname({user_id:member.member_openid, nickname:member.username, nickname_blank:member.nickname_blank}, member, '未提供昵称');
-      const groupMemberAvatar = (member, session) => avatarHtml(safeMediaUrl(String(member.avatar || '')) || avatarUrl(member.member_openid, 'user', session.target.appid), groupMemberName(member));
+      const groupMemberAvatar = (member, session) => avatarHtml(safeMediaUrl(String(member.avatar || '')) || userAvatarUrl(member.member_openid, session.target.appid), groupMemberName(member), session.target.appid);
       const groupSettingsControls = () => {
         const session = groupSettingsState.session;
         if (!session) return;
@@ -10415,6 +10504,8 @@
         $('msg-group-members').classList.remove('is-picking');
         $('msg-group-members-search').value = '';
         $('msg-group-members-chosen').replaceChildren(); $('msg-group-grid').replaceChildren();
+        setMsgChatAvatar($('msg-group-avatar'), null);
+        $('msg-group-title').textContent = $('msg-group-openid').textContent = '';
         groupSettingsState.session = null;
         groupSettingsState.generation += 1;
         $('msg-group-settings').hidden = true;
@@ -10745,7 +10836,10 @@
         const title = settings?.group_name || session.groupName || session.name;
         const count = msgKnownGroupMemberCount(settings?.member_num, session.memberCount);
         $('msg-group-settings-name').textContent = session.name;
-        $('msg-group-summary').innerHTML = `<span class="msg-chat-avatar">${avatarHtml(avatarUrl(target.chat_id, 'group', target.appid), title)}</span><div><strong>${esc(title)}</strong><small title="群 OpenID">${esc(target.chat_id)}</small></div>`;
+        syncMsgChatAvatar(msgScopeKey('group', target.chat_id, target.appid), title,
+          currentMsgGroupInfo(settings?.group_info || settings));
+        $('msg-group-title').textContent = title;
+        $('msg-group-openid').textContent = target.chat_id;
         $('msg-group-remark-preview').textContent = (session.localRemark ?? settings?.remark ?? session.initialRemark) || '填写备注';
         $('msg-group-total').textContent = count !== null ? `查看${count}名群成员` : '查看全部成员';
         const preview = members.rows.slice(0, 14).map((member) => {

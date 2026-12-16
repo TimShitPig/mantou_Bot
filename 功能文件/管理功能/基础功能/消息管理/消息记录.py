@@ -2809,6 +2809,7 @@ def _推送群人数事件(会话标识: str, 成员数: int | None, appid: str 
             "appid": appid,
             "member_num": _规范群成员人数(成员数),
             "group_name": str(信息.get("group_name") or ""),
+            "group_avatar": _群资料头像(信息),
             "updated_at": int(信息.get("updated_at") or 0),
         },
     }
@@ -4074,6 +4075,18 @@ def _规范QQ群作者头像(值: str) -> str:
             return 地址
     except ValueError:
         pass
+    return ""
+
+
+_群头像字段 = ("group_avatar", "group_avatar_url", "avatar", "avatar_url")
+
+
+def _群资料头像(资料: dict[str, Any]) -> str:
+    """仅从已校验的本群资料提取群图，不使用发言成员或机器人头像。"""
+    for 字段 in _群头像字段:
+        值 = 资料.get(字段)
+        if isinstance(值, str) and (地址 := _规范QQ群作者头像(值)):
+            return 地址
     return ""
 
 
@@ -6821,6 +6834,7 @@ def _群机器人展示字段(状态: dict[str, Any]) -> dict[str, Any]:
         "recv_msg_setting": (状态.get("recv_msg_setting") or "") if 状态.get("status") == "active" else "",
         "owner_openid": 状态.get("owner_openid") or "",
         "owner_union_openid": 状态.get("owner_union_openid") or "",
+        **({"group_avatar": 状态["group_avatar"]} if 状态.get("group_avatar") else {}),
     }
 
 
@@ -6938,6 +6952,7 @@ def _解析群机器人状态值(值: Any) -> dict[str, Any]:
         "member_openid": _群资料标识(原始.get("member_openid")) if 状态 == "active" else "",
         "owner_openid": _群资料标识(原始.get("owner_openid")),
         "owner_union_openid": _群资料标识(原始.get("owner_union_openid")),
+        "group_avatar": _规范QQ群作者头像(原始["group_avatar"]) if isinstance(原始.get("group_avatar"), str) else "",
         "admin_permissions": _规范群管理员权限(原始.get("admin_permissions")) if 角色 in ("admin", "owner") else [],
         "change_timestamps": {键: 事件时间[键] for 键 in _群变更时间字段
                               if type(事件时间.get(键)) is int and 事件时间[键] > 0}
@@ -7026,6 +7041,7 @@ def _设置群机器人状态(
         "member_openid": 机器人标识,
         "owner_openid": 原记录["owner_openid"],
         "owner_union_openid": 原记录["owner_union_openid"],
+        "group_avatar": 原记录.get("group_avatar", ""),
         "admin_permissions": 管理员权限,
         "change_timestamps": {"verified": 复核时间} if 复核时间 else 变更时间,
         "allow_proactive_msg": (
@@ -7065,6 +7081,10 @@ def _持久化群机器人状态(缓存键: str, 记录: dict[str, Any]) -> None
         try:
             from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
 
+            # 带查询参数的临时图片只在本进程展示，不把签名写入群状态。
+            头像 = 记录.get("group_avatar") or ""
+            if "?" in 头像 or "#" in 头像:
+                记录 = {键: 值 for 键, 值 in 记录.items() if 键 != "group_avatar"}
             值 = json.dumps(记录, ensure_ascii=False, separators=(",", ":"))
             _后台执行同步(运行状态数据库.写入运行状态值, 当前插件配置, 群机器人状态命名空间, 缓存键, 值)
         except Exception as 异常:
@@ -8505,16 +8525,21 @@ async def 刷新群信息(
             if "group_class_text" in 结果
             else 已有.get("group_class_text")
         )
-        # 群表使用固定列，群主标识随同一 AppID/群的状态 JSON 保存，不触碰查询时钟。
-        群主资料 = {键: _群资料标识(结果.get(键)) for 键 in ("owner_openid", "owner_union_openid")}
-        if any(成员状态.get(键) != 值 for 键, 值 in 群主资料.items()):
-            成员状态 = {**成员状态, **群主资料, "group_openid": 会话标识, "appid": appid}
+        # 群表使用固定列，展示资料沿用当前 AppID/群的状态 JSON，不改变授权和查询时钟。
+        展示资料 = {键: _群资料标识(结果.get(键)) for 键 in ("owner_openid", "owner_union_openid")}
+        if any(键 in 结果 for 键 in _群头像字段):
+            展示资料["group_avatar"] = _群资料头像(结果)
+        elif 头像 := _群资料头像(已有):
+            展示资料["group_avatar"] = 头像
+        if any(成员状态.get(键) != 值 for 键, 值 in 展示资料.items()):
+            成员状态 = {**成员状态, **展示资料, "group_openid": 会话标识, "appid": appid}
             群机器人状态缓存[缓存键] = 成员状态
             _持久化群机器人状态(缓存键, 成员状态)
         摘要 = {
             "group_openid": str(结果.get("group_openid") or 会话标识),
             "appid": appid,
             "group_name": str(群名 or ""),
+            "group_avatar": 成员状态.get("group_avatar") or "",
             "group_finger_memo": str(群备注 or ""),
             "group_class_text": str(群分类 or ""),
             "group_tags": 标签,
@@ -9036,15 +9061,7 @@ def _会话列表头像(
 ) -> str:
     """返回会话头像；群聊不能误用最后一条消息的成员头像。"""
     if str(类型 or "group").strip().lower() == "group":
-        信息候选 = [群信息 or {}]
-        for 信息 in 信息候选:
-            if not isinstance(信息, dict):
-                continue
-            for 字段 in ("group_avatar", "group_avatar_url", "avatar", "avatar_url"):
-                地址 = str(信息.get(字段) or "").strip()
-                if 地址.startswith(("https://", "http://")):
-                    return 地址
-        return ""
+        return _群资料头像(群信息) if isinstance(群信息, dict) else ""
     if isinstance(最后记录, dict):
         联系人 = _私聊联系人资料(会话标识)
         if 联系人["avatar"]:

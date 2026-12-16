@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none">
+  <defs>
+    <linearGradient id="sky" x2=".35" y2="1">
+      <stop stop-color="#4779ed"/>
+      <stop offset="1" stop-color="#8cceff"/>
+    </linearGradient>
+    <linearGradient id="mochi" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".65" stop-color="#fffaff"/>
+      <stop offset="1" stop-color="#d8e7ff"/>
+    </linearGradient>
+  </defs>
+  <circle cx="48" cy="48" r="48" fill="url(#sky)"/>
+  <path d="M7 72Q32 60 48 76Q66 59 89 72A48 48 0 0 1 7 72" fill="#fff" opacity=".36"/>
+  <path d="m27 11 2.8 7.2L37 21l-7.2 2.8L27 31l-2.8-7.2L17 21l7.2-2.8zM77 63l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="#ffdb6d"/>
+  <circle cx="15" cy="35" r="2.4" fill="white"/>
+  <circle cx="79" cy="26" r="2.4" fill="white"/>
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <path d="M38 51C35 39 46 35 52 25Q60 12 68 25C74 35 87 37 86 50C85 61 75 66 62 66C51 66 41 62 38 51Z" fill="url(#mochi)" stroke="#2d58ad" stroke-width="3"/>
+    <path d="M62 46q3 4 6 0m3-5 4 2-4 2" stroke="#224688" stroke-width="2.8"/>
+    <path d="M57 42v2" stroke="#224688" stroke-width="4.5"/>
+    <path d="M75 50h3" stroke="#ffadb2" stroke-width="4.5"/>
+    <path d="M10 63C10 52 21 47 29 36Q37 24 46 36C52 45 65 51 65 63C65 75 53 81 38 81S10 75 10 63Z" fill="url(#mochi)" stroke="#2d58ad" stroke-width="3"/>
+    <path d="M28 46q4-3 6-7m9 0 4 5" stroke="#c2dbff" stroke-width="3"/>
+    <path d="M24 59v2m24-2v2" stroke="#224688" stroke-width="5.8"/>
+    <path d="M32 63q4 6 8 0" stroke="#224688" stroke-width="3.2"/>
+    <path d="M18 66h5m26 0h5" stroke="#ffadb2" stroke-width="5"/>
+  </g>
+</svg>

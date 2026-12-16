@@ -385,6 +385,7 @@ async def 获取群设置(chat_id, appid="", 上下文=None):
         return {"ok": True, "can_manage": True, "available": True, "editable": True,
                 "remark": 消息记录.获取群备注(chat_id, appid), "group_qq": 消息记录.获取群QQ号(chat_id, appid),
                 "group_name": 消息记录._有效用户昵称(群信息.get("group_name") or 群信息.get("name")),
+                "group_avatar": 消息记录._群资料头像(群信息),
                 "group_finger_memo": 群简介 if isinstance(群简介, str) else "",
                 "group_class_text": 群分类 if isinstance(群分类, str) else "",
                 "group_tags": [标签 for 标签 in 群标签 if isinstance(标签, str)] if isinstance(群标签, list) else [],

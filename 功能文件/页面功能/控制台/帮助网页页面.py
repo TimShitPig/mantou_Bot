@@ -74,7 +74,9 @@ from .帮助网页脚本 import 控制台脚本
           <h1 class="sr-only">消息记录</h1>
           <div class="msg-shell" id="msg-shell">
             <div class="msg-panel chat-list-panel" id="msg-chat-list-panel">
-              <button class="msg-panel-toggle msg-list-collapse" id="msg-list-collapse" type="button" aria-expanded="true" aria-label="收起会话列表" title="收起会话列表">‹</button>
+              <button class="msg-panel-toggle msg-list-collapse" id="msg-list-collapse" type="button" aria-expanded="true" aria-label="收起会话列表" title="收起会话列表">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>
+              </button>
               <div class="msg-list-head">
                 <div class="msg-list-tools">
                   <div class="msg-filter" id="msg-filter" role="group" aria-label="消息过滤">
@@ -97,9 +99,9 @@ from .帮助网页脚本 import 控制台脚本
             </div>
             <div class="msg-panel msg-work">
               <div class="msg-head">
-                <span class="studio-item-art art-messages msg-seal" aria-hidden="true"></span>
                 <button class="msg-mobile-back" id="msg-mobile-back" type="button" hidden aria-label="返回会话列表" title="返回会话列表"><span aria-hidden="true">‹</span></button>
-                <div style="min-width:0">
+                <span class="msg-chat-avatar msg-head-avatar" id="msg-head-avatar" aria-hidden="true" hidden></span>
+                <div class="msg-head-title">
                   <button class="msg-head-name" id="msg-head-name" type="button" disabled aria-haspopup="dialog" aria-expanded="false" aria-controls="msg-group-settings">选择一个会话</button>
                   <div class="msg-head-sub" id="msg-head-sub">左侧列表选择群聊或私聊查看消息</div>
                 </div>
@@ -121,7 +123,9 @@ from .帮助网页脚本 import 控制台脚本
               <div class="msg-composer" id="msg-composer" hidden>
                 <button class="msg-composer-resizer" id="msg-composer-resizer" type="button" aria-label="拖动调整编辑区高度" title="拖动调整编辑区高度"><span aria-hidden="true"></span></button>
                 <div class="msg-composer-topbar">
-                  <button class="msg-panel-toggle msg-composer-toggle" id="msg-composer-toggle" type="button" aria-expanded="true" aria-label="收起编辑区" title="收起编辑区">⌄</button>
+                  <button class="msg-panel-toggle msg-composer-toggle" id="msg-composer-toggle" type="button" aria-expanded="true" aria-label="收起编辑区" title="收起编辑区">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
                   <label class="msg-tool-btn" title="选择图片" id="msg-img-pick" aria-label="选择图片">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
                     <input id="msg-img-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
@@ -176,7 +180,11 @@ from .帮助网页脚本 import 控制台脚本
               </div>
               <aside id="msg-group-rail" aria-label="当前群的公告与成员" hidden>
                 <button id="msg-rail-announces" type="button" aria-haspopup="dialog" aria-controls="msg-group-announces">
-                  <span class="mgr-head">群公告<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 3 7 7-7 7" stroke="currentColor" stroke-width="1.5" fill="none"/></svg></span>
+                  <span class="mgr-head">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10v4a1 1 0 0 0 1 1h5l9 4V5L9 9H4a1 1 0 0 0-1 1ZM9 9v6m-4 0 1 5h3l-1-5m13-5v4"/></svg>
+                    群公告
+                    <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 3 7 7-7 7" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>
+                  </span>
                   <span id="msg-rail-preview"></span>
                 </button>
                 <div class="mgr-head" id="msg-rail-tools">
@@ -205,7 +213,10 @@ from .帮助网页脚本 import 控制台脚本
                   </div>
                   <div class="msg-group-body">
                     <section class="msg-group-pane" id="msg-group-home" aria-label="群聊设置">
-                      <div class="mg-card msg-group-summary" id="msg-group-summary"></div>
+                      <div class="mg-card msg-group-summary" id="msg-group-summary">
+                        <span class="msg-chat-avatar" id="msg-group-avatar" aria-hidden="true"></span>
+                        <div><strong id="msg-group-title"></strong><small id="msg-group-openid" title="群 OpenID"></small></div>
+                      </div>
                       <div class="mg-card mg-preview">
                         <button type="button" class="mg-row" data-group-page="members">群聊成员<span id="msg-group-total">查看全部成员</span></button>
                         <div id="msg-group-grid"></div>
