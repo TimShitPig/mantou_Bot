@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 52" fill="none">
+  <defs>
+    <linearGradient id="bread" x2="0" y2="1">
+      <stop stop-color="white"/><stop offset=".65" stop-color="#fdfdff"/><stop offset="1" stop-color="#c8e5ff"/>
+    </linearGradient>
+  </defs>
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <path fill="white" stroke="#3159c5" stroke-width="2.5" d="M15 22C6 21 4 15 2 17s0 10 4 13c-3 3 3 9 10 8m29-16c9-1 11-7 13-5s0 10-4 13c3 3-3 9-10 8"/>
+    <path stroke="#a4cff8" stroke-width="2" d="m7 27 5 3m41-3-5 3"/>
+    <path fill="url(#bread)" stroke="#3159c5" stroke-width="2.7" d="M30 6c5 0 5 5 9 7 8 5 13 13 12 20-1 8-9 12-21 12S10 41 9 33c-1-7 4-15 12-20 4-2 4-7 9-7Z"/>
+    <path stroke="#94c3ff" stroke-width="2" d="M28 11q-1 4-4 6m8-6 2 4"/>
+    <path stroke="#21376b" stroke-width="3.7" d="M21 27v1m18-1v1"/>
+    <path stroke="#21376b" stroke-width="2" d="M27 30q3 5 6 0"/>
+    <path stroke="#ffada6" stroke-width="3" d="M17 32h3m20 0h3"/>
+    <path fill="#4068ec" d="M20 44c-3-1-2-5 1-4l9 3 9-3c3-1 4 3 1 4l-10 4Z"/>
+    <path fill="#ffc142" d="m30 38 2.7 4.2 4.3 1.7-4 2.5-3 5-3-5-4-2.5 4.3-1.7Z"/>
+    <path fill="#ffbd2e" d="M46 0q1.5 6 7 7-5.5 1-7 7-1.5-6-7-7 5.5-1 7-7Z"/>
+  </g>
+</svg>

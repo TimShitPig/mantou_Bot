@@ -1,17 +1,16 @@
 """起点账号的控制台分区；Cookie 只经受保护接口写入数据库，不回显。"""
 
 起点账号页签 = r"""
-              <button id="bot-tab-qidian" type="button" role="tab" aria-selected="false" aria-controls="bot-panel-qidian" tabindex="-1">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3.5 14.6 9l6 .9-4.3 4.2 1 6-5.3-2.8-5.3 2.8 1-6L3.4 9.9 9.4 9z"/></svg>
-                起点
+              <button id="bot-tab-qidian" title="起点" aria-label="起点" type="button" aria-current="false" aria-controls="bot-panel-qidian">
+                  <span aria-hidden="true" class="shelf-icon shelf-qidian"></span>起点
               </button>
 """
 
 起点账号分区 = r"""
-            <section id="bot-panel-qidian" class="studio-bot-panel" role="tabpanel" aria-labelledby="bot-tab-qidian" tabindex="0" hidden>
+            <section id="bot-panel-qidian" class="studio-bot-panel" role="region" aria-labelledby="bot-tab-qidian" tabindex="0" hidden>
               <section class="studio-account-section" aria-labelledby="qidian-section-title">
-                <header class="studio-service-head">
-                  <div><h3 id="qidian-section-title">起点账号</h3><p>支持起点 App 扫码和 Cookie 登录。每个机器人可保存一个账号。</p></div>
+                <header class="studio-service-head account-cover">
+                  <div><h2 id="qidian-section-title">起点账号</h2><p>每个机器人可保存一个账号。</p></div>
                 </header>
                 <div class="studio-panel-body">
                   <div class="qq-reader-toolbar">
@@ -25,7 +24,7 @@
                   <p id="qidian-account-status" class="config-message" role="status"></p>
                 </div>
               </section>
-              <dialog id="qidian-account-dialog" class="qq-reader-modal" aria-labelledby="qidian-detail-title">
+              <dialog id="qidian-account-dialog" class="qq-reader-modal reader-dialog" aria-labelledby="qidian-detail-title">
                 <header class="qq-reader-modal-head">
                   <h3 id="qidian-detail-title">起点账号详情</h3>
                   <button id="qidian-detail-close" class="qq-reader-modal-close" type="button" aria-label="关闭">×</button>
@@ -48,8 +47,8 @@
                     </div>
                     <div id="qidian-device-panel">
                       <label class="qq-reader-field-label" for="qidian-device">设备标识（可选）</label>
-                      <input id="qidian-device" type="text" autocomplete="off" spellcheck="false" maxlength="64" placeholder="填写该账号登录设备的 36 位 qimei，留空使用默认设备">
-                      <p class="qq-reader-field-hint">不同账号可设置各自登录设备的 36 位 qimei（android_id），否则可能没有该账号的下载权益。Cookie 登录留空时优先使用 Cookie 里的设备标识；修改设备留空则恢复默认设备。</p>
+                      <input id="qidian-device" type="text" autocomplete="off" spellcheck="false" maxlength="64" placeholder="36 位 qimei（android_id）">
+                      <p class="qq-reader-field-hint">建议填写该账号登录设备的 qimei，以免影响下载权益。扫码登录或修改设备时留空使用默认设备，Cookie 登录时留空则优先沿用 Cookie 中的设备标识。</p>
                     </div>
                     <div class="qq-auth-actions">
                       <button id="qidian-save" class="primary-button" type="button" hidden>保存账号</button>
@@ -102,7 +101,7 @@
             source = botApiUrl(`message/media?src=${encodeURIComponent(raw)}&mode=image`);
           }
         }
-        return `<span class="qq-reader-avatar" aria-hidden="true"><span>${esc(name.trim().slice(0,1) || '起')}</span>${source ? `<img src="${esc(source)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>`;
+        return `<span class="qq-reader-avatar" aria-hidden="true"><span>${esc(Array.from(name.trim())[0] || '起')}</span>${source ? `<img src="${esc(source)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>`;
       };
       const updateQidianScan = () => {
         const image = $('qidian-qr-image');
@@ -356,15 +355,15 @@
         $('qidian-edit').disabled = !editable;
         if (!account) {
           if (qidianDialog.open && !qidianState.editing) closeQidianDialog();
-          host.innerHTML = `<div class="empty qq-reader-empty">${auth ? '还没有起点账号，请添加账号。' : '正在读取起点账号…'}</div>`;
+          host.innerHTML = auth ? accountGuide('qidian') : '<div class="empty qq-reader-empty">正在读取起点账号…</div>';
         } else {
           const vip = qidianMembership(account), offer = qidianOffer(account.limit_free);
           host.innerHTML = `<article class="qq-reader-account is-current">
-            <div class="qq-reader-account-top"><span class="tag ok">当前使用</span>
+            <div class="qq-reader-account-top"><span aria-hidden="true" class="book-pet pet-6"></span><span class="tag ok">当前使用</span>
               <button class="outline-button" type="button" id="qidian-refresh" ${editable ? '' : 'disabled'}>刷新资料</button>
             </div>
             <button class="qq-reader-account-open" type="button" id="qidian-open" aria-haspopup="dialog" aria-controls="qidian-account-dialog" aria-expanded="${qidianDialog.open && qidianState.focusId === 'qidian-open'}">
-              ${qidianAvatarHtml(account)}<span><strong>${esc(account.nickname || '起点书友')}</strong><small>UID ${esc(account.uid)}</small></span><span class="qq-reader-arrow" aria-hidden="true">›</span>
+              ${qidianAvatarHtml(account)}<span><strong>${esc(account.nickname || '起点书友')}</strong><small>UID ${esc(account.uid)}</small></span><span class="qq-reader-arrow">详情 <b aria-hidden="true">›</b></span>
             </button>
             <div class="qq-reader-account-vip"><span class="${account.is_member ? 'is-vip' : ''}">${esc(vip.label)}</span><small>到期 ${esc(vip.expires)}</small>${offer ? `<small>${esc(offer)}</small>` : ''}</div>
           </article>`;

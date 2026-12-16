@@ -1,0 +1,44 @@
+/* 仅在等待 AstrBot 载入插件页或加载失败时使用。 */
+#mantou-plugin-page {
+  --sky: #edf5ff;
+  --ink: #1a386e;
+  --stripe: #3563d6;
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 18px;
+  padding: 24px;
+  color: var(--ink);
+  background: var(--sky);
+  text-align: center;
+  text-wrap: balance;
+  font: 600 15px/1.6 system-ui, "Microsoft YaHei", sans-serif;
+}
+:root[data-theme="dark"] #mantou-plugin-page {
+  --sky: #0d1528;
+  --ink: #ebf4ff;
+  --stripe: #93b9ff;
+}
+#mantou-plugin-page::before {
+  content: "";
+  width: 86px;
+  height: 72px;
+  background: url("./mantou.svg") center/contain no-repeat;
+}
+#mantou-plugin-page[aria-busy="true"]::after {
+  content: "";
+  width: 120px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--stripe);
+}
+@media (prefers-reduced-motion: no-preference) {
+  #mantou-plugin-page[aria-busy="true"]::after {
+    animation: wait-for-console 1s ease-in-out infinite alternate;
+  }
+  @keyframes wait-for-console {
+    from { transform: scaleX(.45); opacity: .35; }
+  }
+}

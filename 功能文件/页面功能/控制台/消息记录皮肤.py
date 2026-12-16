@@ -1,96 +1,68 @@
-"""消息记录的纸感竹青皮肤，与三栏布局和交互样式分开维护。"""
-
-from ..公共样式.新版外观样式 import 新版外观样式
-from .总览外观 import 总览外观
+"""消息记录的日夜主题，与会话布局和交互样式分开维护。"""
 
 消息记录皮肤 = """
     .msg-media-save-status { display:block; margin-top:4px; color:var(--muted); font-size:11px; }
     .msg-tag.member-removed { background:var(--danger-bg); color:var(--danger); }
     /* 与后台共用表面及控件色；气泡保留独立色值，手机 QQ 配色在下方覆盖。 */
     :root body.messages-workspace {
-      --bg:var(--studio-canvas);
-      --ink:var(--studio-ink);
-      --muted:var(--studio-muted);
-      --soft:var(--studio-muted);
-      --line:var(--studio-border);
-      --panel:var(--studio-card);
-      --raised:var(--studio-soft);
-      --input:var(--studio-soft);
-      --hover:var(--studio-hover);
-      --primary:var(--studio-accent);
-      --primary-dark:var(--studio-accent-strong);
-      --primary-soft:var(--studio-accent-soft);
-      --accent-fill:var(--studio-button-fill);
-      --accent-hover:var(--studio-button-hover);
-      --mint:var(--studio-mint);
-      --mint-ink:var(--studio-mint-ink);
-      --peach:var(--studio-peach);
-      --peach-ink:var(--studio-peach-ink);
-      --danger:var(--paper-clay);
-      --danger-bg:color-mix(in srgb,var(--danger) 10%,var(--panel));
-      --danger-line:color-mix(in srgb,var(--danger) 28%,var(--line));
-      --yellow:var(--studio-peach);
-      --yellow-ink:var(--paper-gold);
-      --pink:var(--danger-bg);
-      --pink-ink:var(--danger);
       --rail:var(--studio-soft);
-      --msg-list-bg:var(--studio-wash);
+      --msg-list-bg:var(--panel);
       --msg-list-fill:var(--msg-list-bg);
       --msg-head-bg:var(--panel);
       --msg-composer-bg:var(--panel);
       --msg-chat-active-bg:var(--primary-soft);
-      --msg-surface:var(--panel);
-      --msg-incoming-fill:var(--studio-wash);
+      --msg-surface:var(--raised);
+      --msg-incoming-fill:var(--panel);
       --msg-bubble-line:var(--line);
       --msg-file-fill:var(--panel);
       --msg-file-line:var(--line);
-      --msg-self-fill:#dce9e2;
+      --msg-self-fill:#dceaff;
       --msg-self-bg:var(--msg-self-fill);
-      --msg-self-ink:#16342a;
-      --msg-self-line:#c7dccf;
-      --msg-self-inset:#eaf2ec;
-      --msg-self-inset-hover:#dfebe3;
-      --msg-self-muted:#4f6a5c;
+      --msg-self-ink:#172f5c;
+      --msg-self-line:#bfd6fc;
+      --msg-self-inset:#f1f6ff;
+      --msg-self-inset-hover:#c8dfff;
+      --msg-self-muted:#3b5681;
       --msg-self-link:var(--primary-dark);
       --msg-link-color:var(--primary-dark);
       --msg-link-hover:var(--primary);
       --msg-action-ink:var(--primary-dark);
       --msg-action-line:color-mix(in srgb,var(--primary) 34%,var(--line));
       --msg-scroll-track:var(--studio-soft);
-      --msg-scroll-thumb:#b6ab94;
-      --msg-scroll-thumb-hover:#8d8168;
+      --msg-scroll-thumb:#b2c5e4;
+      --msg-scroll-thumb-hover:#829bc1;
       --msg-control-ink:var(--muted);
       --msg-quote-line:color-mix(in srgb,var(--primary) 45%,var(--line));
       --msg-quote-fill:var(--raised);
       --msg-button-fill:var(--accent-fill);
       --msg-button-hover:var(--accent-hover);
       --msg-owner-fill:var(--studio-peach);
-      --msg-owner-ink:var(--paper-gold);
-      --msg-overlay:#211e1955;
-      --msg-document-light:#83b39a;
-      --msg-document-mid:#4e8a6f;
-      --msg-document-dark:#2d6950;
-      --msg-document-fold:#23523f;
+      --msg-owner-ink:var(--peach-ink);
+      --msg-overlay:#16244066;
+      --msg-document-light:#70c6ff;
+      --msg-document-mid:#4486fa;
+      --msg-document-dark:#345fe0;
+      --msg-document-fold:#2549b7;
       --msg-document-lines:#ffffff;
       --shadow:var(--studio-float-shadow);
       background-color:var(--bg);
     }
     :root[data-theme="dark"] body.messages-workspace {
-      --msg-self-fill:#27473a;
-      --msg-self-ink:#eaf3ed;
-      --msg-self-line:#33574a;
-      --msg-self-inset:#2f5344;
-      --msg-self-inset-hover:#38604e;
-      --msg-self-muted:#c2d7cb;
-      --msg-self-link:#c6e4d2;
-      --msg-scroll-thumb:#6d6354;
-      --msg-scroll-thumb-hover:#8d8168;
-      --msg-overlay:#141310a6;
-      --msg-document-light:#a2c7b1;
-      --msg-document-mid:#79a68d;
-      --msg-document-dark:#4a8065;
-      --msg-document-fold:#365f4a;
-      --msg-document-lines:#f1f7f3;
+      --msg-self-fill:#26437a;
+      --msg-self-ink:#eaf4ff;
+      --msg-self-line:#365796;
+      --msg-self-inset:#2d508b;
+      --msg-self-inset-hover:#355e9c;
+      --msg-self-muted:#bbd5fb;
+      --msg-self-link:#c4e4ff;
+      --msg-scroll-thumb:#445f87;
+      --msg-scroll-thumb-hover:#829bc1;
+      --msg-overlay:#070e20ad;
+      --msg-document-light:#86c4ff;
+      --msg-document-mid:#5293f8;
+      --msg-document-dark:#4075ef;
+      --msg-document-fold:#274bad;
+      --msg-document-lines:#eff5ff;
     }
 
     /* 仅覆盖硬编码的旧色值；布局尺寸、字体和可见性由消息工作区样式负责。 */
@@ -110,9 +82,9 @@ from .总览外观 import 总览外观
     :root body.messages-workspace .msg-chat.pinned:not(.active) { background:var(--primary-soft); }
     :root body.messages-workspace .msg-chat.pinned:not(.active):hover { background:var(--hover); }
     :root body.messages-workspace .msg-chat-avatar,
-    :root body.messages-workspace .msg-avatar { background:var(--primary-soft); color:var(--primary-dark); }
+    :root body.messages-workspace .msg-avatar { background:var(--letter-bg,var(--primary-soft)); color:var(--letter-ink,var(--primary-dark)); }
     :root body.messages-workspace .msg-chat-avatar .avatar-letter,
-    :root body.messages-workspace .msg-avatar .avatar-letter { color:var(--primary-dark); }
+    :root body.messages-workspace .msg-avatar .avatar-letter { color:var(--letter-ink,var(--primary-dark)); }
     :root body.messages-workspace .msg-chat.removed .msg-chat-sub { color:var(--danger); }
     :root body.messages-workspace .msg-chats { scrollbar-color:var(--msg-scroll-thumb) var(--msg-scroll-track); }
     :root body.messages-workspace .msg-list-resizer::before,
@@ -179,7 +151,135 @@ from .总览外观 import 总览外观
     :root body.messages-workspace .msg-clear-box,
     :root body.messages-workspace .msg-group-drawer { box-shadow:var(--shadow); }
 
-    /* 手机聊天沿用 QQ 的紧凑顶栏、输入行与底部附件工具；桌面保持原布局。 */
+    /* 邮笺、联系人和抽屉共用颜色。真实头像覆盖底下的首字占位。 */
+    .messages-workspace :is(.msg-chat-avatar,.msg-avatar):has(.avatar-letter[data-tone="1"]) {
+      --letter-bg:var(--peach); --letter-ink:var(--peach-ink);
+    }
+    .messages-workspace :is(.msg-chat-avatar,.msg-avatar):has(.avatar-letter[data-tone="2"]) {
+      --letter-bg:var(--mint); --letter-ink:var(--mint-ink);
+    }
+    .messages-workspace :is(.msg-chat-avatar,.msg-avatar):has(.avatar-letter[data-tone="3"]) {
+      --letter-bg:var(--iris-bg); --letter-ink:var(--iris-ink);
+    }
+    .messages-workspace .msg-chat:not(.active,.pinned,.removed) .msg-chat-main { position:relative; }
+    .messages-workspace .msg-chat:not(.active,.pinned,.removed) .msg-chat-main::after {
+      content:""; position:absolute; bottom:-9px; left:0; right:2px; height:1px; background:var(--line); opacity:.6;
+    }
+    .messages-workspace .msg-group-drawer-head,.messages-workspace .msg-announce-head { background:var(--panel); }
+    .messages-workspace #msg-group-settings .msg-group-summary {
+      position:relative; padding:20px 16px; gap:14px; margin-bottom:14px; border:none;
+      background:linear-gradient(103deg,#14356fe6,#164ba4c4 65%,#3461ad70),
+        url("./horizons.webp") center 14%/100% auto; color:#fff; border-radius:18px;
+    }
+    #msg-group-settings #msg-group-home .msg-group-summary strong { color:#fff; font-size:18px; font-weight:650; }
+    #msg-group-settings #msg-group-home .msg-group-summary small { color:#f2f7ff; background:#061b4d88; padding:3px 7px; }
+    #msg-group-settings .msg-group-summary .msg-chat-avatar { width:56px; height:56px; box-shadow:0 0 0 2px #ffffff85; }
+    #msg-group-settings .msg-group-summary .msg-chat-avatar .avatar-letter { font-size:20px; }
+    #msg-group-settings .msg-group-drawer .mg-card { border-radius:16px; }
+    #msg-group-home #msg-group-grid .msg-avatar { background:var(--letter-bg,var(--primary-soft)); }
+    #msg-group-home button.mg-row:hover { color:var(--primary-dark); }
+    #msg-group-home .mg-row#msg-group-clear { color:var(--danger); }
+    #msg-group-settings .msg-group-close:is(:hover,:focus-visible) { color:var(--primary-dark); background:var(--primary-soft); }
+    #msg-group-settings .msg-group-drawer-head .msg-group-close { min-width:36px; min-height:36px; }
+    .messages-workspace .msg-seal { display:none; }
+    @media (min-width:761px) {
+      :root body.messages-workspace {
+        --mail-glaze:#edf5fff0;
+        --mail-empty:#eaf4ff6b;
+        --msg-bubble-line:#d5e2f0;
+        --msg-ink:#395171;
+      }
+      :root[data-theme="dark"] body.messages-workspace {
+        --mail-glaze:#0d1b35ee;
+        --mail-empty:#06133480;
+        --msg-bubble-line:var(--line);
+        --msg-ink:#c2d4ec;
+      }
+      :root body.messages-workspace { --chat-text:clamp(16px,.79rem,22px); --chat-note:clamp(14px,.66rem,17px); }
+      .messages-workspace .msg-seal { --dock-icon:clamp(44px,2.05rem,58px); display:block; margin-right:4px; }
+      :root body.messages-workspace .msg-head { background:linear-gradient(104deg,var(--primary-soft),var(--panel) 56%); }
+      :root body.messages-workspace .msg-head-name { font-size:clamp(19px,.97rem,27px); }
+      :root body.messages-workspace .msg-head-sub { font-size:var(--chat-note); }
+      :root body.messages-workspace .msg-head-menu-toggle { color:var(--primary-dark); background:var(--raised); border-radius:10px; width:42px; height:42px; }
+      :root body.messages-workspace .msg-recall-filter { min-height:42px; border-radius:10px; font-size:var(--chat-note); }
+      :root body.messages-workspace #msg-chat-list-panel { background:var(--msg-list-fill); }
+      :root body.messages-workspace .msg-chat { border-radius:14px; gap:11px; }
+      :root body.messages-workspace .msg-chat.active {
+        box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--primary) 30%,var(--line));
+        background:linear-gradient(120deg,var(--primary-soft),var(--sky-end));
+      }
+      :root body.messages-workspace .msg-chat-top strong { font-size:clamp(15px,.7rem,17px); font-weight:650; }
+      :root body.messages-workspace .msg-chat-top small { font-size:14px; }
+      :root body.messages-workspace .msg-chat-sub { font-size:clamp(14px,.65rem,15px); }
+      :root body.messages-workspace .msg-chat-avatar .avatar-letter { font-size:16px; }
+      :root body.messages-workspace .msg-body-wrap { container-type:size; }
+      :root body.messages-workspace .msg-body {
+        --glaze:var(--mail-glaze);
+        background:linear-gradient(var(--glaze),var(--glaze)),url("./horizons.webp") center top/max(100%,184cqh) auto no-repeat,var(--msg-surface);
+      }
+      :root[data-theme="dark"] body.messages-workspace .msg-body { background-position:center bottom; }
+      :root body.messages-workspace #msg-body:has(> .msg-choose-chat:only-child) {
+        --glaze:var(--mail-empty); display:grid;
+      }
+      .messages-workspace #msg-body > .msg-choose-chat:only-child {
+        position:relative; transform:translateY(min(14cqh,96px)); margin:auto;
+        font-size:var(--chat-text); font-weight:650; color:var(--primary-dark); padding:14px 24px;
+        background:var(--glass); box-shadow:0 6px 26px #19377427; border-radius:32px;
+      }
+      .messages-workspace #msg-body > .msg-choose-chat:only-child::before {
+        content:""; position:absolute; left:50%; transform:translateX(-50%); bottom:calc(100% + 12px);
+        height:min(36cqh,254px); width:clamp(128px,47cqw,310px);
+        background:url("./bun.webp") center bottom/contain no-repeat;
+        filter:drop-shadow(0 12px 11px #18376c52);
+      }
+      :root body.messages-workspace .msg-bubble {
+        padding:.58em .8em; border-radius:5px 16px 16px 16px; font-size:var(--chat-text); line-height:1.55; font-weight:450;
+      }
+      :root body.messages-workspace .msg-row.self .msg-bubble {
+        border-radius:16px 5px 16px 16px; background:var(--msg-self-fill);
+      }
+      :root body.messages-workspace :is(.msg-bubble,.msg-file-card) { box-shadow:0 2px 6px #1330590a; }
+      :root body.messages-workspace .msg-bubble-name { color:var(--msg-ink); font-size:var(--chat-note); }
+      :root body.messages-workspace #msg-editor { font-size:var(--chat-text); }
+      :root body.messages-workspace .msg-file-info strong { font-size:clamp(15px,.72rem,19px); }
+      :root body.messages-workspace .msg-file-info small { font-size:var(--chat-note); }
+      :root body.messages-workspace .msg-file-card { max-width:min(100%,max(290px,15rem)); }
+      :root body.messages-workspace #msg-send {
+        border-radius:12px; display:inline-flex; justify-content:center; gap:8px; align-items:center; font-size:clamp(15px,.73rem,19px);
+      }
+      :root body.messages-workspace #msg-send::before {
+        content:""; width:17px; height:16px; background:currentColor;
+        clip-path:polygon(0 39%,100% 0,74% 100%,45% 66%,33% 87%,33% 60%,78% 20%,25% 53%);
+      }
+      :root body.messages-workspace .msg-shell:not(.msg-composer-compact) .msg-tool-btn { border-radius:8px; color:var(--primary-dark); }
+      :root body.messages-workspace .msg-shell:not(.msg-composer-compact) .msg-tool-btn:hover { background:var(--primary-soft); }
+      #msg-group-rail:not([hidden]) { background:var(--panel); }
+      #msg-group-rail #msg-rail-announces {
+        margin:12px 12px 2px; padding:14px; border:none;
+        background:linear-gradient(125deg,var(--primary-soft),var(--sky-end));
+        border-radius:15px;
+      }
+      #msg-group-rail #msg-rail-announces .mgr-head { color:var(--primary-dark); font-size:var(--chat-note); font-weight:700; }
+      #msg-group-rail #msg-rail-preview { margin-top:8px; color:var(--ink); font-size:var(--chat-note); }
+      #msg-rail-tools { margin:11px 14px 7px 18px; font-size:var(--chat-note); font-weight:650; }
+      #msg-group-rail #msg-rail-count { border-radius:8px; padding:2px 8px; color:var(--primary-dark); background:var(--primary-soft); font-size:12px; }
+      #msg-group-rail #msg-rail-list .mg-person { padding:6px 10px; gap:9px; font-size:var(--chat-note); color:var(--ink); }
+      #msg-group-rail .mg-person .msg-avatar { width:32px; height:32px; }
+      #msg-group-rail :is(.mg-rank,.mg-bot),#msg-group-members :is(.mg-rank,.mg-bot) { font-size:clamp(12px,.56rem,14px); }
+      :root body.messages-workspace .msg-avatar .avatar-letter { font-size:14px; }
+      :root body.messages-workspace .msg-tag { font-size:clamp(12px,.56rem,14px); line-height:1.45; }
+    }
+    @media (max-width:760px) {
+      #msg-group-settings .msg-group-drawer-head .msg-group-close { width:44px; height:44px; }
+      :root body.messages-workspace .msg-list-collapse {
+        opacity:1; background:var(--raised); border-radius:12px; color:var(--primary-dark);
+      }
+      :root body.messages-workspace .msg-list-head { padding:8px 12px; }
+      :root body.messages-workspace .msg-filter button { min-height:44px; }
+      :root body.messages-workspace #msg-chat-list-panel { border-radius:18px; }
+    }
+
+    /* 手机聊天采用 QQ 紧凑顶栏、输入行与底部附件工具。 */
     @media (max-width:760px) {
       :root body.messages-workspace.msg-mobile-chat-view {
         --msg-head-bg:#f1f1f3;
@@ -238,6 +338,8 @@ from .总览外观 import 总览外观
       :root body.messages-workspace .msg-mobile-back,
       :root body.messages-workspace .msg-head-menu-toggle { width:44px; height:44px; min-width:44px; color:var(--ink); }
       :root body.messages-workspace .msg-mobile-back { font-size:34px; }
+      :root body.messages-workspace .msg-recall-filter { font-size:12px; padding-inline:7px; }
+      :root body.messages-workspace .msg-tag { font-size:11px; }
       :root body.messages-workspace .msg-head-menu-toggle:not([aria-haspopup="dialog"]) span {
         position:relative; width:20px; height:16px; border-block:2px solid currentColor; font-size:0;
       }
@@ -290,6 +392,3 @@ from .总览外观 import 总览外观
       :root body.messages-workspace .msg-shell.msg-composer-collapsed .msg-composer-topbar { min-height:44px; }
     }
 """
-
-# 新版外观覆盖层追加在样式链末尾，统一覆盖控制台与消息记录的外观。
-消息记录皮肤 = 消息记录皮肤 + "\n" + 新版外观样式 + "\n" + 总览外观

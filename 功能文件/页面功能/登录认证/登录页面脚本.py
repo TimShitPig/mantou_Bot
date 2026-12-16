@@ -22,7 +22,7 @@
         const root = document.documentElement;
         if (root.dataset.theme !== next) root.dataset.theme = next;
         const meta = document.querySelector('meta[name="theme-color"]');
-        const color = next === 'dark' ? '#19171f' : '#f6f5f8';
+        const color = next === 'dark' ? '#0d1528' : '#f2f6fd';
         if (meta && meta.getAttribute('content') !== color) meta.setAttribute('content', color);
       };
       let requestedTheme = readThemePreference();
@@ -135,6 +135,6 @@
           button.disabled = false;
         }
       });
-      username.focus();
+      if (!window.matchMedia?.('(pointer:coarse)').matches) username.focus();
     })();
   """

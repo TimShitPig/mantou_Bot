@@ -19,20 +19,15 @@
           themeSaveQueue = themeSaveQueue.catch(() => {}).then(() => window.__MANTOU_SAVE_THEME__(theme)).catch(() => {});
         }
       };
-      const updateThemeMeta = (theme) => { const meta = document.querySelector('meta[name="theme-color"]'); const color = theme === 'dark' ? '#141310' : '#f4efe4'; if (meta && meta.getAttribute('content') !== color) meta.setAttribute('content', color); };
+      const updateThemeMeta = (theme) => { const meta = document.querySelector('meta[name="theme-color"]'); const color = theme === 'dark' ? '#0d1528' : '#f2f6fd'; if (meta && meta.getAttribute('content') !== color) meta.setAttribute('content', color); };
       const updateThemeControl = (theme) => {
         const dark = theme === 'dark';
         const label = dark ? '切换到浅色模式' : '切换到深色模式';
-        ['theme-toggle', 'msg-rail-theme'].forEach((id) => {
-          const toggle = $(id);
-          if (!toggle) return;
-          if (toggle.getAttribute('aria-pressed') !== String(dark)) toggle.setAttribute('aria-pressed', String(dark));
-          if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label);
-          if (toggle.title !== label) toggle.title = label;
-          const icon = toggle.querySelector('.theme-control-icon');
-          const symbol = dark ? '☀' : '☾';
-          if (icon && icon.textContent !== symbol) icon.textContent = symbol;
-        });
+        const toggle = $('theme-toggle');
+        if (!toggle) return;
+        toggle.setAttribute('aria-pressed', String(dark));
+        toggle.setAttribute('aria-label', label);
+        toggle.title = label;
       };
       const commitTheme = (next) => {
         const root = document.documentElement;
@@ -122,11 +117,11 @@
       const views = {
         dashboard: ['工作台总览', '查看当前机器人的业务和服务器状态'],
         bot: ['机器人与账号', '集中管理机器人身份、权限和阅读账号'],
-        novels: ['小说服务', '管理找书、下载和各平台开关'],
-        pans: ['网盘与分享', '选择分享网盘并管理各平台账号'],
-        runtime: ['运行状态', '查看服务器、数据库和插件实时指标'],
-        help: ['帮助指令', '查看机器人当前支持的聊天指令'],
-         settings: ['系统设置', '查看状态并编辑数据库连接参数'],
+        novels: ['小说服务', '管理当前机器人的找书、下载和翻页功能'],
+        pans: ['网盘与分享', '切换平台，管理网盘账号、默认项和上传目录'],
+        runtime: ['运行状态', '查看最近一次采集的服务器资源与服务状态'],
+        help: ['帮助指令', '查询找书、下载、群聊和管理指令'],
+         settings: ['系统设置', '查看 MySQL 状态并编辑连接参数'],
         messages: ['消息记录', '查看群聊和私聊消息，回复、发送和撤回消息'],
       };
       let snapshot = null;
@@ -167,18 +162,9 @@
       const activeMsgModal = () => msgModalIds.map($).findLast((node) => node && !node.hidden);
       const modalFocusable = (node) => [...node.querySelectorAll('button,input,select,textarea,a[href],[tabindex]')].filter((item) => !item.disabled && item.tabIndex >= 0 && item.getClientRects().length);
       const msgFocusReturnTarget = (node = document.activeElement) => node?.closest?.('#msg-head-menu-panel') ? $('msg-head-menu-toggle') : node;
-      const adminPopoverHome = $('admin-popover')?.parentElement;
       const compactMessageViewport = window.matchMedia('(max-width:760px)');
-      const syncAdminPopoverPlacement = () => {
-        const popover = $('admin-popover');
-        if (!popover || !adminPopoverHome) return;
-        const parent = document.body.classList.contains('messages-workspace') && compactMessageViewport.matches
-          ? document.body : adminPopoverHome;
-        if (popover.parentElement !== parent) parent.appendChild(popover);
-      };
-      compactMessageViewport.addEventListener?.('change', syncAdminPopoverPlacement);
       const closeAdminPopover = () => {
-        ['admin-chip', 'msg-rail-admin'].forEach((id) => $(id)?.setAttribute('aria-expanded', 'false'));
+        $('admin-chip')?.setAttribute('aria-expanded', 'false');
         if ($('admin-popover')) $('admin-popover').hidden = true;
       };
       const closeMsgHeadMenu = (restoreFocus = false) => {
@@ -212,12 +198,35 @@
         const controls = modalFocusable(panel);
         if (focus) (focus === 'last' ? controls.at(-1) : controls[0])?.focus({preventScroll:true});
       };
+      // 窄屏保留四个常用入口，更多菜单复用桌面链接。
+      const menuButton = $('studio-menu');
+      const closeMobileMenu = (restoreFocus = false) => {
+        if (menuButton.getAttribute('aria-expanded') !== 'true') return;
+        menuButton.setAttribute('aria-expanded', 'false');
+        if (restoreFocus) menuButton.focus({preventScroll:true});
+      };
+      menuButton.addEventListener('click', () => {
+        closeAdminPopover(); closeMsgHeadMenu();
+        const open = menuButton.getAttribute('aria-expanded') !== 'true';
+        menuButton.setAttribute('aria-expanded', String(open));
+      });
+      compactMessageViewport.addEventListener?.('change', () => closeMobileMenu());
+      document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || menuButton.getAttribute('aria-expanded') !== 'true') return;
+        event.preventDefault();
+        closeMobileMenu(true);
+      });
+      document.addEventListener('click', (event) => {
+        if (!$('console-dock').contains(event.target)) closeMobileMenu();
+      }, true);
+      document.addEventListener('focusin', (event) => {
+        if (!menuButton.contains(event.target) && !$('studio-more').contains(event.target)) closeMobileMenu();
+      });
       const setMessagesWorkspace = (enabled) => {
         const active = document.body.classList.contains('messages-workspace');
         if (active === enabled) return;
         closeMsgHeadMenu(); closeAdminPopover();
         document.body.classList.toggle('messages-workspace', enabled);
-        syncAdminPopoverPlacement();
       };
       const setMsgModal = (id, open, restoreFocus = true) => {
         const node = $(id);
@@ -414,11 +423,12 @@
         const next = views[view] ? view : 'dashboard';
         if (groupSettingsState.mutating && next !== activeView) return toast('正在更新本群设置，请稍候');
         if (next !== 'messages' && activeView === 'messages') { hideMsgCtx(); msgModalIds.forEach((id) => setMsgModal(id, false, false)); closeMsgLightbox(); closeComposerMentionPicker(); closeGroupSettings(true); closeGroupRail(); stopMsgGroupSnapshots(); }
+        closeMobileMenu($('studio-more').contains(document.activeElement));
         const previousView = activeView;
         if (next !== previousView) { closeMsgHeadMenu(); clearSavedCredential(); }
         setMessagesWorkspace(next === 'messages');
         if (previousView === 'pans' && next !== 'pans') void stopQuarkWebScan();
-        if (previousView === 'bot' && next !== 'bot') { clearShaoniandreamLogin(); leaveQQReader(); leaveJinjiang(); leaveSTV(); leaveZhihu(); leaveQidian(); stopZLibraryAccount(); }
+        if (previousView === 'bot' && next !== 'bot') { closeRobotDialog(); clearShaoniandreamLogin(); leaveQQReader(); leaveJinjiang(); leaveSTV(); leaveZhihu(); leaveQidian(); stopZLibraryAccount(); }
         activeView = next;
         if (next === 'bot') { void loadZLibraryAccount(); syncJinjiangTab(); syncSTVTab(); syncZhihuTab(); syncQidianTab(); }
         if (push) { const nextParams = new URLSearchParams(location.search); nextParams.set('view', next); nextParams.set('appid', consoleAppid); history.pushState({view:next,appid:consoleAppid}, '', `${location.pathname}?${nextParams.toString()}`); }
@@ -456,8 +466,18 @@
         if (next === 'pans') void refreshQuarkProfilesSilently();
         if (next === 'bot' && previousView !== 'bot' && qqReader.auth) void loadQQReaderAccounts().catch((error) => { if (error.status === 401) showAuthError(error); });
       };
-      const switchHtml = (key, enabled, editable, label) => `<button class="switch ${enabled ? 'on' : ''}" data-switch="${esc(key)}" data-enabled="${enabled}" ${editable ? '' : 'disabled'} aria-label="${esc(label)}" aria-pressed="${enabled}"><span></span></button>`;
-      const platformGlyph = (name) => ({'番茄':'番','七猫':'猫','书旗':'旗','追书':'追','QQ阅读':'阅','QQ浏览器':'浏','得间':'得','点众':'众','盐言':'知','塔读':'塔','百度':'度','小米':'米','晋江':'晋','话本':'话','疯狂追书':'疯','梧桐':'梧','宜搜':'搜','米读':'读','猫眼':'眼','酷我':'酷','酷匠':'匠','连城':'城','西瓜免费小说':'瓜','菠萝包':'菠'}[name] || String(name || '书').slice(0, 1));
+
+      const novelArt = new Map([
+        ['QQ阅读','shelf-icon shelf-qq'],['盐言','shelf-icon shelf-zhihu'],['晋江','shelf-icon shelf-jinjiang'],
+        ['ZLibrary','shelf-icon shelf-zlibrary'],['起点','shelf-icon shelf-qidian'],['STV','shelf-icon shelf-stv'],
+        ['少年梦','shelf-icon shelf-dream']
+      ]);
+      for (const [sheet, names] of [
+        ['a', ['番茄','七猫','书旗','追书','QQ浏览器','得间','点众','塔读','百度','小米','宜搜','米读']],
+        ['b', ['猫眼','酷我','酷匠','连城','西瓜免费小说','疯读','菠萝包','话本','疯狂追书','梧桐','书耽']]
+      ]) {
+        names.forEach((name,i) => novelArt.set(name, `novel-symbol symbol-${sheet} col-${i % 4} row-${Math.floor(i / 4)}`));
+      }
       const categoryOrder = ['basic_settings', 'help_web_settings'];
       const safeFieldValue = (field) => {
         if (field.kind === 'admin_list') return Array.isArray(field.value) ? field.value.join('\n') : '';
@@ -479,7 +499,7 @@
         <details class="shaoniandream-login" data-shaoniandream-login open>
           <summary>手机号登录</summary>
           <div class="shaoniandream-session-status"><span class="shaoniandream-status ${configured ? 'configured' : ''}" data-shaoniandream-status>${configured ? '已保存会话' : '未保存会话'}</span><small>会话是否有效以实际请求为准</small></div>
-          <p class="shaoniandream-login-hint">使用少年梦 App 的手机号和密码，登录成功后自动保存到当前机器人。</p>
+          <p class="shaoniandream-login-hint">使用少年梦 App 账号登录。成功后会自动保存会话，密码不会保存。</p>
           <div class="config-fields">
             <div class="config-field"><label for="shaoniandream-phone">手机号</label><input id="shaoniandream-phone" data-shaoniandream-phone type="tel" inputmode="numeric" maxlength="11" autocomplete="off" placeholder="请输入手机号"></div>
             <div class="config-field"><label for="shaoniandream-password">密码</label><input id="shaoniandream-password" data-shaoniandream-password type="password" autocomplete="off" placeholder="请输入少年梦 App 密码"></div>
@@ -507,6 +527,8 @@
           phoneInput.value = ''; passwordInput.value = '';
           const field = snapshot?.config?.fields?.find((item) => item.key === 'shaoniandream_session');
           if (field) field.configured = true;
+          const badge = document.querySelector('.entry-dream .entry-copy small');
+          if (badge) { badge.textContent = '已保存会话'; badge.title = badge.textContent; }
           const savedInput = $('cfg-shaoniandream_session');
           if (savedInput) { savedInput.value = ''; savedInput.placeholder = '粘贴包含 id 和 logintoken 的 JSON'; }
           const status = panel.querySelector('[data-shaoniandream-status]');
@@ -609,7 +631,7 @@
         const values = adminListValues(safeFieldValue(field));
         return `<div class="config-field full admin-list-editor" data-admin-list-editor>
           <div class="admin-list-heading">
-            <label for="${inputId}-draft">${esc(field.label || field.key)}${field.scope ? `<span class="config-scope-label">${field.scope === 'shared' ? '服务共用' : '当前机器人'}</span>` : ''}</label>
+            <label for="${inputId}-draft">${esc(field.label || field.key)}</label>
             <span class="admin-list-count" data-admin-list-count>${values.length} 位管理员</span>
           </div>
           <textarea id="${inputId}" class="admin-list-value" data-config-field="${esc(field.key)}" hidden ${editable ? '' : 'disabled'}>${esc(values.join('\n'))}</textarea>
@@ -618,7 +640,7 @@
             <input id="${inputId}-draft" data-admin-draft type="text" autocomplete="off" spellcheck="false" aria-describedby="${inputId}-hint" placeholder="输入 QQ 号或 OpenID" ${editable ? '' : 'disabled'}>
             <button class="outline-button" data-admin-add type="button" ${editable ? '' : 'disabled'}>添加管理员</button>
           </div>
-          <small id="${inputId}-hint">可一次粘贴多个，以空格、逗号或换行分隔。保存后生效。</small>
+          <small id="${inputId}-hint">支持批量粘贴，用空格、逗号或换行分隔。保存配置后生效。</small>
           <small class="admin-list-feedback" data-admin-feedback role="status" aria-live="polite"></small>
         </div>`;
       };
@@ -632,7 +654,7 @@
           const update = (values) => {
             value.value = values.join('\n');
             editor.querySelector('[data-admin-list-count]').textContent = `${values.length} 位管理员`;
-            roster.innerHTML = values.length ? values.map((item, index) => `<li class="admin-list-item"><span class="admin-list-index" aria-hidden="true">${String(index + 1).padStart(2, '0')}</span><code>${esc(item)}</code><button class="admin-list-remove" type="button" data-admin-remove="${index}" aria-label="移除管理员 ${esc(item)}" ${editable ? '' : 'disabled'}>移除</button></li>`).join('') : '<li class="admin-list-empty">尚未添加管理员</li>';
+            roster.innerHTML = values.length ? values.map((item, index) => `<li class="admin-list-item"><span class="admin-list-member" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></svg></span><code>${esc(item)}</code><button class="admin-list-remove" type="button" data-admin-remove="${index}" aria-label="移除管理员 ${esc(item)}" ${editable ? '' : 'disabled'} title="移除管理员"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3 3 13"/></svg></button></li>`).join('') : '<li class="admin-list-empty">尚未添加管理员</li>';
           };
           update(adminListValues(value.value));
           const add = () => {
@@ -667,22 +689,49 @@
         });
       };
 
+      const readerApiDialog = $('reader-api-dialog');
+      const closeReaderApiDialog = () => {
+        if (!readerApiDialog.open) return;
+        clearSavedCredential();
+        const toggle = $('cfg-qq_reader_api_enabled'), keys = $('cfg-qq_reader_api_keys');
+        if (toggle) toggle.checked = toggle.defaultChecked;
+        if (keys) keys.value = '';
+        readerApiDialog.querySelectorAll('details').forEach(el => { el.open = false; });
+        readerApiDialog.querySelectorAll('.config-message').forEach(el => { el.textContent = ''; });
+        if ($('toast')?.parentElement === readerApiDialog) document.body.appendChild($('toast'));
+        readerApiDialog.close();
+      };
+      $('reader-api-open').addEventListener('click', () => {
+        if (!readerApiDialog.open) {
+          readerApiDialog.showModal();
+          $('qq-reader-api-config-editor').scrollTop = 0;
+        }
+      });
+      $('reader-api-close').addEventListener('click', closeReaderApiDialog);
+      readerApiDialog.addEventListener('cancel', event => { event.preventDefault(); closeReaderApiDialog(); });
+      readerApiDialog.addEventListener('click', event => {
+        if (event.target !== readerApiDialog) return;
+        const box = readerApiDialog.getBoundingClientRect();
+        if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) closeReaderApiDialog();
+      });
       const readerApiKeyRows = (keys, editable) => keys.length
         ? keys.map((item) => `<li class="qq-api-key-row">
-            <code>${esc(item.id)}</code>
+            <span class="key-label">Key 标识</span><code>${esc(item.id)}</code>
             <button class="qq-api-revoke" type="button" data-api-key-delete="${esc(item.id)}" aria-label="撤销 Key ${esc(item.id)}" ${editable ? '' : 'disabled'}>撤销</button>
           </li>`).join('')
-        : '<li class="qq-api-empty">还没有 Key，生成一个即可开始调用。</li>';
+        : '<li class="qq-api-empty"><span class="book-pet pet-11" aria-hidden="true"></span>暂无 Key。生成并保存好新 Key，开启接口后即可使用。</li>';
 
       const renderReaderApiConfig = (fields, editable) => {
         const enabled = fields.find((field) => field.key === 'qq_reader_api_enabled');
         const keyField = fields.find((field) => field.key === 'qq_reader_api_keys');
         const keys = Array.isArray(keyField?.keys) ? keyField.keys : [];
+        $('reader-api-status').textContent = enabled ? (enabled.value ? '已开启' : '已关闭') : '';
+        $('reader-api-status').classList.toggle('enabled', Boolean(enabled?.value));
         return `<section class="qq-api-card" data-config-category="qq_reader_api_settings">
           <header class="qq-api-header">
             <div>
-              <div class="qq-api-title"><h3>QQ 阅读开放接口</h3><span class="qq-api-scope">服务共用</span></div>
-              <p>使用 API Key 获取整本 TXT 与章节 JSON。</p>
+              <h4>接口访问</h4>
+              <p>凭 API Key 下载整本 TXT 或读取章节 JSON，无需 AppID。</p>
             </div>
             <label class="qq-api-toggle">
               <span>开启接口</span>
@@ -692,7 +741,7 @@
           </header>
           <div class="qq-api-keys" data-api-key-manager>
             <div class="qq-api-toolbar">
-              <div><h4>API Keys</h4><small data-api-key-summary>已配置 ${keys.length} 个 Key</small></div>
+              <div><h4>API Key</h4><small data-api-key-summary>已配置 ${keys.length} 个 Key</small></div>
               <button class="outline-button" type="button" data-api-key-generate ${editable && keyField ? '' : 'disabled'}>生成 Key</button>
             </div>
             <div class="qq-api-created" data-api-key-result hidden role="status" aria-live="polite">
@@ -707,13 +756,13 @@
             <details class="qq-api-import">
               <summary>批量替换 Key</summary>
               <div>
-                <label for="cfg-qq_reader_api_keys">每行一个 Key，保存后替换全部；留空保持当前列表。</label>
+                <label for="cfg-qq_reader_api_keys">每行一个 Key，保存后替换全部。留空保留原列表。</label>
                 <textarea id="cfg-qq_reader_api_keys" rows="3" data-config-field="qq_reader_api_keys" data-config-secret autocomplete="off" spellcheck="false" ${editable && keyField ? '' : 'disabled'} placeholder="粘贴要保留的全部 Key"></textarea>
               </div>
             </details>
           </div>
           <footer class="qq-api-footer">
-            <small>服务开关与批量替换需保存。</small>
+            <small>修改开关或批量替换后请保存。</small>
             <div>
               <span class="config-message" data-config-message role="status" aria-live="polite"></span>
               <button class="primary-button" type="button" data-config-save ${editable ? '' : 'disabled'}>保存设置</button>
@@ -722,10 +771,22 @@
         </section>`;
       };
 
+      const clearRobotDialog = (dialog) => {
+        if (dialog.contains(savedCredentialView?.input)) clearSavedCredential();
+        clearShaoniandreamLogin();
+        if ($('toast')?.parentElement === dialog) document.body.appendChild($('toast'));
+      };
+      const closeRobotDialog = () => {
+        const dialog = $('robot-settings-dialog');
+        if (!dialog) return;
+        clearRobotDialog(dialog);
+        dialog.close();
+        dialog.remove();
+      };
       const renderConfigEditor = (targetId, fields, editable, filter) => {
         const node = $(targetId);
         if (!node) return;
-        if (targetId === 'basic-config-editor') clearShaoniandreamLogin();
+        if (targetId === 'basic-config-editor') closeRobotDialog();
         if (savedCredentialView && node.contains(savedCredentialView.input)) clearSavedCredential();
         const selected = (fields || []).filter((field) => {
           if (filter && !filter(field)) return false;
@@ -742,21 +803,20 @@
           group[1].push(field);
         });
         if (!groups.length) { node.innerHTML = '<div class="empty">暂无可编辑配置</div>'; return; }
-        node.innerHTML = targetId === 'qq-reader-api-config-editor' ? renderReaderApiConfig(selected, editable)
-          : groups.map(([category, groupFields]) => `<section class="config-group" data-config-category="${esc(category)}"><h3>${esc(groupFields[0].category_name || category)}</h3>${category === 'shaoniandream_settings' ? renderShaoniandreamLogin(editable, groupFields.some((field) => field.key === 'shaoniandream_session' && field.configured)) : ''}<div class="config-fields">${groupFields.map((field) => {
+        const renderField = (field) => {
           const inputId = `cfg-${field.key}`;
           const label = esc(field.label || field.key) + (field.scope ? `<span class="config-scope-label">${field.scope === 'shared' ? '服务共用' : '当前机器人'}</span>` : '');
           const hint = field.secret ? (field.configured ? '已配置，留空表示不修改' : (field.hint || '敏感值只写入，不在页面回显')) : String(field.hint || '');
-          if (field.key === 'shaoniandream_session') return `<details class="shaoniandream-import"><summary>高级：导入会话 JSON</summary><p>仅在已有会话 JSON 时使用；手机号登录无需填写这里。</p><div class="config-field"><label for="${inputId}">${label}</label><input id="${inputId}" type="password" data-config-field="shaoniandream_session" data-config-secret autocomplete="off" spellcheck="false" ${editable ? '' : 'disabled'} value="" placeholder="粘贴包含 id 和 logintoken 的 JSON"><small>留空不修改已保存的会话；导入后点击“保存配置”。</small></div></details>`;
+          if (field.key === 'shaoniandream_session') return `<details class="shaoniandream-import"><summary>高级选项 · 导入已有会话 JSON</summary><p>使用手机号登录时无需导入。</p><div class="config-field"><label for="${inputId}">${label}</label><input id="${inputId}" type="password" data-config-field="shaoniandream_session" data-config-secret autocomplete="off" spellcheck="false" ${editable ? '' : 'disabled'} value="" placeholder="粘贴包含 id 和 logintoken 的 JSON"><small>留空保留原会话，导入后请点击“保存导入会话”。</small></div></details>`;
           if (field.kind === 'admin_list') return renderAdminListField(field, editable);
           if (field.kind === 'boolean') return `<div class="config-field"><label for="${inputId}">${label}</label><select id="${inputId}" data-config-field="${esc(field.key)}" ${editable ? '' : 'disabled'}><option value="false" ${field.value ? '' : 'selected'}>关闭</option><option value="true" ${field.value ? 'selected' : ''}>开启</option></select><small>${esc(hint)}</small></div>`;
           if (field.kind === 'select') {
             const rawOptions = field.options || field.choices || [];
             const options = Array.isArray(rawOptions) ? rawOptions : Object.entries(rawOptions).map(([value, label]) => ({value, label}));
-            return `<div class="config-field"><label for="${inputId}">${label}</label><select id="${inputId}" data-config-field="${esc(field.key)}" ${editable ? '' : 'disabled'}>${options.map((option) => { const value = typeof option === 'object' && option !== null ? option.value : option; const text = typeof option === 'object' && option !== null ? option.label ?? value : option; return `<option value="${esc(value)}" ${String(value) === String(field.value ?? '') ? 'selected' : ''}>${esc(text)}</option>`; }).join('')}</select><small>${hint}</small></div>`;
+            return `<div class="config-field"><label for="${inputId}">${label}</label><select id="${inputId}" data-config-field="${esc(field.key)}" ${editable ? '' : 'disabled'}>${options.map((option) => { const value = typeof option === 'object' && option !== null ? option.value : option; const text = typeof option === 'object' && option !== null ? option.label ?? value : option; return `<option value="${esc(value)}" ${String(value) === String(field.value ?? '') ? 'selected' : ''}>${esc(text)}</option>`; }).join('')}</select><small>${esc(hint)}</small></div>`;
           }
           const type = field.secret ? 'password' : (field.kind === 'number' ? 'number' : 'text');
-          const placeholder = field.placeholder || (field.secret && field.configured ? '已配置，输入新密码可替换' : (field.secret ? '留空不修改' : ''));
+          const placeholder = field.placeholder || (field.secret && field.configured ? '填写新密码可替换' : (field.secret ? '留空不修改' : ''));
           const revealableField = ['help_web_admin_password', 'database_password', 'zlibrary_mail_api_key'].includes(field.key);
           const fieldLabel = esc(field.label || field.key);
           const secretAttr = field.secret ? ' data-config-secret autocomplete="new-password"' : '';
@@ -767,8 +827,24 @@
           const savedValue = canReveal ? `<input id="${savedValueId}" class="config-saved-value" type="text" readonly hidden autocomplete="off" aria-label="${fieldLabel}（已保存）">` : '';
           const controls = canReveal ? `${inputId} ${savedValueId}` : inputId;
           const toggle = revealableField ? `<button class="config-secret-toggle" type="button" data-config-secret-toggle="${inputId}" data-config-secret-label="${fieldLabel}" ${canReveal ? '' : 'disabled'} aria-controls="${controls}" aria-label="显示${fieldLabel}" aria-pressed="false">显示</button>` : '';
-          return `<div class="config-field"><label for="${inputId}">${label}</label><div class="config-input-wrap">${input}${savedValue}${toggle}</div><small>${hint}</small></div>`;
-        }).join('')}</div></section>`).join('') + `<div class="config-actions"><button class="primary-button" type="button" data-config-save ${editable ? '' : 'disabled'}>${targetId === 'zlibrary-registration-config-editor' ? '保存注册设置' : '保存配置'}</button>${targetId === 'database-config-editor' ? `<button class="outline-button" type="button" data-database-test ${editable ? '' : 'disabled'}>测试当前连接</button>` : ''}<span class="config-message" data-config-message role="status" aria-live="polite"></span></div>${targetId === 'database-config-editor' ? '<div class="database-test-result" data-database-test-result role="status" aria-live="polite" hidden></div>' : ''}`;
+          return `<div class="config-field"><label for="${inputId}">${label}</label><div class="config-input-wrap">${input}${savedValue}${toggle}</div><small>${esc(hint)}</small></div>`;
+        };
+        if (targetId === 'basic-config-editor') {
+          renderRobotArchive(node, selected, editable, renderField, renderShaoniandreamLogin,
+            (dialog) => bindConfigEditor(dialog, editable), esc, clearRobotDialog);
+          return;
+        }
+        if (targetId === 'qq-reader-api-config-editor') {
+          node.innerHTML = renderReaderApiConfig(selected, editable);
+          bindConfigEditor(node, editable);
+          return;
+        }
+        const content = groups.map(([category, groupFields]) => `<section class="config-group" data-config-category="${esc(category)}"><h3>${esc(groupFields[0].category_name || category)}</h3><div class="config-fields">${groupFields.map(renderField).join('')}</div></section>`).join('');
+        node.innerHTML = content + `<div class="config-actions"><button class="primary-button" type="button" data-config-save ${editable ? '' : 'disabled'}>${targetId === 'zlibrary-registration-config-editor' ? '保存注册设置' : '保存配置'}</button>${targetId === 'database-config-editor' ? `<button class="outline-button" type="button" data-database-test ${editable ? '' : 'disabled'}>测试当前连接</button>` : ''}<span class="config-message" data-config-message role="status" aria-live="polite"></span></div>${targetId === 'database-config-editor' ? '<div class="database-test-result" data-database-test-result role="status" aria-live="polite" hidden></div>' : ''}`;
+        bindConfigEditor(node, editable);
+      };
+      const bindConfigEditor = (node, editable) => {
+        const targetId = node.id;
         bindAdminListEditor(node, editable);
         bindShaoniandreamLogin(node);
         if (targetId === 'database-config-editor') 整理数据库连接表单(node);
@@ -893,6 +969,10 @@
         }
         const fields = collectConfigFields(editor);
         const message = editor.querySelector('[data-config-message]');
+        if (editor.id === 'robot-settings-dialog' && !Object.keys(fields).length) {
+          if (message) message.textContent = '未填写新值，已保留原配置。';
+          return;
+        }
         const appid = consoleAppid, generation = consoleGeneration, label = button.textContent;
         const isCurrent = () => appid === consoleAppid && generation === consoleGeneration && editor.isConnected && editor.querySelector('[data-config-save]') === button;
         configSaves.add(editor); button.disabled = true; button.textContent = '正在保存…'; button.setAttribute('aria-busy', 'true');
@@ -907,7 +987,13 @@
             window.setTimeout(() => { if (appid === consoleAppid && generation === consoleGeneration && editor.isConnected) location.reload(); }, 1800);
             return;
           }
+          if (editor.id === 'zlibrary-registration-config-editor') closeZLibraryDialog();
+          if (editor.id === 'qq-reader-api-config-editor') closeReaderApiDialog();
+          const focusTarget = editor.id === 'robot-settings-dialog' ? editor.closest('#basic-config-editor')?.querySelector('[data-settings-open][aria-expanded="true"]')?.dataset.settingsOpen : '';
           await load();
+          if (focusTarget && appid === consoleAppid && generation === consoleGeneration && activeView === 'bot') {
+            document.querySelector(`[data-settings-open="${focusTarget}"]`)?.focus({preventScroll:true});
+          }
         }
         catch (error) {
           if (!isCurrent() || error.name === 'AbortError') return;
@@ -920,7 +1006,7 @@
       };
       const panAccountRows = (item, editable) => {
          const accounts = Array.isArray(item.account_summary) ? item.account_summary : [];
-         if (!accounts.length) return '<div class="empty pan-object-empty">暂无登录账号</div>';
+         if (!accounts.length) return '<div class="empty pan-object-empty">暂无登录账号，点击「添加账号」开始配置。</div>';
          return accounts.map((account, position) => {
            const index = Number(account?.index) > 0 ? Number(account.index) : position + 1;
            const profileName = account?.name && account.name !== '未命名账号' ? account.name : '';
@@ -928,12 +1014,28 @@
            const enabled = account?.enabled !== false;
            const isDefault = index === Number(item.default_account || item.selected_account || 0);
            const avatar = panAccountAvatarHtml(account, name);
-           const accountMetadata = item.key === '夸克'
-             ? panAccountMetaHtml(account)
-             : '';
-           return `<article class="pan-object-card pan-account-object ${enabled ? '' : 'is-disabled'}"><button class="pan-object-open pan-account-object-main" type="button" data-pan-object-open="${esc(item.key)}" data-pan-object-type="account" data-index="${esc(index)}" aria-label="打开${esc(item.name)}账号${esc(index)}">${avatar}<span class="pan-object-copy"><strong>${esc(name)}</strong>${accountMetadata}</span><span class="pan-object-arrow" aria-hidden="true">›</span></button><div class="pan-account-card-actions"><span class="tag ${enabled ? 'ok' : 'off'}">${enabled ? '运行中' : '已停用'}</span>${isDefault ? '<span class="tag ok pan-account-default-tag">默认账号</span>' : enabled ? `<button class="pan-account-default" type="button" data-pan-account-default="${esc(item.key)}" data-index="${esc(index)}" ${editable ? '' : 'disabled'}>设为默认</button>` : ''}<button class="switch pan-account-switch ${enabled ? 'on' : ''}" type="button" data-pan-account-enable="${esc(item.key)}" data-index="${esc(index)}" data-enabled="${enabled}" ${editable ? '' : 'disabled'} aria-label="${enabled ? '停用' : '启用'}${esc(item.name)}账号${esc(index)}" aria-pressed="${enabled}"><span></span></button></div></article>`;
+           const quark = item.key === '夸克';
+           const subtitle = quark ? `权益 · ${esc(account.membership || '未获取')}` : `${esc(item.name)} · 账号 ${esc(index)}`;
+           return `<article class="pan-object-card pan-account-object ${enabled ? '' : 'is-disabled'}">
+             <button class="pan-object-open pan-account-object-main" type="button" data-pan-object-open="${esc(item.key)}" data-pan-object-type="account" data-index="${esc(index)}" aria-label="打开${esc(item.name)}账号${esc(index)}，${esc(name)}，账号设置">
+               ${avatar}
+               <span class="pan-object-copy"><strong>${esc(name)}</strong><small>${subtitle}</small></span>
+               <span class="pan-object-arrow">账号设置 <b aria-hidden="true">›</b></span>
+               ${quark ? panAccountMetaHtml(account) : ''}
+             </button>
+             <div class="pan-account-card-actions">
+               <span class="tag ${enabled ? 'ok' : 'off'}">${enabled ? '运行中' : '已停用'}</span>
+               ${panDefaultControl(item.key, index, enabled, isDefault, editable)}
+               ${panAccountSwitch(item, index, enabled, editable)}
+             </div>
+           </article>`;
          }).join('');
        };
+       const panDefaultControl = (platform, index, enabled, isDefault, editable) => {
+         if (isDefault) return '<span class="pan-account-default-tag"><span aria-hidden="true">★</span> 默认账号</span>';
+         return enabled ? `<button class="pan-account-default" type="button" data-pan-account-default="${esc(platform)}" data-index="${esc(index)}" ${editable ? '' : 'disabled'}>设为默认</button>` : '';
+       };
+       const panAccountSwitch = (item, index, enabled, editable) => `<button class="switch pan-account-switch ${enabled ? 'on' : ''}" type="button" data-pan-account-enable="${esc(item.key)}" data-index="${esc(index)}" data-enabled="${enabled}" ${editable ? '' : 'disabled'} aria-label="${enabled ? '停用' : '启用'}${esc(item.name)}账号${esc(index)}" aria-pressed="${enabled}"><span></span></button>`;
        const panAccountAvatarHtml = (account, name) => {
          const raw = safeMediaUrl(String(account?.avatar_url || '').trim());
          let avatar = '';
@@ -954,19 +1056,24 @@
          return `${unit === 0 || bytes >= 10 ? bytes.toFixed(0) : bytes.toFixed(1)} ${units[unit]}`;
        };
        const panAccountSpaceText = (account) => `${formatPanBytes(account?.space_used_bytes)} / ${formatPanBytes(account?.space_total_bytes)}`;
-       const panAccountMetaHtml = (account) => `<span class="pan-account-meta"><span>空间 ${esc(panAccountSpaceText(account))}</span><span>权益 ${esc(account?.membership || '未获取')}</span></span>`;
-       const panAccountStatsHtml = (account) => `<div class="pan-account-stats"><div><small>空间用量</small><strong>${esc(panAccountSpaceText(account))}</strong></div><div><small>账号权益</small><strong>${esc(account?.membership || '未获取')}</strong></div></div>`;
+       const panUsage = (account) => {
+         const used = account?.space_used_bytes, total = account?.space_total_bytes;
+         if (!Number.isFinite(used) || used < 0 || !Number.isFinite(total) || total <= 0 || used > total) return '';
+         return `<progress class="pan-usage" aria-hidden="true" max="${total}" value="${used}"></progress>`;
+       };
+       const panAccountMetaHtml = (account) => `<span class="pan-account-meta"><span>空间用量</span><b>${esc(panAccountSpaceText(account))}</b>${panUsage(account)}</span>`;
+       const panAccountStatsHtml = (account) => `<div class="pan-account-stats"><div><small>空间用量</small><strong>${esc(panAccountSpaceText(account))}</strong>${panUsage(account)}</div><div><small>账号权益</small><strong>${esc(account?.membership || '未获取')}</strong></div></div>`;
        const panSwitchHtml = (key, enabled, editable, name) => `<button class="switch pan-enable-switch ${enabled ? 'on' : ''}" data-pan-enable="${esc(key)}" data-enabled="${enabled}" ${editable ? '' : 'disabled'} aria-label="${esc(enabled ? '关闭' : '开启')}${esc(name)}" aria-pressed="${enabled}"><span></span></button>`;
        const renderPanCard = (item, pansEditable, configEditable) => {
          const enabled = item.enabled !== false;
          return `<article id="pan-card-${esc(item.key)}" class="pan-card pan-workspace" data-pan-card="${esc(item.key)}" role="tabpanel" aria-labelledby="pan-tab-${esc(item.key)}">
            <div class="pan-object-browser" data-pan-browser="${esc(item.key)}">
-             <header class="pan-account-toolbar"><div class="pan-account-toolbar-actions"><div class="pan-platform-switch"><span>${enabled ? '网盘已开启' : '网盘已关闭'}</span>${panSwitchHtml(item.key, enabled, pansEditable, item.name)}</div><button class="outline-button pan-add-account" type="button" data-pan-object-open="${esc(item.key)}" data-pan-object-type="add">添加账号</button></div></header>
+             <header class="pan-account-toolbar"><div class="pan-destination"><h2>${esc(item.name)}账号</h2><small>上传目录　${esc(item.directory || '未设置')}</small></div><div class="pan-account-toolbar-actions"><div class="pan-platform-switch"><span>${enabled ? '网盘已开启' : '网盘已关闭'}</span>${panSwitchHtml(item.key, enabled, pansEditable, item.name)}</div><button class="outline-button pan-add-account" type="button" data-pan-object-open="${esc(item.key)}" data-pan-object-type="add">添加账号</button></div></header>
              <div class="pan-object-grid">${panAccountRows(item, pansEditable)}</div>
            </div>
            <div class="pan-card-content">
              <section class="pan-object-detail" data-pan-object-detail="${esc(item.key)}" hidden>
-               <div class="pan-object-detail-head"><button class="pan-back-button" type="button" data-pan-object-back="${esc(item.key)}" aria-label="返回${esc(item.name)}账号列表"><span aria-hidden="true">←</span>返回账号列表</button><div class="pan-detail-heading"><small>${esc(item.name)}</small><strong data-pan-object-title="${esc(item.key)}"></strong></div><div class="pan-platform-switch"><span>${enabled ? '网盘已开启' : '网盘已关闭'}</span>${panSwitchHtml(item.key, enabled, pansEditable, item.name)}</div></div>
+               <div class="pan-object-detail-head"><button class="pan-back-button" type="button" data-pan-object-back="${esc(item.key)}" aria-label="返回${esc(item.name)}账号列表"><span aria-hidden="true">←</span>返回账号列表</button><div class="pan-detail-heading"><small>${esc(item.name)}</small><h2 data-pan-object-title="${esc(item.key)}"></h2></div><div class="pan-platform-switch"><span>${enabled ? '网盘已开启' : '网盘已关闭'}</span>${panSwitchHtml(item.key, enabled, pansEditable, item.name)}</div></div>
                <div class="pan-object-pane" data-pan-object-pane="${esc(item.key)}"></div>
              </section>
            </div>
@@ -993,11 +1100,37 @@
                  <button class="config-secret-toggle" type="button" data-pan-cookie-toggle data-index="${esc(index)}" data-credential-ref="${esc(account.credential_ref)}" data-config-secret-label="${cookieLabel}" aria-label="显示${cookieLabel}" aria-controls="${cookieInputId}" aria-pressed="false">显示</button>
                </div>
              </section>` : '';
-           return `<div class="pan-object-account-detail">${avatar}<div class="pan-object-account-copy"><span class="pan-section-kicker">账号信息</span><h3>${esc(profileName)}</h3>${accountMetadata}</div><span class="tag ${enabled ? 'ok' : 'off'}">${enabled ? '运行中' : '已停用'}</span></div><div class="pan-object-detail-actions"><span>账号状态</span><button class="switch pan-account-switch ${enabled ? 'on' : ''}" type="button" data-pan-account-enable="${esc(item.key)}" data-index="${esc(index)}" data-enabled="${enabled}" ${pansEditable ? '' : 'disabled'} aria-label="${enabled ? '停用' : '启用'}${esc(item.name)}账号${esc(index)}" aria-pressed="${enabled}"><span></span></button>${isDefault ? '<span class="tag ok pan-account-default-tag">默认账号</span>' : enabled ? `<button class="pan-account-default" type="button" data-pan-account-default="${esc(item.key)}" data-index="${esc(index)}" ${pansEditable ? '' : 'disabled'}>设为默认</button>` : ''}<button class="pan-account-delete" type="button" data-pan-delete="${esc(item.key)}" data-index="${esc(index)}" data-credential-ref="${esc(account.credential_ref || '')}" ${pansEditable && account.credential_ref ? '' : 'disabled'}>删除账号</button></div>${cookieField}<section class="pan-detail-section"><div class="pan-detail-section-head"><div><span class="pan-section-kicker">上传</span><h3>上传目录</h3></div></div><div class="pan-directory"><input id="pan-dir-${esc(item.key)}" type="text" data-pan-dir="${esc(item.key)}" data-pan-dir-field="${esc(directoryField)}" value="${esc(item.directory || '')}" placeholder="/小说机器人" ${configEditable ? '' : 'disabled'} aria-label="${esc(item.name)}上传目录"><button class="outline-button" type="button" data-pan-dir-save="${esc(item.key)}" ${configEditable ? '' : 'disabled'}>保存目录</button></div></section>`;
+           return `<div class="pan-permissions">
+             <div class="pan-object-account-detail">
+               ${avatar}
+               <div class="pan-object-account-copy">
+                 <h3>${esc(profileName)}</h3>
+                 <span class="tag ${enabled ? 'ok' : 'off'}">${enabled ? '运行中' : '已停用'}</span>
+               </div>
+               ${accountMetadata}
+             </div>
+             <div class="pan-object-detail-actions">
+               <span>账号状态</span>${panAccountSwitch(item, index, enabled, pansEditable)}
+               ${panDefaultControl(item.key, index, enabled, isDefault, pansEditable)}
+               <button class="pan-account-delete" type="button" data-pan-delete="${esc(item.key)}" data-index="${esc(index)}" data-credential-ref="${esc(account.credential_ref || '')}" ${pansEditable && account.credential_ref ? '' : 'disabled'}>删除账号</button>
+             </div>
+           </div>
+           <div class="pan-storage">${cookieField}
+             <section class="pan-detail-section">
+               <div class="pan-detail-section-head"><h3>上传目录</h3></div>
+               <div class="pan-directory">
+                 <input id="pan-dir-${esc(item.key)}" type="text" data-pan-dir="${esc(item.key)}" data-pan-dir-field="${esc(directoryField)}" value="${esc(item.directory || '')}" placeholder="/小说机器人" ${configEditable ? '' : 'disabled'} aria-label="${esc(item.name)}上传目录">
+                 <button class="outline-button" type="button" data-pan-dir-save="${esc(item.key)}" ${configEditable ? '' : 'disabled'}>保存目录</button>
+               </div>
+               <small>当前机器人在此网盘的账号共用该目录，上传时按日期建立子目录。</small>
+             </section>
+           </div>`;
          }
          if (type === 'add') {
            const isQuark = item.key === '夸克';
-           return `<div class="pan-object-form">${isQuark ? `<div class="pan-add-method" role="group" aria-label="选择夸克账号添加方式"><button type="button" data-quark-mode="cookie" aria-pressed="true">Cookie</button><button type="button" data-quark-mode="scan" aria-pressed="false">扫码</button></div>` : ''}<section data-quark-cookie-panel><label class="pan-field-label" for="pan-cookie-${esc(item.key)}">${esc(item.name)} Cookie</label><div class="account-add pan-account-add"><input id="pan-cookie-${esc(item.key)}" type="password" data-pan-cookie="${esc(item.key)}" placeholder="粘贴 Cookie" autocomplete="off" ${pansEditable ? '' : 'disabled'} aria-label="添加${esc(item.name)}账号 Cookie"><button class="outline-button" type="button" data-pan-add="${esc(item.key)}" ${pansEditable ? '' : 'disabled'}>添加账号</button></div><p class="pan-security-note">保存后可在对应账号详情查看。</p></section>${isQuark ? `<section class="pan-quark-scan" data-quark-scan-panel hidden><p class="pan-security-note">使用夸克 App 扫描网页二维码，确认后自动保存账号。</p><button class="outline-button" type="button" data-quark-scan-start ${pansEditable ? '' : 'disabled'}>获取二维码</button><img class="pan-quark-scan-image" data-quark-scan-image alt="夸克登录二维码" hidden><p class="pan-quark-scan-status" data-quark-scan-status aria-live="polite">获取二维码后使用夸克 App 扫描。</p><button class="pan-account-delete" type="button" data-quark-scan-cancel hidden>取消扫码</button></section>` : ''}</div>`;
+           const pet = isQuark ? 5 : item.key === 'UC' ? 11 : 7;
+           return `<div class="pan-intro"><span class="book-pet pet-${pet}" aria-hidden="true"></span><strong>${esc(item.name)}</strong></div>
+             <div class="pan-object-form">${isQuark ? `<div class="pan-add-method" role="group" aria-label="选择夸克账号添加方式"><button type="button" data-quark-mode="cookie" aria-pressed="true">Cookie</button><button type="button" data-quark-mode="scan" aria-pressed="false">扫码</button></div>` : ''}<section data-quark-cookie-panel><label class="pan-field-label" for="pan-cookie-${esc(item.key)}">${esc(item.name)} Cookie</label><div class="account-add pan-account-add"><input id="pan-cookie-${esc(item.key)}" type="password" data-pan-cookie="${esc(item.key)}" placeholder="粘贴 Cookie" autocomplete="off" ${pansEditable ? '' : 'disabled'} aria-label="添加${esc(item.name)}账号 Cookie"><button class="outline-button" type="button" data-pan-add="${esc(item.key)}" ${pansEditable ? '' : 'disabled'}>添加账号</button></div><p class="pan-security-note">保存后可在对应账号详情查看。</p></section>${isQuark ? `<section class="pan-quark-scan" data-quark-scan-panel hidden><p class="pan-security-note">使用夸克 App 扫描网页二维码，确认后自动保存账号。</p><button class="outline-button" type="button" data-quark-scan-start ${pansEditable ? '' : 'disabled'}>获取二维码</button><img class="pan-quark-scan-image" data-quark-scan-image alt="夸克登录二维码" hidden><p class="pan-quark-scan-status" data-quark-scan-status aria-live="polite">获取二维码后使用夸克 App 扫描。</p><button class="pan-account-delete" type="button" data-quark-scan-cancel hidden>取消扫码</button></section>` : ''}</div>`;
          }
          return '';
        };
@@ -1126,6 +1259,49 @@
            choosePanTab(tabs[next]?.dataset.panTab);
          });
        });
+      // 只投影本次采样。容量沿用状态功能的 G/M 单位，不用缺失值补零。
+      const renderUsage = (id, value) => {
+        const bar = $(id);
+        bar.hidden = !(Number.isFinite(value) && value >= 0 && value <= 100);
+        if (bar.hidden) bar.removeAttribute('value');
+        else bar.value = value;
+        const resource = bar.closest('.studio-resource');
+        if (resource) {
+          const label = resource.querySelector('[data-usage-value]');
+          if (label) label.textContent = bar.hidden ? '—' : Number(value.toFixed(1)) + '%';
+          if (bar.hidden) resource.style.removeProperty('--usage');
+          else resource.style.setProperty('--usage', value + '%');
+        }
+      };
+      const capacityPercent = (value) => {
+        const pair = /^(\d+(?:\.\d+)?)(G|M)\/(\d+(?:\.\d+)?)(G|M)$/.exec(value);
+        if (!pair) return null;
+        const mb = (size, unit) => Number(size) * (unit === 'G' ? 1024 : 1);
+        return 100 * mb(pair[1], pair[2]) / mb(pair[3], pair[4]);
+      };
+      const renderServerSnapshot = (server, timestamp) => {
+        $('dashboard-cpu').textContent = server.cpu || '--';
+        $('dashboard-memory').textContent = server.memory || '--';
+        $('dashboard-runtime').textContent = server.runtime || '--';
+        const cpu = /^(\d+(?:\.\d+)?)%$/.exec(server.cpu);
+        const cpuPercent = cpu && Number(cpu[1]);
+        const memoryPercent = capacityPercent(server.memory);
+        for (const page of ['dashboard', 'runtime']) {
+          renderUsage(page + '-cpu-usage', cpuPercent);
+          renderUsage(page + '-memory-usage', memoryPercent);
+        }
+        renderUsage('runtime-disk-usage', capacityPercent(server.disk));
+        const date = new Date(timestamp * 1000);
+        const valid = Number.isSafeInteger(timestamp) && timestamp > 0 && Number.isFinite(date.getTime());
+        $('dashboard-date').textContent = valid
+          ? date.toLocaleDateString('zh-CN', {year:'numeric', month:'long', day:'numeric'}) + '  ' + date.toLocaleDateString('zh-CN', {weekday:'long'})
+          : '工作台总览';
+        $('updated').textContent = valid
+          ? '更新于 ' + date.toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit', hour12:false})
+          : '刚刚更新';
+        $('runtime-sampled').textContent = $('updated').textContent;
+        if ($('archive-time')) $('archive-time').textContent = $('updated').textContent;
+      };
       const render = (data) => {
         if (!consoleAppid || (data.appid && String(data.appid) !== consoleAppid)) return;
         snapshot = data;
@@ -1152,23 +1328,31 @@
         $('metric-db').textContent = database.status || '--'; $('metric-db-meta').textContent = database.configured ? '已配置数据库' : '未配置数据库'; $('metric-version').textContent = `v${data.version || '--'}`;
         $('console-version').textContent = data.version ? `v${data.version}` : '';
         $('console-version').hidden = !data.version; $('metric-version-meta').textContent = '当前加载版本';
-        $('dashboard-cpu').textContent = server.cpu || '--'; $('dashboard-memory').textContent = server.memory || '--'; $('dashboard-runtime').textContent = server.runtime || '--';
+        renderServerSnapshot(server, data.updated_at);
         [['global-switch', '__global__', novels.global_enabled, '切换本机器人的小说功能'], ['test-switch', '__test__', novels.test_mode, '切换管理员测试模式']].forEach(([id, key, enabled, label]) => { const node = $(id); node.className = `switch ${enabled ? 'on' : ''}`; node.dataset.switch = key; node.dataset.enabled = String(Boolean(enabled)); node.disabled = !novels.editable; node.setAttribute('aria-label', label); node.setAttribute('aria-pressed', String(Boolean(enabled))); });
         const platforms = novels.platforms || [];
         const enabledCount = platforms.filter((item) => item.enabled).length;
         const totalCount = platforms.length;
-        const novelState = $('novel-state-pill');
-        if (novelState) { novelState.classList.toggle('is-off', !novels.global_enabled); novelState.querySelector('strong').textContent = novels.global_enabled ? '入口已开启' : '入口已关闭'; }
         if ($('novel-master-label')) $('novel-master-label').textContent = novels.global_enabled ? '下载入口已开启' : '下载入口已关闭';
-        if ($('novel-platform-summary')) $('novel-platform-summary').textContent = `已开启 ${enabledCount} 个平台`;
         if ($('novel-enabled-count')) $('novel-enabled-count').textContent = `${enabledCount} / ${totalCount} 已开启`;
-        if ($('novel-test-label')) $('novel-test-label').textContent = novels.test_mode ? '测试模式已开启' : '测试模式未开启';
-        $('novel-grid').innerHTML = platforms.map((item) => {
+        if ($('novel-test-label')) $('novel-test-label').textContent = novels.test_mode ? '已开启，仅限管理员' : '测试模式未开启';
+
+        const marks = platforms.map((item) => {
           const entryLabel = item.key === '书耽'
             ? (item.enabled ? '允许找书和分享链接下载' : '已关闭书耽找书和下载')
             : (item.enabled ? '允许识别链接并进入下载流程' : '当前不会响应此平台链接');
-          return `<div class="novel-item ${item.enabled ? 'is-enabled' : 'is-disabled'}"><div class="novel-item-main"><div class="novel-badge">${esc(platformGlyph(item.name))}</div><div class="novel-item-copy"><div class="novel-item-title"><strong>${esc(item.name)}</strong><span class="novel-item-status">${item.enabled ? '已开启' : '已关闭'}</span></div><small>${entryLabel}</small></div></div>${switchHtml(item.key, item.enabled, novels.editable, `切换${item.name}`)}</div>`;
-        }).join('') || '<div class="empty">没有可用小说平台</div>';
+          const art = novelArt.get(item.key) || 'novel-symbol symbol-b col-3 row-2';
+          return `<button type="button" class="novel-item" data-switch="${esc(item.key)}" data-enabled="${Boolean(item.enabled)}"
+            aria-label="切换${esc(item.name)}" aria-pressed="${Boolean(item.enabled)}" title="${esc(item.name)} · ${entryLabel}"
+            ${novels.editable ? '' : 'disabled'}>
+            <span aria-hidden="true" class="${art}"></span>
+            <strong>${esc(item.name)}</strong><span class="novel-check" aria-hidden="true"></span>
+            <span class="novel-description">${entryLabel}</span>
+          </button>`;
+        });
+        const midpoint = Math.ceil(totalCount / 2);
+        $('novel-grid').innerHTML = totalCount ? [marks.slice(0,midpoint),marks.slice(midpoint)]
+          .map((page) => `<div class="novel-leaf">${page.join('')}</div>`).join('') : '<div class="empty">没有可用小说平台</div>';
         panItems.forEach((item) => {
           const accounts = Array.isArray(item.account_summary) ? item.account_summary : [];
           const enabled = accounts.filter((account) => account?.enabled !== false).length;
@@ -1187,22 +1371,28 @@
         const configList = $('config-list'); if (configList) configList.innerHTML = `<div class="config-item"><span>监听地址</span><strong>${esc(server.listen || '--')}</strong></div><div class="config-item"><span>访问地址</span><strong title="${esc(server.address)}">${esc(server.address || '--')}</strong></div><div class="config-item"><span>域名模式</span><strong>${data.config && data.config.custom_domain ? '自定义域名' : '自动服务器 IP'}</strong></div><div class="config-item"><span>登录方式</span><strong>${esc(data.config && data.config.auth_mode || '账号密码会话')}</strong></div>`;
         const configFields = data.config && data.config.fields || [];
         renderConfigEditor('basic-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => ['basic_settings', 'help_web_settings', 'shaoniandream_settings'].includes(field.category));
-        renderConfigEditor('zlibrary-registration-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'zlibrary_account_settings');
         renderConfigEditor('qq-reader-api-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'qq_reader_api_settings');
         renderConfigEditor('database-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'database_settings');
         renderDatabaseStatus(database);
         renderQQAuthEditor(data.qq_reader || {});
-        $('updated').textContent = '刚刚更新';
         document.querySelectorAll('[data-switch]').forEach((node) => node.addEventListener('click', () => changeNovel(node)));
       };
       const zlibraryAccountState = {request:0, abort:null, appid:'', data:null, loadedAt:0, loading:false, page:0, busy:new Set(), rowErrors:new Set(), filter:'all', search:'', group:'', selected:new Set(), mutating:false, modal:null};
       const closeZLibraryDialog = () => {
         const state = zlibraryAccountState, modal = state.modal; if (!modal) return;
+        if (modal.node.contains(savedCredentialView?.input)) clearSavedCredential();
         state.modal = null; modal.node.querySelectorAll('textarea,input[type=password]').forEach((el) => { el.value = ''; });
         if ($('toast')?.parentElement === modal.node) document.body.appendChild($('toast'));
-        const appid=state.appid,detailId=modal.focus?.dataset.zlibraryDetail;
+        const appid=state.appid,detailId=modal.focus?.dataset.zlibraryDetail, kind=modal.focus?.dataset.zlibraryOpen;
         modal.node.close(); modal.node.remove();
-        queueMicrotask(()=>{if(activeView!=='bot'||consoleAppid!==appid)return;const target=modal.focus?.isConnected?modal.focus:detailId?$('zlibrary-account-editor')?.querySelector(`[data-zlibrary-detail="${CSS.escape(detailId)}"]`):$('zlibrary-account-editor')?.querySelector('[data-zlibrary-open]');target?.focus({preventScroll:true});});
+        queueMicrotask(() => {
+          if (activeView !== 'bot' || consoleAppid !== appid) return;
+          const selector = detailId ? '[data-zlibrary-detail="' + CSS.escape(detailId) + '"]'
+            : kind ? '[data-zlibrary-open="' + CSS.escape(kind) + '"]' : '[data-zlibrary-bulk]';
+          const target = modal.focus?.isConnected ? modal.focus : $('zlibrary-account-editor')?.querySelector(selector);
+          const fallback = $('zlibrary-account-editor')?.querySelector('[data-zlibrary-search]');
+          (target && !target.disabled ? target : fallback)?.focus({preventScroll:true});
+        });
       };
       const stopZLibraryAccount = (clear = false) => {
         const state = zlibraryAccountState;
@@ -1217,21 +1407,122 @@
       const zlibraryVisibleAccounts = () => zlibraryFilteredAccounts().slice(zlibraryAccountState.page*10,(zlibraryAccountState.page+1)*10);
       const zlibraryNumber = (n) => Number.isSafeInteger(n) && n>=0 ? n.toLocaleString('zh-CN') : '未知';
       const zlibraryStatus = (a) => a.enabled===false ? '手动停用' : a.status!=='logged_in' ? '待完成' : zlibraryPaused(a) ? '限流' : a.profile?.available===false ? (['connection_timeout','network_timeout'].includes(a.profile.failure_category)?'连接超时':['connection_error','dns_error'].includes(a.profile.failure_category)?'连接失败':'查询失败') : a.profile?.available ? '正常' : '待查询';
+      // 同一账号在筛选、翻页及打开详情时保持相同的装饰插图。
+      const zlibraryArt = (id) => Array.from(String(id)).reduce((v, ch) => (v * 31 + ch.codePointAt(0)) % 12, 6);
+      const zlibraryMembership = (profile) => typeof profile.is_vip === 'boolean'
+        ? (profile.is_vip ? 'VIP / Premium' : '普通账号') : '会员未知';
+      const zlibraryUpdatedAt = (profile) => profile.checked_at
+        ? (profile.stale ? '上次成功 ' : '') + qqReaderDate(profile.checked_at)
+        : profile.last_attempt_at ? '本次未成功' : '尚未查询';
+      const zlibraryPass = (account, selected, busy, disabled) => {
+        const p = account.profile || {}, paused = zlibraryPaused(account);
+        const name = account.note || account.name || '未设置备注';
+        const id = esc(account.id), email = esc(account.email);
+        const remaining = p.downloads_remaining, limit = p.downloads_limit;
+        const hasLimit = Number.isSafeInteger(remaining) && remaining >= 0
+          && Number.isSafeInteger(limit) && limit > 0 && remaining <= limit;
+        const member = zlibraryMembership(p), updated = zlibraryUpdatedAt(p);
+        const status = account.enabled === false ? 'off' : paused ? 'limited'
+          : p.available === false ? 'error' : p.available && account.status === 'logged_in' ? 'ok' : 'idle';
+        const art = zlibraryArt(account.id);
+        return `<article data-zlibrary-account="${id}" class="library-pass ${selected ? 'is-selected' : ''}" data-status="${status}" aria-label="${email}">
+          <div class="pass-jacket">
+            <div class="pass-marker">
+              <label class="pass-check"><input type="checkbox" data-zlibrary-check="${id}" aria-label="选择 ${email}" ${selected ? 'checked' : ''} ${disabled ? 'disabled' : ''}></label>
+              <span class="pass-status">${busy ? '查询中' : zlibraryStatus(account)}</span>
+            </div>
+            <span class="book-pet pet-${art}" aria-hidden="true"></span>
+            <button class="pass-title" type="button" data-zlibrary-detail="${id}" aria-haspopup="dialog">
+              <strong>${esc(name)}</strong><span>${email}</span>
+            </button>
+          </div>
+          <div class="pass-info">
+            <div class="pass-class"><b class="${p.is_vip === true ? 'is-vip' : ''}">${member}</b><span>${esc(account.group || '未分组')}</span></div>
+            <div class="pass-balance">
+              <span>今日剩余 <strong>${esc(zlibraryNumber(remaining))}</strong></span>
+              <span>已用 ${esc(zlibraryNumber(p.downloads_today))} / ${esc(zlibraryNumber(limit))}</span>
+            </div>
+            ${hasLimit ? `<progress max="${limit}" value="${remaining}" aria-label="今日剩余下载额度"></progress>` : ''}
+            <dl class="pass-dates">
+              <div><dt>创建</dt><dd>${esc(qqReaderDate(account.created_at))}</dd></div>
+              <div><dt>更新</dt><dd>${esc(updated)}</dd></div>
+            </dl>
+          </div>
+          <div class="pass-actions">
+            <button class="zlibrary-action" data-zlibrary-detail="${id}" type="button" aria-haspopup="dialog">查看 / 编辑</button>
+            <button class="zlibrary-action" data-zlibrary-row="${id}" type="button" ${account.status !== 'logged_in' || busy || disabled ? 'disabled' : ''}>${busy ? '查询中…' : '刷新'}</button>
+          </div>
+        </article>`;
+      };
       const renderZLibraryAccount = () => {
-        const host=$('zlibrary-account-editor'); if (!host) return;
-        const s=zlibraryAccountState, accounts=s.data?.accounts || [], old=host.querySelector('.zlibrary-table-scroll'), left=old?.scrollLeft || 0, top=old?.scrollTop || 0;
-        const focus=host.contains(document.activeElement) ? document.activeElement : null, isSearch=focus?.hasAttribute('data-zlibrary-search'), caret=isSearch ? [focus.selectionStart,focus.selectionEnd] : null;
-        const focusId=focus?.dataset.zlibraryRow;
-        s.page=Math.min(s.page,Math.max(0,Math.ceil(zlibraryFilteredAccounts().length/10)-1));
-        const visible=zlibraryVisibleAccounts(), count=s.selected.size, disabled=s.mutating || s.loading;
-        const pill=(text,kind='')=>`<span class="zlibrary-pill ${kind}">${esc(text)}</span>`;
-        const rows=visible.map((a)=>{const p=a.profile || {}, busy=s.busy.has(a.id), ready=a.status==='logged_in', paused=zlibraryPaused(a);
-          return `<tr data-zlibrary-account="${esc(a.id)}" class="${s.selected.has(a.id)?'is-selected':paused?'is-exhausted':''}"><td><input type="checkbox" data-zlibrary-check="${esc(a.id)}" aria-label="选择 ${esc(a.email)}" ${s.selected.has(a.id)?'checked':''} ${disabled?'disabled':''}></td><td><button type="button" class="zlibrary-email" data-zlibrary-detail="${esc(a.id)}">${esc(a.email)}</button><div class="zlibrary-account-name"><small class="zlibrary-secondary">${esc(a.note || a.name || '未设置备注')}</small></div></td><td>${pill(busy?'查询中':zlibraryStatus(a),a.enabled===false?'':paused?'is-warning':p.available===false?'is-danger':p.available?'is-ok':'')}</td><td>${pill(typeof p.is_vip==='boolean'?(p.is_vip?'VIP / Premium':'普通账号'):'未知',p.is_vip?'is-vip':'')}<small class="zlibrary-secondary">${esc(a.group || '未分组')}</small></td><td class="zlibrary-quota">${pill(zlibraryNumber(p.downloads_remaining),paused?'is-danger':p.available?'is-ok':'')}<small class="zlibrary-secondary">已用 ${esc(zlibraryNumber(p.downloads_today))} / ${esc(zlibraryNumber(p.downloads_limit))}</small></td><td>${esc(qqReaderDate(a.created_at))}<small class="zlibrary-secondary">更新：${esc(p.checked_at?`${p.stale?'上次成功 ':''}${qqReaderDate(p.checked_at)}`:p.last_attempt_at?'本次未成功':'尚未查询')}</small></td><td><div class="zlibrary-row-actions"><button class="zlibrary-action" data-zlibrary-detail="${esc(a.id)}" type="button">查看 / 编辑</button><button class="zlibrary-action" data-zlibrary-row="${esc(a.id)}" type="button" ${!ready||busy||disabled?'disabled':''}>${busy?'查询中…':'刷新'}</button></div></td></tr>`;
-        }).join('');
-        host.innerHTML=`<div class="zlibrary-manager-tools"><div><button class="zlibrary-action is-primary" data-zlibrary-open="import" type="button" ${disabled?'disabled':''}>＋ 添加 / 批量导入</button><button class="zlibrary-action" data-zlibrary-export type="button">导出列表</button><button class="zlibrary-action" data-zlibrary-open="help" type="button">如何使用</button></div><button class="zlibrary-action" data-zlibrary-refresh type="button" ${disabled?'disabled':''}>${s.loading?'读取中…':'刷新列表'}</button></div><div class="zlibrary-toolbar"><div class="zlibrary-tabs" role="group" aria-label="筛选账号">${[['all','全部'],['available','可选'],['paused','限流'],['disabled','手动停用']].map(([key,label])=>`<button class="zlibrary-tab ${s.filter===key?'is-active':''}" data-zlibrary-filter="${key}" type="button" aria-pressed="${s.filter===key}">${label}</button>`).join('')}</div><div class="zlibrary-toolbar-tools"><select data-zlibrary-group aria-label="筛选分组"><option value="">全部分组</option>${(s.data?.groups || []).map((g)=>`<option ${s.group===g?'selected':''}>${esc(g)}</option>`).join('')}</select><label class="zlibrary-search"><input type="search" data-zlibrary-search aria-label="搜索账号昵称或邮箱" placeholder="搜索邮箱、备注、分组" value="${esc(s.search)}"></label></div></div><div class="zlibrary-bulk"><span>已选择 <strong>${count}</strong> / ${accounts.length}</span><button class="zlibrary-action" data-zlibrary-select-all type="button">选择筛选结果</button><button class="zlibrary-action" data-zlibrary-clear type="button">清空选择</button><select data-zlibrary-bulk aria-label="批量操作" ${!count||disabled?'disabled':''}><option value="">批量操作…</option><option value="refresh">刷新资料</option><option value="enable">启用账号</option><option value="disable">停用账号</option><option value="group">设置分组</option><option value="delete">移除本地账号</option></select></div><div class="zlibrary-table-scroll" role="region" aria-label="ZLibrary 账号列表" tabindex="0"><table class="zlibrary-table"><thead><tr><th><input type="checkbox" data-zlibrary-page-check aria-label="选择本页账号" ${visible.length&&visible.every(a=>s.selected.has(a.id))?'checked':''} ${disabled?'disabled':''}></th><th>账号信息</th><th>状态</th><th>会员 / 分组</th><th>今日剩余 / 额度</th><th>创建 / 更新时间</th><th>操作</th></tr></thead><tbody>${rows || `<tr><td colspan="7" class="zlibrary-empty">${esc(s.data?.message || (s.loading?'正在读取账号…':accounts.length?'没有匹配的账号':'暂无账号，点击添加导入现有账号'))}</td></tr>`}</tbody></table></div><div class="zlibrary-footer"><span role="status">共 ${accounts.length} 个账号 · 账号自动轮询，限流自动跳过，恢复后继续复用</span><div class="zlibrary-pagination"><button class="zlibrary-action" data-zlibrary-page="-1" type="button" aria-label="上一页账号" ${s.page<=0?'disabled':''}>上一页</button><span>${s.page+1} / ${Math.max(1,Math.ceil(zlibraryFilteredAccounts().length/10))}</span><button class="zlibrary-action" data-zlibrary-page="1" type="button" aria-label="下一页账号" ${(s.page+1)*10>=zlibraryFilteredAccounts().length?'disabled':''}>下一页</button></div></div>`;
-        const scroll=host.querySelector('.zlibrary-table-scroll');scroll.scrollLeft=left;scroll.scrollTop=top;
-        if(isSearch){const input=host.querySelector('[data-zlibrary-search]');input.focus({preventScroll:true});input.setSelectionRange(...caret);}
-        if(focusId)host.querySelector(`[data-zlibrary-row="${CSS.escape(focusId)}"]`)?.focus({preventScroll:true});
+        const host = $('zlibrary-account-editor');
+        if (!host) return;
+        const s = zlibraryAccountState, accounts = s.data?.accounts || [];
+        const focus = host.contains(document.activeElement) ? document.activeElement : null;
+        const focusAttr = focus?.getAttributeNames().find((key) => key.startsWith('data-zlibrary-'));
+        const focusValue = focusAttr && focus.getAttribute(focusAttr);
+        const filtered = zlibraryFilteredAccounts(), pageCount = Math.max(1,Math.ceil(filtered.length / 10));
+        s.page = Math.min(s.page, pageCount - 1);
+        const visible = zlibraryVisibleAccounts(), count = s.selected.size, disabled = s.mutating || s.loading;
+        const inPage = visible.filter(a => s.selected.has(a.id)).length;
+        const passes = visible.map(a => zlibraryPass(a,s.selected.has(a.id),s.busy.has(a.id),disabled)).join('');
+        const empty = s.data?.message || (s.loading ? '正在读取账号…' : accounts.length ? '没有匹配的账号' : '暂无账号，点击添加导入现有账号');
+        // 保留搜索框本身，更新额度或过滤列表时不中断中文输入法组词。
+        if (!host.querySelector('.library-results')) host.innerHTML = `<header class="zlibrary-manager-tools">
+          <div class="library-heading">
+            <h2>ZLibrary 借阅证</h2>
+            <button class="library-setup" type="button" id="zlibrary-registration-open" data-zlibrary-open="registration" aria-haspopup="dialog">
+              <span aria-hidden="true" class="treasure key"></span>注册设置
+            </button>
+          </div>
+          <button class="zlibrary-action is-primary" data-zlibrary-open="import" type="button" aria-haspopup="dialog" aria-label="添加 / 批量导入">添加 / <span class="wide-action">批量</span>导入</button>
+          <button class="zlibrary-action" data-zlibrary-export type="button" aria-label="导出列表">导出<span class="wide-action">列表</span></button>
+          <button class="zlibrary-action" data-zlibrary-open="help" type="button" aria-label="使用帮助" aria-haspopup="dialog"><span class="wide-action">使用</span>帮助</button>
+          <button class="zlibrary-action" data-zlibrary-refresh type="button"></button>
+          <label class="zlibrary-search"><input type="search" data-zlibrary-search aria-label="搜索账号、邮箱、备注或分组" placeholder="搜索账号" value="${esc(s.search)}"></label>
+        </header><div class="library-results"></div>`;
+        host.querySelector('[data-zlibrary-open="import"]').disabled = disabled;
+        const refresh = host.querySelector('[data-zlibrary-refresh]');
+        refresh.disabled = disabled;
+        refresh.setAttribute('aria-label', s.loading ? '读取中' : '刷新列表');
+        refresh.innerHTML = s.loading ? '读取中' : '刷新<span class="wide-action">列表</span>';
+        host.querySelector('.library-results').innerHTML = `<div class="zlibrary-toolbar">
+          <div class="zlibrary-tabs" role="group" aria-label="筛选账号">
+            ${[['all','全部'],['available','可选'],['paused','限流'],['disabled','手动停用']].map(([key,label]) =>
+              `<button class="zlibrary-tab ${s.filter === key ? 'is-active' : ''}" data-zlibrary-filter="${key}" type="button" aria-pressed="${s.filter === key}">${label}</button>`).join('')}
+          </div>
+          <select data-zlibrary-group aria-label="筛选分组"><option value="">全部分组</option>
+            ${(s.data?.groups || []).map((g)=>`<option ${s.group === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="zlibrary-bulk">
+          <label><input type="checkbox" data-zlibrary-page-check aria-label="选择本页账号" ${visible.length && inPage === visible.length ? 'checked' : ''} ${disabled || !visible.length ? 'disabled' : ''}>本页全选</label>
+          <span>已选 <strong>${count}</strong> / ${accounts.length}</span>
+          <button class="zlibrary-action" data-zlibrary-select-all type="button">选择筛选结果</button>
+          <button class="zlibrary-action" data-zlibrary-clear type="button">清空选择</button>
+          <select data-zlibrary-bulk aria-label="批量操作" ${!count || disabled ? 'disabled' : ''}>
+            <option value="">批量操作…</option><option value="refresh">刷新资料</option>
+            <option value="enable">启用账号</option><option value="disable">停用账号</option>
+            <option value="group">设置分组</option><option value="delete">移除本地账号</option>
+          </select>
+        </div>
+        <section class="library-passes" aria-label="ZLibrary 账号列表">
+          ${passes || `<div class="pass-empty"><span class="book-pet pet-3" aria-hidden="true"></span><p>${esc(empty)}</p></div>`}
+        </section>
+        <div class="zlibrary-footer">
+          <span role="status">共 ${accounts.length} 个账号 · 自动轮询，限流时跳过，恢复后继续使用</span>
+          <div class="zlibrary-pagination">
+            <button class="zlibrary-action" data-zlibrary-page="-1" type="button" aria-label="上一页账号" ${s.page <= 0 ? 'disabled' : ''}>上一页</button>
+            <span>${s.page+1} / ${pageCount}</span>
+            <button class="zlibrary-action" data-zlibrary-page="1" type="button" aria-label="下一页账号" ${s.page + 1 >= pageCount ? 'disabled' : ''}>下一页</button>
+          </div>
+        </div>`;
+        host.querySelector('[data-zlibrary-page-check]').indeterminate = inPage > 0 && inPage < visible.length;
+        if (focusAttr && !focus.isConnected) {
+          const next = Array.from(host.querySelectorAll('[' + focusAttr + ']')).find((el) => el.getAttribute(focusAttr) === focusValue);
+          next?.focus({preventScroll:true});
+        }
+
         host.querySelectorAll('[data-zlibrary-check]').forEach(n=>n.onchange=()=>{n.checked?s.selected.add(n.dataset.zlibraryCheck):s.selected.delete(n.dataset.zlibraryCheck);renderZLibraryAccount();});
         host.querySelector('[data-zlibrary-page-check]').onchange=(e)=>{visible.forEach(a=>e.target.checked?s.selected.add(a.id):s.selected.delete(a.id));renderZLibraryAccount();};
         host.querySelector('[data-zlibrary-select-all]').onclick=()=>{zlibraryFilteredAccounts().forEach(a=>s.selected.add(a.id));renderZLibraryAccount();};
@@ -1240,7 +1531,16 @@
         host.querySelectorAll('[data-zlibrary-filter]').forEach(n=>n.onclick=()=>{s.filter=n.dataset.zlibraryFilter;s.page=0;renderZLibraryAccount();void loadZLibraryVisibleProfiles(false);});
         host.querySelector('[data-zlibrary-group]').onchange=(e)=>{s.group=e.target.value;s.page=0;renderZLibraryAccount();void loadZLibraryVisibleProfiles(false);};
         host.querySelector('[data-zlibrary-search]').oninput=(e)=>{s.search=e.target.value;s.page=0;renderZLibraryAccount();void loadZLibraryVisibleProfiles(false);};
-        host.querySelectorAll('[data-zlibrary-page]').forEach(n=>n.onclick=()=>{s.page+=Number(n.dataset.zlibraryPage);renderZLibraryAccount();void loadZLibraryVisibleProfiles(false);});
+        host.querySelectorAll('[data-zlibrary-page]').forEach(button => {
+          button.onclick = () => {
+            s.page += Number(button.dataset.zlibraryPage);
+            renderZLibraryAccount();
+            const first = host.querySelector('.pass-title');
+            first?.focus({preventScroll:true});
+            host.querySelector('.library-passes')?.scrollIntoView({block:'start'});
+            void loadZLibraryVisibleProfiles(false);
+          };
+        });
         host.querySelectorAll('[data-zlibrary-detail]').forEach(n=>n.onclick=()=>openZLibraryDialog('detail',n.dataset.zlibraryDetail));
         host.querySelectorAll('[data-zlibrary-open]').forEach(n=>n.onclick=()=>openZLibraryDialog(n.dataset.zlibraryOpen));
         host.querySelector('[data-zlibrary-refresh]').onclick=()=>{void loadZLibraryAccount(true);};
@@ -1250,14 +1550,60 @@
       const openZLibraryDialog = (kind,id='') => {
         closeZLibraryDialog();const s=zlibraryAccountState,a=s.data?.accounts?.find(x=>x.id===id),p=a?.profile||{},node=document.createElement('dialog'),focus=document.activeElement;
         node.className='zlibrary-dialog';node.setAttribute('aria-labelledby','zlibrary-dialog-title');
-        const titles={detail:'账号详情',import:'添加 / 批量导入',group:'设置分组',help:'如何使用'};
+        const titles={detail:'借阅证详情',import:'添加 / 批量导入',group:'设置分组',help:'使用帮助',registration:'ZLibrary 注册设置'};
+        node.dataset.kind = kind;
         let body='';
-        if(kind==='detail'&&a)body=`<p class="zlibrary-detail-email">${esc(a.email)}</p><dl class="zlibrary-detail-grid"><dt>当前状态</dt><dd>${esc(zlibraryStatus(a))}</dd><dt>每日额度</dt><dd>剩余 ${esc(zlibraryNumber(p.downloads_remaining))} / ${esc(zlibraryNumber(p.downloads_limit))} · 已用 ${esc(zlibraryNumber(p.downloads_today))}</dd><dt>会员</dt><dd>${typeof p.is_vip==='boolean'?(p.is_vip?'VIP / Premium':'普通账号'):'未知'}</dd><dt>邮箱验证</dt><dd>${typeof p.email_confirmed==='boolean'?(p.email_confirmed?'已验证':'未验证'):'未知'}</dd><dt>详细权限</dt><dd>接口未返回</dd><dt>资料更新</dt><dd>${esc(p.checked_at?`${p.stale?'上次成功 ':''}${qqReaderDate(p.checked_at)}`:p.last_attempt_at?'本次未成功':'尚未查询')}</dd></dl><label>分组<input name="group" maxlength="40" value="${esc(a.group||'')}" placeholder="未分组"></label><label>备注<input name="note" maxlength="200" value="${esc(a.note||'')}" placeholder="添加便于辨认的备注"></label><div class="zlibrary-dialog-actions"><button class="zlibrary-action is-primary" data-z-save type="button">保存资料</button><button class="zlibrary-action" data-z-action="${a.enabled===false?'enable':'disable'}" type="button">${a.enabled===false?'启用账号':'停用账号'}</button><button class="zlibrary-action is-delete" data-z-action="delete" type="button">移除本地账号</button></div>`;
+        if (kind === 'registration') {
+          node.id = 'zlibrary-registration-dialog';
+          body = '<div class="library-setup-note"><strong>当前机器人</strong>只在注册新账号时使用，导入已有账号无需设置。</div><div id="zlibrary-registration-config-editor" class="config-editor"></div>';
+        }
+        if (kind === 'detail' && a) {
+          const info = [
+            ['当前状态', zlibraryStatus(a)],
+            ['每日额度', `剩余 ${zlibraryNumber(p.downloads_remaining)} / ${zlibraryNumber(p.downloads_limit)} · 已用 ${zlibraryNumber(p.downloads_today)}`],
+            ['会员', zlibraryMembership(p)],
+            ['邮箱验证', typeof p.email_confirmed === 'boolean' ? (p.email_confirmed ? '已验证' : '未验证') : '未知'],
+            ['详细权限', '接口未返回'],
+            ['资料更新', zlibraryUpdatedAt(p)],
+          ];
+          body = `<dl class="zlibrary-detail-grid">
+              ${info.map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}
+            </dl>
+            <div class="library-naming">
+              <label>分组<input name="group" maxlength="40" value="${esc(a.group||'')}" placeholder="未分组"></label>
+              <label>备注<input name="note" maxlength="200" value="${esc(a.note||'')}" placeholder="添加便于辨认的备注"></label>
+            </div>
+            <div class="zlibrary-dialog-actions">
+              <button class="zlibrary-action is-delete" data-z-action="delete" type="button">移除本地账号</button>
+              <button class="zlibrary-action" data-z-action="${a.enabled===false?'enable':'disable'}" type="button">${a.enabled===false?'启用账号':'停用账号'}</button>
+              <button class="zlibrary-action is-primary" data-z-save type="button">保存资料</button>
+            </div>`;
+        }
         if(kind==='import')body='<p>导入已有账号，验证登录和额度后保存。相同邮箱更新原账号，不重复添加。</p><label>账号内容（每次最多 50 个）<textarea name="accounts" rows="7" spellcheck="false" autocomplete="off" placeholder="邮箱----密码（每行一个）\n或 JSON 数组：[{&quot;email&quot;:&quot;…&quot;,&quot;password&quot;:&quot;…&quot;}]"></textarea></label><label>从本地文件读取<input type="file" name="file" accept=".txt,.json,text/plain,application/json"></label><p>密码仅用于登录验证和后端保存，不回显。此入口不注册新账号。</p><button class="zlibrary-action is-primary" data-z-import type="button">验证并导入</button><pre class="zlibrary-import-result" aria-live="polite"></pre>';
         if(kind==='group')body=`<p>将已选 ${s.selected.size} 个账号移入分组，留空即移出分组。可输入新分组名。</p><label>分组名称<input name="group" maxlength="40" list="zlibrary-groups"></label><datalist id="zlibrary-groups">${(s.data?.groups||[]).map(g=>`<option value="${esc(g)}">`).join('')}</datalist><button class="zlibrary-action is-primary" data-z-group type="button">保存分组</button>`;
         if(kind==='help')body='<ol class="zlibrary-help"><li><strong>添加账号</strong><p>导入已有邮箱和密码，逐个验证成功才保存；也可由管理员发送“测试账号”新建账号并保留。</p></li><li><strong>自动账号池</strong><p>无需设置当前账号。搜索和下载自动轮询已启用的可用账号，下载前核实官方剩余额度；限流账号自动跳过。</p></li><li><strong>额度与恢复</strong><p>额度为零显示“限流”，自动跳过，不删除账号。后续使用时按冷却或跨日重新查询，官方确认额度恢复后复用。所有账号限流就等待，不因额度耗尽自动注册。</p></li><li><strong>批量管理</strong><p>勾选本页或全部筛选结果，批量刷新、启停、分组或移除；一次写操作最多 100 个。手动停用的账号不会随额度恢复而启用。</p></li><li><strong>登录与安全</strong><p>查询时使用保存的邮箱密码登录取得 Cookie，不假设固定失效时间。操作中的下载保持已绑定账号。移除只删除本插件保存记录；导出仅含列表资料，不含密码，不能作为登录备份。</p></li></ol>';
-        node.innerHTML=`<header><h2 id="zlibrary-dialog-title">${titles[kind]}</h2><button class="zlibrary-action" data-z-close type="button" aria-label="关闭账号窗口">×</button></header><div class="zlibrary-dialog-body">${body}</div><p class="zlibrary-dialog-message" role="status"></p>`;
-        document.body.append(node);s.modal={node,focus};node.showModal();node.querySelector('[data-z-close]').onclick=closeZLibraryDialog;node.addEventListener('cancel',(e)=>{e.preventDefault();closeZLibraryDialog();});node.addEventListener('click',e=>{if(e.target===node){const r=node.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeZLibraryDialog();}});
+        const art = a ? zlibraryArt(a.id) : {registration:11,import:5,group:8,help:3}[kind];
+        node.innerHTML = `<header>
+            <span class="book-pet pet-${art}" aria-hidden="true"></span>
+            <div><h2 id="zlibrary-dialog-title">${titles[kind]}</h2>${a ? `<p class="zlibrary-detail-email">${esc(a.email)}</p>` : ''}</div>
+            <button class="qq-reader-modal-close" data-z-close type="button" aria-label="关闭账号窗口">×</button>
+          </header>
+          <div class="zlibrary-dialog-body">${body}</div>
+          <p class="zlibrary-dialog-message" role="status"></p>`;
+        document.body.append(node);
+        if (kind === 'registration') {
+          const config = snapshot?.config;
+          renderConfigEditor('zlibrary-registration-config-editor', config?.fields, Boolean(config?.editable), field => field.category === 'zlibrary_account_settings');
+          node.querySelector('.config-group h3')?.remove();
+          for (const label of node.querySelectorAll('.config-field label')) {
+            label.querySelector('.config-scope-label')?.remove();
+            label.textContent = label.textContent.replace(/^ZLibrary\s*/i, '');
+          }
+        }
+        s.modal = {node,focus};
+        node.showModal();
+        node.querySelector('[data-z-close]').onclick = closeZLibraryDialog;
+        node.addEventListener('cancel',(e)=>{e.preventDefault();closeZLibraryDialog();});node.addEventListener('click',e=>{if(e.target===node){const r=node.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeZLibraryDialog();}});
         node.querySelector('[data-z-save]')?.addEventListener('click',()=>{void mutateZLibrary('edit',[id],{group:node.querySelector('[name=group]').value,note:node.querySelector('[name=note]').value});});
         node.querySelectorAll('[data-z-action]').forEach(n=>n.onclick=()=>{void mutateZLibrary(n.dataset.zAction,[id]);});
         node.querySelector('[data-z-group]')?.addEventListener('click',()=>{void mutateZLibrary('group',[...s.selected],{group:node.querySelector('[name=group]').value});});
@@ -1353,11 +1699,36 @@
         const vip = account?.vip || {};
         return {label:vip.available === false || typeof vip.is_vip !== 'boolean' ? '会员状态待查询' : vip.is_vip ? String(vip.vip_type || 'VIP会员') : '非VIP', active:vip.available !== false && vip.is_vip === true, expires:vip.vip_expire_text || (vip.vip_expire_at ? qqReaderDate(vip.vip_expire_at) : vip.is_vip === false ? '—' : '未返回')};
       };
+      const readerAccountCard = (account, service, editable, expanded) => {
+        const qq = service === 'qq-reader', active = account.enabled !== false;
+        const name = account.nickname || (qq ? '书友用户' : '晋江读者');
+        const ident = qq ? '账号 ' + (account.ywguid || '待查询') : '读者 ' + (account.readerId || '待查询');
+        const portrait = qq ? qqReaderAvatarHtml(account) : `<span class="qq-reader-avatar" aria-hidden="true">${esc(Array.from(name)[0] || '晋')}</span>`;
+        const state = account.selected ? '当前使用' : active ? '已启用' : '已停用';
+        const vip = qq && qqReaderVip(account);
+        const membership = qq
+          ? `<span class="${vip.active ? 'is-vip' : ''}">${esc(vip.label)}</span><small>到期 ${esc(vip.expires)}</small>
+             ${account.auth_status === 'invalid' && qqReaderEditable() ? `<button class="outline-button" type="button" data-qq-reader-relogin="${esc(account.id)}" ${qqReader.mutation ? 'disabled' : ''}>重新登录</button>` : ''}`
+          : `<span class="${account.auth_status === 'invalid' ? 'reader-expired' : ''}">${esc(jinjiangLoginLabel(account))}</span>`;
+        return `<article class="qq-reader-account ${account.selected ? 'is-current' : ''} ${!active ? 'is-disabled' : ''}">
+          <div class="qq-reader-account-top">
+            <span class="book-pet pet-${qq ? 4 : 8}" aria-hidden="true"></span>
+            <span class="tag ${account.selected ? 'ok' : !active ? 'off' : ''}">${state}</span>
+            <button class="switch qq-reader-account-switch ${active ? 'on' : ''}" type="button" data-${service}-enable="${esc(account.id)}"
+              aria-label="${active ? '停用' : '启用'}${esc(name)}" aria-pressed="${active}" ${editable ? '' : 'disabled'}><span></span></button>
+          </div>
+          <button class="qq-reader-account-open" type="button" data-${service}-open="${esc(account.id)}" aria-haspopup="dialog" aria-expanded="${expanded}">
+            ${portrait}<span><strong>${esc(name)}</strong><small>${esc(ident)}</small></span>
+            <span class="qq-reader-arrow">详情 <b aria-hidden="true">›</b></span>
+          </button>
+          <div class="qq-reader-account-vip">${membership}</div>
+        </article>`;
+      };
       const qqReaderAvatarHtml = (account) => {
         const name = String(account?.nickname || '书友');
         const raw = safeMediaUrl(String(account?.avatar_url || ''));
         const source = raw ? botApiUrl(`message/media?src=${encodeURIComponent(raw)}&mode=image`) : '';
-        return `<span class="qq-reader-avatar" aria-hidden="true"><span>${esc(name.trim().slice(0, 1) || '阅')}</span>${source ? `<img src="${esc(source)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>`;
+        return `<span class="qq-reader-avatar" aria-hidden="true"><span>${esc(Array.from(name.trim())[0] || '阅')}</span>${source ? `<img src="${esc(source)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>`;
       };
       const hideQQReaderKey = () => {
         qqReader.keyRequest += 1;
@@ -1661,7 +2032,7 @@
         qqReader.auth = {...auth, accounts:auth.accounts.map((account) => ({...account, selected:String(account.id) === String(auth.selected_id || '')}))};
         if (!qqReader.adding && qqReader.detailId && !qqReaderAccount()) qqReader.detailId = '';
         if (!$('qq-reader-accounts')) {
-          node.innerHTML = `<div id="qq-reader-list"><div class="qq-reader-toolbar"><span id="qq-reader-summary"></span><button class="outline-button" id="qq-reader-add" type="button">添加账号</button></div><div id="qq-reader-accounts" class="qq-reader-accounts"></div></div><dialog id="qq-reader-account-dialog" class="qq-reader-modal" aria-labelledby="qq-reader-modal-title" aria-modal="true" tabindex="-1"><div class="qq-reader-modal-head"><h3 id="qq-reader-modal-title">QQ阅读账号详情</h3><button class="qq-reader-modal-close" id="qq-reader-modal-close" type="button" aria-label="关闭账号窗口">×</button></div><div class="qq-reader-modal-body"><section id="qq-reader-detail" class="qq-reader-detail" hidden></section><section id="qq-reader-add-panel" class="qq-reader-add-panel" hidden><p id="qq-reader-relogin-target" class="qq-reader-field-hint" hidden></p><div class="qq-auth-tabs" role="group" aria-label="选择QQ阅读登录方式"><button class="qq-auth-tab active" id="qq-reader-method-cookie" type="button" aria-pressed="true">手动配置</button><button class="qq-auth-tab" id="qq-reader-method-scan" type="button" aria-pressed="false">扫码登录</button><button class="qq-auth-tab" id="qq-reader-method-phone" type="button" aria-pressed="false">手机验证码</button><button class="qq-auth-tab" id="qq-reader-method-password" type="button" aria-pressed="false">账号密码</button></div><div id="qq-reader-manual-panel"><label class="qq-reader-field-label" for="qq-reader-cookie">Cookie</label><textarea id="qq-reader-cookie" class="qq-reader-cookie" rows="3" autocomplete="off" spellcheck="false" placeholder="粘贴含 ywguid / ywkey 的 Cookie"></textarea><p class="qq-reader-field-hint">也可以直接填写下面两个字段。</p><div class="qq-auth-row"><input type="text" id="qq-ywguid" placeholder="ywguid / uid" autocomplete="off" aria-label="QQ阅读账号ID"><div class="qq-reader-new-key"><input type="password" id="qq-ywkey" placeholder="ywkey / usid" autocomplete="off" aria-label="QQ阅读密钥"><button class="text-button" id="qq-reader-new-key-toggle" type="button" aria-pressed="false">显示</button></div></div><div class="qq-auth-actions"><button class="primary-button" id="qq-auth-save" type="button">添加并使用</button></div></div><div id="qq-reader-scan-panel" class="qq-reader-scan-panel" hidden><button class="outline-button" id="qq-reader-scan-start" type="button">获取二维码</button><img class="qq-reader-qr-image" id="qq-reader-qr-image" alt="QQ阅读登录二维码" hidden><p id="qq-reader-qr-message" class="qq-reader-field-hint" aria-live="polite"></p><button class="text-button" id="qq-reader-scan-cancel" type="button" hidden>取消扫码</button></div><form id="qq-reader-phone-panel" class="qq-reader-app-panel" hidden><label class="qq-reader-field-label" for="qq-reader-phone">国内手机号</label><div class="qq-reader-code-row"><input class="qq-reader-app-input" id="qq-reader-phone" type="tel" inputmode="tel" autocomplete="tel-national" maxlength="11" placeholder="11位手机号" required><button class="outline-button" id="qq-reader-send-code" type="button">发送验证码</button></div><p class="qq-reader-field-hint">未注册为阅文通行证的手机号，登录时将自动注册。</p><label class="qq-reader-field-label" for="qq-reader-phone-code">短信验证码</label><input class="qq-reader-app-input" id="qq-reader-phone-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="填写收到的验证码" required><div class="qq-auth-actions"><button class="primary-button" id="qq-reader-phone-login" type="submit">登录并保存</button></div></form><form id="qq-reader-password-panel" class="qq-reader-app-panel" hidden><label class="qq-reader-field-label" for="qq-reader-app-account">账号</label><input class="qq-reader-app-input" id="qq-reader-app-account" type="text" autocomplete="username" maxlength="128" placeholder="官方QQ阅读App支持的账号" required><label class="qq-reader-field-label" for="qq-reader-app-password">密码</label><input class="qq-reader-app-input" id="qq-reader-app-password" type="password" autocomplete="current-password" maxlength="1024" required><p class="qq-reader-field-hint">密码提交后立即清空，不保存明文；如需额外验证，请按官方提示完成。</p><div class="qq-auth-actions"><button class="primary-button" id="qq-reader-password-login" type="submit">登录并保存</button></div></form><p id="qq-reader-app-status" class="qq-reader-field-hint" role="status" aria-live="polite" hidden></p><div id="qq-reader-app-captcha" class="qq-reader-app-captcha" hidden></div><div class="qq-auth-actions"><button class="outline-button" id="qq-reader-app-verify" type="button" hidden>进行官方安全验证</button><button class="text-button" id="qq-reader-app-cancel" type="button" hidden>取消本次登录</button></div></section></div></dialog>`;
+          node.innerHTML = `<div id="qq-reader-list"><div class="qq-reader-toolbar"><span id="qq-reader-summary"></span><button class="outline-button" id="qq-reader-add" type="button">添加账号</button></div><div id="qq-reader-accounts" class="qq-reader-accounts"></div></div><dialog id="qq-reader-account-dialog" class="qq-reader-modal reader-dialog" aria-labelledby="qq-reader-modal-title" aria-modal="true" tabindex="-1"><div class="qq-reader-modal-head"><h3 id="qq-reader-modal-title">QQ阅读账号详情</h3><button class="qq-reader-modal-close" id="qq-reader-modal-close" type="button" aria-label="关闭账号窗口">×</button></div><div class="qq-reader-modal-body"><section id="qq-reader-detail" class="qq-reader-detail" hidden></section><section id="qq-reader-add-panel" class="qq-reader-add-panel" hidden><p id="qq-reader-relogin-target" class="qq-reader-field-hint" hidden></p><div class="qq-auth-tabs" role="group" aria-label="选择QQ阅读登录方式"><button class="qq-auth-tab active" id="qq-reader-method-cookie" type="button" aria-pressed="true">手动配置</button><button class="qq-auth-tab" id="qq-reader-method-scan" type="button" aria-pressed="false">扫码登录</button><button class="qq-auth-tab" id="qq-reader-method-phone" type="button" aria-pressed="false">手机验证码</button><button class="qq-auth-tab" id="qq-reader-method-password" type="button" aria-pressed="false">账号密码</button></div><div id="qq-reader-manual-panel"><label class="qq-reader-field-label" for="qq-reader-cookie">Cookie</label><textarea id="qq-reader-cookie" class="qq-reader-cookie" rows="3" autocomplete="off" spellcheck="false" placeholder="粘贴含 ywguid / ywkey 的 Cookie"></textarea><p class="qq-reader-field-hint">也可以跳过 Cookie，直接填写下方账号 ID 和密钥。</p><div class="qq-auth-row"><div><label for="qq-ywguid" class="qq-reader-field-label">账号 ID</label><input type="text" id="qq-ywguid" placeholder="ywguid / uid" autocomplete="off" aria-label="QQ阅读账号ID"></div><div><label for="qq-ywkey" class="qq-reader-field-label">账号密钥</label><div class="qq-reader-new-key"><input type="password" id="qq-ywkey" placeholder="ywkey / usid" autocomplete="off" aria-label="QQ阅读密钥"><button class="text-button" id="qq-reader-new-key-toggle" type="button" aria-pressed="false">显示</button></div></div></div><div class="qq-auth-actions"><button class="primary-button" id="qq-auth-save" type="button">添加并使用</button></div></div><div id="qq-reader-scan-panel" class="qq-reader-scan-panel" hidden><button class="outline-button" id="qq-reader-scan-start" type="button">获取二维码</button><img class="qq-reader-qr-image" id="qq-reader-qr-image" alt="QQ阅读登录二维码" hidden><p id="qq-reader-qr-message" class="qq-reader-field-hint" aria-live="polite"></p><button class="text-button" id="qq-reader-scan-cancel" type="button" hidden>取消扫码</button></div><form id="qq-reader-phone-panel" class="qq-reader-app-panel" hidden><label class="qq-reader-field-label" for="qq-reader-phone">国内手机号</label><div class="qq-reader-code-row"><input class="qq-reader-app-input" id="qq-reader-phone" type="tel" inputmode="tel" autocomplete="tel-national" maxlength="11" placeholder="11位手机号" required><button class="outline-button" id="qq-reader-send-code" type="button">发送验证码</button></div><p class="qq-reader-field-hint">未注册为阅文通行证的手机号，登录时将自动注册。</p><label class="qq-reader-field-label" for="qq-reader-phone-code">短信验证码</label><input class="qq-reader-app-input" id="qq-reader-phone-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="填写收到的验证码" required><div class="qq-auth-actions"><button class="primary-button" id="qq-reader-phone-login" type="submit">登录并保存</button></div></form><form id="qq-reader-password-panel" class="qq-reader-app-panel" hidden><label class="qq-reader-field-label" for="qq-reader-app-account">账号</label><input class="qq-reader-app-input" id="qq-reader-app-account" type="text" autocomplete="username" maxlength="128" placeholder="官方QQ阅读App支持的账号" required><label class="qq-reader-field-label" for="qq-reader-app-password">密码</label><input class="qq-reader-app-input" id="qq-reader-app-password" type="password" autocomplete="current-password" maxlength="1024" required><p class="qq-reader-field-hint">密码提交后立即清空，不保存明文；如需额外验证，请按官方提示完成。</p><div class="qq-auth-actions"><button class="primary-button" id="qq-reader-password-login" type="submit">登录并保存</button></div></form><p id="qq-reader-app-status" class="qq-reader-field-hint" role="status" aria-live="polite" hidden></p><div id="qq-reader-app-captcha" class="qq-reader-app-captcha" hidden></div><div class="qq-auth-actions"><button class="outline-button" id="qq-reader-app-verify" type="button" hidden>进行官方安全验证</button><button class="text-button" id="qq-reader-app-cancel" type="button" hidden>取消本次登录</button></div></section></div></dialog>`;
           const modal = $('qq-reader-account-dialog'); document.body.appendChild(modal);
           let backdropDown = false;
           const outside = (event) => { const rect = modal.getBoundingClientRect(); return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom; };
@@ -1688,10 +2059,9 @@
         const accounts = qqReader.auth.accounts;
         $('qq-reader-summary').textContent = `${accounts.length} 个账号 · ${accounts.filter((account) => account.enabled !== false).length} 个启用${auth.configured ? '' : ' · 当前未登录'}`;
         $('qq-reader-add').disabled = !qqReaderEditable() || qqReader.mutation;
-        $('qq-reader-accounts').innerHTML = accounts.map((account) => {
-          const vip = qqReaderVip(account);
-          return `<article class="qq-reader-account ${account.selected ? 'is-current' : ''} ${account.enabled === false ? 'is-disabled' : ''}"><div class="qq-reader-account-top"><span class="tag ${account.selected ? 'ok' : account.enabled === false ? 'off' : ''}">${account.selected ? '当前使用' : account.enabled === false ? '已停用' : '已启用'}</span><button class="switch qq-reader-account-switch ${account.enabled !== false ? 'on' : ''}" type="button" data-qq-reader-enable="${esc(account.id)}" aria-label="${account.enabled === false ? '启用' : '停用'}${esc(account.nickname || 'QQ阅读账号')}" aria-pressed="${account.enabled !== false}" ${qqReaderEditable() && !qqReader.mutation ? '' : 'disabled'}><span></span></button></div><button class="qq-reader-account-open" type="button" data-qq-reader-open="${esc(account.id)}" aria-expanded="${!qqReader.adding && String(account.id) === qqReader.detailId}">${qqReaderAvatarHtml(account)}<span><strong>${esc(account.nickname || '书友用户')}</strong><small>${esc(account.ywguid || '')}</small></span><span class="qq-reader-arrow" aria-hidden="true">›</span></button><div class="qq-reader-account-vip"><span class="${vip.active ? 'is-vip' : ''}">${esc(vip.label)}</span><small>到期 ${esc(vip.expires)}</small>${account.auth_status === 'invalid' && qqReaderEditable() ? `<button class="outline-button" type="button" data-qq-reader-relogin="${esc(account.id)}" ${qqReader.mutation ? 'disabled' : ''}>重新登录</button>` : ''}</div></article>`;
-        }).join('') || '<div class="empty qq-reader-empty">还没有QQ阅读账号，请添加账号。</div>';
+        $('qq-reader-accounts').innerHTML = accounts.map(account => readerAccountCard(account, 'qq-reader',
+          qqReaderEditable() && !qqReader.mutation, !qqReader.adding && String(account.id) === qqReader.detailId)
+        ).join('') || accountGuide('qq');
         $('qq-reader-accounts').querySelectorAll('[data-qq-reader-open]').forEach((button) => button.addEventListener('click', () => { rememberQQReaderFocus(button); void stopQQReaderScan(); void stopQQReaderApp(); qqReader.adding = false; qqReader.detailId = button.dataset.qqReaderOpen; clearQQReaderManual(); renderQQAuthEditor(qqReader.auth); }));
         $('qq-reader-accounts').querySelectorAll('[data-qq-reader-relogin]').forEach((button) => {
           button.addEventListener('click', () => openQQReaderLogin(button.dataset.qqReaderRelogin, button));
@@ -1726,6 +2096,7 @@
         maskQQReaderManualKey();
       };
       const backQQReaderList = (restoreFocus = true) => {
+        closeReaderApiDialog();
         hideQQReaderKey(); void stopQQReaderScan(); void stopQQReaderApp(); clearQQReaderManual(); qqReader.adding = false; qqReader.detailId = ''; qqReader.modalRestoreFocus = restoreFocus !== false;
         if (qqReader.auth) renderQQAuthEditor(qqReader.auth); else syncQQReaderModal();
       };
@@ -2028,7 +2399,7 @@
         if (jinjiang.detailId && !jinjiangAccount()) jinjiang.detailId = '';
         if (!$('jinjiang-accounts')) {
           node.innerHTML = `<div class="qq-reader-toolbar"><span id="jinjiang-summary"></span><div class="qq-auth-actions"><button class="outline-button" id="jinjiang-refresh" type="button">刷新列表</button><button class="outline-button" id="jinjiang-add" type="button">添加账号</button></div></div><div id="jinjiang-accounts" class="qq-reader-accounts"></div>`;
-          const modal = document.createElement('dialog'); modal.id = 'jinjiang-account-dialog'; modal.className = 'qq-reader-modal';
+          const modal = document.createElement('dialog'); modal.id = 'jinjiang-account-dialog'; modal.className = 'qq-reader-modal reader-dialog';
           modal.setAttribute('aria-labelledby','jinjiang-modal-title'); modal.setAttribute('aria-modal','true'); modal.tabIndex = -1;
           modal.innerHTML = `<div class="qq-reader-modal-head"><h3 id="jinjiang-modal-title">晋江账号</h3><button class="qq-reader-modal-close" id="jinjiang-modal-close" type="button" aria-label="关闭账号窗口">×</button></div><div class="qq-reader-modal-body"><section id="jinjiang-detail" class="qq-reader-detail" hidden></section><section id="jinjiang-add-panel" class="qq-reader-add-panel" hidden><div class="qq-auth-tabs" role="group" aria-label="选择晋江登录方式"><button class="qq-auth-tab active" id="jinjiang-method-scan" type="button" aria-pressed="true">App 扫码登录</button><button class="qq-auth-tab" id="jinjiang-method-token" type="button" aria-pressed="false">手动添加</button></div><div id="jinjiang-scan-panel" class="qq-reader-scan-panel"><button class="outline-button" id="jinjiang-scan-start" type="button">获取二维码</button><img id="jinjiang-qr-image" class="qq-reader-qr-image" alt="晋江 App 登录二维码" hidden><p id="jinjiang-qr-message" class="qq-reader-field-hint" aria-live="polite"></p><button class="text-button" id="jinjiang-scan-cancel" type="button" hidden>取消扫码</button></div><div id="jinjiang-manual-panel" class="jinjiang-manual-panel" hidden><label class="qq-reader-field-label" for="jinjiang-token">Token</label><input id="jinjiang-token" class="qq-reader-cookie" type="password" autocomplete="off" spellcheck="false" placeholder="填写晋江登录 Token"><label class="qq-reader-field-label" for="jinjiang-reader-id">读者编号</label><input id="jinjiang-reader-id" class="qq-reader-cookie" type="text" inputmode="numeric" autocomplete="off" placeholder="readerId"><p class="qq-reader-field-hint">登录凭据仅用于当前机器人的晋江账号，不会在账号列表中回显。</p><div class="qq-auth-actions"><button class="primary-button" id="jinjiang-save" type="button">添加并使用</button></div></div></section></div>`;
           document.body.appendChild(modal);
@@ -2053,7 +2424,9 @@
         const accounts = jinjiang.auth.accounts, editable = jinjiangEditable() && !jinjiang.mutation;
         $('jinjiang-summary').textContent = `${accounts.length} 个账号 · ${accounts.filter((account) => account.enabled !== false).length} 个启用${auth.configured ? '' : ' · 当前未登录'}`;
         $('jinjiang-add').disabled = !editable; $('jinjiang-refresh').disabled = jinjiang.loading || jinjiang.mutation; $('jinjiang-save').disabled = !editable;
-        $('jinjiang-accounts').innerHTML = accounts.map((account) => `<article class="qq-reader-account ${account.selected ? 'is-current' : ''} ${account.enabled === false ? 'is-disabled' : ''}"><div class="qq-reader-account-top"><span class="tag ${account.selected ? 'ok' : account.enabled === false ? 'off' : ''}">${account.selected ? '当前使用' : account.enabled === false ? '已停用' : '已启用'}</span><button class="switch qq-reader-account-switch ${account.enabled !== false ? 'on' : ''}" type="button" data-jinjiang-enable="${esc(account.id)}" aria-label="${account.enabled === false ? '启用' : '停用'}晋江账号" aria-pressed="${account.enabled !== false}" ${editable ? '' : 'disabled'}><span></span></button></div><button class="qq-reader-account-open" type="button" data-jinjiang-open="${esc(account.id)}" aria-expanded="${!jinjiang.adding && String(account.id) === jinjiang.detailId}"><span class="qq-reader-avatar" aria-hidden="true">晋</span><span><strong>${esc(account.nickname || '晋江读者')}</strong><small>读者 ${esc(account.readerId || '待查询')}</small></span><span class="qq-reader-arrow" aria-hidden="true">›</span></button><div class="qq-reader-account-vip"><span>${esc(jinjiangLoginLabel(account))}</span></div></article>`).join('') || '<div class="empty qq-reader-empty">还没有晋江账号，请添加账号。</div>';
+        $('jinjiang-accounts').innerHTML = accounts.map(account => readerAccountCard(account, 'jinjiang',
+          editable, !jinjiang.adding && String(account.id) === jinjiang.detailId)
+        ).join('') || accountGuide('jinjiang');
         $('jinjiang-accounts').querySelectorAll('[data-jinjiang-open]').forEach((button) => button.addEventListener('click', () => {
           leaveQQReader(); closeZLibraryDialog(); void stopJinjiangScan(); clearJinjiangManual();
           jinjiang.modalFocus = {accountId:button.dataset.jinjiangOpen}; jinjiang.restoreFocus = true; jinjiang.adding = false; jinjiang.detailId = button.dataset.jinjiangOpen;
@@ -2335,13 +2708,32 @@
         const accounts = $('stv-accounts'), uid = String(auth?.uid || '');
         if (accounts) {
           let card = accounts.querySelector('.stv-account-card');
-          if (!uid) accounts.replaceChildren();
-          else {
+          if (!uid) {
+            if (!auth || stv.error) accounts.replaceChildren();
+            else if (!accounts.querySelector('.account-guide')) accounts.innerHTML = accountGuide('stv');
+          } else {
             if (!card || card.dataset.uid !== uid) {
               card = document.createElement('article'); card.className = 'stv-account-card'; card.dataset.uid = uid;
-              card.innerHTML = '<button class="stv-card-open" type="button" aria-haspopup="dialog" aria-controls="stv-account-dialog"><span class="stv-card-avatar" aria-hidden="true">STV</span><span class="stv-card-copy"><strong class="stv-card-name"></strong><small class="stv-card-meta"></small></span><span class="stv-card-arrow" aria-hidden="true">›</span></button><p class="stv-card-state"></p>';
+              card.innerHTML = `<button class="stv-card-open" type="button" aria-haspopup="dialog" aria-controls="stv-account-dialog">
+                <span class="book-pet pet-9" aria-hidden="true"></span>
+                <span class="stv-card-copy"><strong class="stv-card-name"></strong><small class="stv-card-meta"></small></span>
+                <span class="stv-card-arrow">个人页 <b aria-hidden="true">›</b></span>
+              </button>
+              <p class="stv-card-state"></p>
+              <div class="stv-shortcuts">
+                <button type="button" data-stv-jump="inventory" aria-haspopup="dialog" aria-controls="stv-account-dialog">
+                  <span class="treasure uc" aria-hidden="true"></span>背包
+                </button>
+                <button type="button" data-stv-jump="reading" aria-haspopup="dialog" aria-controls="stv-account-dialog">
+                  <span class="shelf-icon shelf-stv" aria-hidden="true"></span>阅读与奖励
+                </button>
+              </div>`;
               const button = card.querySelector('.stv-card-open'); button.dataset.stvAccount = uid;
-              button.addEventListener('click', () => openSTVModal('detail', {uid})); accounts.replaceChildren(card);
+              button.addEventListener('click', () => openSTVModal('detail', {uid}));
+              card.querySelectorAll('[data-stv-jump]').forEach(link => {
+                link.addEventListener('click', () => openSTVModal('detail', {node:link}, link.dataset.stvJump));
+              });
+              accounts.replaceChildren(card);
             }
             card.querySelector('.stv-card-name').textContent = auth.username || 'STV 用户'; card.querySelector('.stv-card-meta').textContent = `UID ${uid}`;
             const status = card.querySelector('.stv-card-state');
@@ -2407,14 +2799,17 @@
         if (focus) $(`stv-tab-${tab}`)?.focus();
         renderSTVSavedDetails(); renderSTVReading(stv.auth); scheduleSTVPoll();
       };
-      const openSTVModal = (mode, focus) => {
+      const openSTVModal = (mode, focus, tab = 'profile') => {
         if (!stvVisible() || !stv.auth || !['login','detail'].includes(mode) || (mode === 'detail' && !stv.auth.uid)) return;
         leaveQQReader(); leaveJinjiang(); closeZLibraryDialog(); closeSTVModal(false);
         const modal = $('stv-account-dialog'); if (!modal) return;
         stv.modalGeneration += 1; stv.mode = mode; stv.modalUid = String(stv.auth.uid || ''); stv.modalFocus = focus;
         stv.modalOverflow = document.body.style.overflow; document.body.style.overflow = 'hidden';
         renderSTV(); modal.showModal(); document.addEventListener('keydown', stvModalKeydown, true);
-        if (mode === 'detail') { setSTVTab('profile'); $('stv-tab-profile')?.focus({preventScroll:true}); }
+        if (mode === 'detail') {
+          setSTVTab(tab);
+          $(`stv-tab-${tab}`)?.focus({preventScroll:true});
+        }
         else $('stv-username')?.focus({preventScroll:true});
       };
       const leaveSTV = () => {
@@ -2762,19 +3157,14 @@
       adminChip?.addEventListener('click', (event) => {
         event.stopPropagation(); closeMsgHeadMenu();
         const expanded = adminChip.getAttribute('aria-expanded') === 'true';
-        ['admin-chip', 'msg-rail-admin'].forEach((id) => $(id)?.setAttribute('aria-expanded', String(!expanded)));
+        adminChip.setAttribute('aria-expanded', String(!expanded));
         if (adminPopover) adminPopover.hidden = expanded;
       });
       document.addEventListener('click', (event) => { if (!adminPopover?.contains(event.target)) closeAdminPopover(); });
       document.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape' || !adminPopover || adminPopover.hidden) return;
         event.preventDefault(); closeAdminPopover();
-        [$('admin-chip'), $('msg-rail-admin')].find((trigger) => trigger?.getClientRects().length)?.focus({preventScroll:true});
-      });
-      $('msg-rail-theme')?.addEventListener('click', () => $('theme-toggle')?.click());
-      $('msg-rail-admin')?.addEventListener('click', (event) => {
-        event.stopPropagation(); adminChip?.click();
-        if (event.detail === 0 && adminPopover && !adminPopover.hidden) modalFocusable(adminPopover)[0]?.focus({preventScroll:true});
+        adminChip?.focus({preventScroll:true});
       });
       const changeNovel = async (node) => { if (!snapshot || !snapshot.novels.editable) return toast('数据库未配置，开关不能保存'); const enabled = node.dataset.enabled !== 'true'; node.disabled = true; try { await api('novel-switch', {method:'POST', body:JSON.stringify({key:node.dataset.switch, enabled})}); toast('小说开关已更新'); await load(); } catch (error) { node.disabled = false; if (error.status === 401) showAuthError(error); else toast(error.message); } };
        const changePanEnabled = async (key, node) => { if (!snapshot || !snapshot.pans.editable) return toast('数据库未配置，网盘开关不能保存'); const enabled = node.dataset.enabled !== 'true'; node.disabled = true; try { const result = await api('pan-enable', {method:'POST', body:JSON.stringify({key, enabled})}); toast(result.message || `网盘${enabled ? '已开启' : '已关闭'}`); await load(); } catch (error) { node.disabled = false; if (error.status === 401) showAuthError(error); else toast(error.message); } };
@@ -4107,7 +4497,7 @@
       const avatarHtml = (url, letter, appid = consoleAppid, defer = false) => {
         const firstLetter = Array.from(String(letter || '?'))[0];
         if (!url) return esc(firstLetter);
-        return `<span class="avatar-letter">${esc(firstLetter)}</span>` + avatarImg(url, letter, '', appid, defer);
+        return `<span class="avatar-letter" data-tone="${firstLetter.codePointAt(0) % 4}">${esc(firstLetter)}</span>` + avatarImg(url, letter, '', appid, defer);
       };
       const botProfileForAppid = (appid) => {
         const id = String(appid || '').trim();
@@ -4149,7 +4539,7 @@
         clearMsgNewMessages(); resetComposer(); updateMsgPanSelector(); setMsgSearchOpen(false); syncMsgRecallFilter();
         syncMsgFilterButtons();
         const body = $('msg-body');
-        if (body) { cancelMsgBottomPosition(body, true); body.innerHTML = '<div class="msg-empty">请在左侧选择会话</div>'; }
+        if (body) { cancelMsgBottomPosition(body, true); body.innerHTML = '<div class="msg-empty msg-choose-chat">请在左侧选择会话</div>'; }
         $('msg-head-name').textContent = '请选择会话'; $('msg-head-sub').textContent = '';
         $('msg-head-name').removeAttribute('title'); $('msg-head-sub').removeAttribute('title');
         $('msg-head-name').disabled = true; $('msg-head-name').setAttribute('aria-expanded','false'); $('msg-head-name').removeAttribute('aria-label');
@@ -4159,9 +4549,10 @@
         if (next && !$('page-messages')?.hidden) void loadMsgChats(true);
       };
       const showBotPicker = (message = '') => {
+        closeMobileMenu();
         setMessagesWorkspace(false);
         document.querySelector('.shell')?.classList.add('bot-picker-open');
-        $('console-sidebar').hidden = true; $('console-workspace').hidden = true; $('bot-picker').hidden = false;
+        $('console-dock').hidden = true; $('console-workspace').hidden = true; $('bot-picker').hidden = false;
         $('bot-picker-error').textContent = message; $('bot-picker-error').hidden = !message;
         document.title = '选择机器人 · 馒头控制台';
         $('updated').textContent = '--';
@@ -4169,7 +4560,7 @@
       const setConsoleEntryBusy = (busy) => {
         if (busy) $('console-workspace').setAttribute('aria-busy', 'true');
         else $('console-workspace').removeAttribute('aria-busy');
-        document.querySelector('#console-sidebar .studio-nav')?.toggleAttribute('inert', busy);
+        $('console-dock')?.toggleAttribute('inert', busy);
       };
       const exitBotConsole = (push = true) => {
         $('account-delete-dialog')?.close();
@@ -4201,7 +4592,8 @@
         clearTimeout(toastTimer); $('toast').classList.remove('show'); $('toast').textContent = '';
         if ($('toast').parentElement !== document.body) document.body.appendChild($('toast'));
         document.querySelectorAll('#console-workspace input,#console-workspace textarea,#qq-reader-account-dialog input,#jinjiang-account-dialog input').forEach((node) => { node.value = ''; });
-        for (const id of ['pan-grid','basic-config-editor','zlibrary-registration-config-editor','qq-reader-api-config-editor','database-config-editor']) if ($(id)) $(id).replaceChildren();
+        closeRobotDialog();
+        for (const id of ['pan-grid','basic-config-editor','qq-reader-api-config-editor','database-config-editor']) if ($(id)) $(id).replaceChildren();
         showNotice(''); showBotPicker(); renderBotProfiles();
         document.querySelectorAll('[data-page]').forEach((node) => { node.hidden = true; });
         for (const url of browserMediaObjectUrls.values()) { try { URL.revokeObjectURL(url); } catch (_) {} }
@@ -4238,7 +4630,7 @@
           $('updated').textContent = '正在加载…';
           showNotice('');
           setConsoleEntryBusy(true);
-          $('bot-picker').hidden = true; $('console-sidebar').hidden = false; $('console-workspace').hidden = false;
+          $('bot-picker').hidden = true; $('console-dock').hidden = false; $('console-workspace').hidden = false;
           document.querySelector('.shell')?.classList.remove('bot-picker-open');
           document.title = `${window.msgBotProfile.username || '机器人'} · 馒头控制台`;
           $('page-title').tabIndex = -1; $('page-title').focus({preventScroll:true});
@@ -4275,7 +4667,7 @@
           const available = /^\d{4,32}$/.test(profile.appid);
           const status = consoleEntering && profile.appid === consoleAppid ? '正在进入…' : !available ? '等待认证' : botPickerStatusLabel(profile);
           const stats = profile.stats || {};
-          return `<button type="button" class="bot-selector-item" data-bot-select="${esc(profile.key)}" data-bot-unavailable="${!available}" aria-label="进入${esc(name)}控制台${profile.appid ? '，AppID ' + esc(profile.appid) : ''}" title="${esc(profile.appid ? 'AppID：' + profile.appid : '等待机器人认证')}" ${consoleEntering || !available ? 'disabled' : ''}><span class="bot-selector-avatar">${avatarHtml(profile.avatar, name, profile.appid)}</span><span class="bot-selector-copy"><span class="bot-selector-title"><strong>${esc(name)}</strong></span><small><span class="bot-selector-status ${profile.status === 'running' ? 'is-running' : ''}">${esc(status)}</span></small></span><span class="bot-selector-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4 6 6-6 6"/></svg></span><span class="bot-selector-stats"><span class="bot-selector-stat"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="6" r="2.5"/><path d="M2.5 16v-2a5 5 0 0 1 10 0v2h-10Zm11-12a2.5 2.5 0 0 1 0 5m1 2a4 4 0 0 1 3 4v1h-2"/></svg><span>已记录群聊</span><strong data-bot-stat="groups">${esc(botStatValue(stats.group_count))}</strong></span><span class="bot-selector-stat"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="6" r="3"/><path d="M4 17v-2a6 6 0 0 1 12 0v2"/></svg><span>已记录用户</span><strong data-bot-stat="users">${esc(botStatValue(stats.user_count))}</strong></span></span></button>`;
+          return `<button type="button" class="bot-selector-item" data-bot-select="${esc(profile.key)}" data-bot-unavailable="${!available}" aria-label="进入${esc(name)}控制台${profile.appid ? '，AppID ' + esc(profile.appid) : ''}" title="${esc(profile.appid ? 'AppID：' + profile.appid : '等待机器人认证')}" ${consoleEntering || !available ? 'disabled' : ''}><span class="bot-selector-avatar">${avatarHtml(profile.avatar, name, profile.appid)}</span><span class="bot-selector-copy"><span class="bot-selector-title"><strong>${esc(name)}</strong></span><small><span class="bot-selector-status ${profile.status === 'running' ? 'is-running' : ''}">${esc(status)}</span>${available ? `<span class="bot-selector-id">AppID ${esc(profile.appid)}</span>` : ''}</small></span><span class="bot-selector-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4 6 6-6 6"/></svg></span><span class="bot-selector-stats"><span class="bot-selector-stat"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="6" r="2.5"/><path d="M2.5 16v-2a5 5 0 0 1 10 0v2h-10Zm11-12a2.5 2.5 0 0 1 0 5m1 2a4 4 0 0 1 3 4v1h-2"/></svg><span>已记录群聊</span><strong data-bot-stat="groups">${esc(botStatValue(stats.group_count))}</strong></span><span class="bot-selector-stat"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="6" r="3"/><path d="M4 17v-2a6 6 0 0 1 12 0v2"/></svg><span>已记录用户</span><strong data-bot-stat="users">${esc(botStatValue(stats.user_count))}</strong></span></span></button>`;
         }).join('') || '<span class="bot-selector-empty">暂无已加载机器人</span>';
         host.querySelectorAll('[data-bot-select]').forEach((button) => button.addEventListener('click', () => {
           const profile = profiles.find((item) => item.key === button.dataset.botSelect);
@@ -4290,7 +4682,7 @@
         if (!consoleAppid || String(data.appid || '') !== consoleAppid) return;
         switchMsgBotScope(consoleAppid);
         window.msgBotProfile = {...data, id, username:name, avatar};
-        document.querySelectorAll('[data-bot-name]').forEach((node) => { node.textContent = name; });
+        document.querySelectorAll('[data-bot-name]').forEach((node) => { node.textContent = name; node.title = name; });
         document.querySelectorAll('[data-bot-id]').forEach((node) => { node.textContent = id || '由适配器提供'; });
         document.querySelectorAll('[data-bot-status]').forEach((node) => {
           node.textContent = botStatusLabel(data.status);
@@ -4374,7 +4766,10 @@
             const data = await api('bot-profile?summary=1', {signal:controller.signal});
             applyBotProfiles(normalizedBotProfiles(data), true);
             botProfileLoadedAt = Date.now();
-            if (data.version) $('console-version').textContent = `v${data.version}`;
+            if (data.version) {
+              $('console-version').textContent = `v${data.version}`;
+              $('console-version').hidden = false;
+            }
             if ($('popover-logout')) $('popover-logout').hidden = false;
             if (window.msgBotProfiles?.length) void loadBotProfileDetails();
           } catch (error) {
@@ -5563,7 +5958,7 @@
               mutes:new Map(), muteRequestAt:0});
             resetComposer(); updateMsgPanSelector(); syncMsgRecallFilter();
             const body = $('msg-body'); cancelMsgBottomPosition(body, true); body.classList.remove('msg-positioning');
-            body.innerHTML = '<div class="msg-empty">请在左侧选择会话</div>';
+            body.innerHTML = '<div class="msg-empty msg-choose-chat">请在左侧选择会话</div>';
             $('msg-head-name').textContent = '请选择会话'; $('msg-head-name').dataset.chatKey = ''; $('msg-head-name').classList.remove('admin');
             $('msg-head-sub').textContent = ''; $('msg-head-name').removeAttribute('title'); $('msg-head-sub').removeAttribute('title');
             $('msg-head-name').disabled = true; $('msg-head-name').setAttribute('aria-expanded','false'); $('msg-head-name').removeAttribute('aria-label');

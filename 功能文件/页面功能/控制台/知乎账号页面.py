@@ -1,26 +1,26 @@
 """知乎账号的控制台分区；凭据仅进入受保护的登录请求。"""
 
 知乎账号页签 = r"""
-              <button id="bot-tab-zhihu" type="button" role="tab" aria-selected="false" aria-controls="bot-panel-zhihu" tabindex="-1">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 5h7M7 3v7m-4 0h9M7 10c0 6-1 8-4 10m4-7 5 5m3-13h6v14h-6z"/></svg>知乎
+              <button id="bot-tab-zhihu" title="知乎" aria-label="知乎" type="button" aria-current="false" aria-controls="bot-panel-zhihu">
+                  <span aria-hidden="true" class="shelf-icon shelf-zhihu"></span>知乎
               </button>
 """
 
 知乎账号分区 = r"""
-            <section id="bot-panel-zhihu" class="studio-bot-panel" role="tabpanel" aria-labelledby="bot-tab-zhihu" tabindex="0" hidden>
+            <section id="bot-panel-zhihu" class="studio-bot-panel" role="region" aria-labelledby="bot-tab-zhihu" tabindex="0" hidden>
               <section class="studio-account-section" aria-labelledby="zhihu-section-title">
-                <header class="studio-service-head"><div><h3 id="zhihu-section-title">知乎账号</h3><p>支持手机号验证码和账号密码登录。</p></div></header>
+                <header class="studio-service-head account-cover"><div><h2 id="zhihu-section-title">知乎账号</h2><p>管理登录状态和会员资料。</p></div></header>
                 <div class="studio-panel-body">
                   <div class="qq-reader-toolbar"><span id="zhihu-summary" role="status" aria-live="polite">选择知乎分区后读取账号。</span><button id="zhihu-login-open" class="outline-button" type="button">添加账号</button></div>
                   <div id="zhihu-account" class="qq-reader-accounts zhihu-account"></div>
                   <p id="zhihu-account-status" class="config-message" role="status" aria-live="polite"></p>
                 </div>
               </section>
-              <dialog id="zhihu-account-dialog" class="qq-reader-modal zhihu-profile-modal" aria-labelledby="zhihu-account-title" aria-modal="true" tabindex="-1">
+              <dialog id="zhihu-account-dialog" class="qq-reader-modal reader-dialog zhihu-profile-modal" aria-labelledby="zhihu-account-title" aria-modal="true" tabindex="-1">
                 <header class="qq-reader-modal-head"><h3 id="zhihu-account-title">知乎账号详情</h3><button id="zhihu-account-close" class="qq-reader-modal-close" type="button" aria-label="关闭知乎账号详情">×</button></header>
                 <div class="qq-reader-modal-body"><section id="zhihu-account-detail" class="qq-reader-detail"></section></div>
               </dialog>
-              <dialog id="zhihu-login-dialog" class="qq-reader-modal zhihu-modal" aria-labelledby="zhihu-login-title" aria-modal="true" tabindex="-1">
+              <dialog id="zhihu-login-dialog" class="qq-reader-modal reader-dialog zhihu-modal" aria-labelledby="zhihu-login-title" aria-modal="true" tabindex="-1">
                 <header class="qq-reader-modal-head"><h3 id="zhihu-login-title">登录知乎账号</h3><button id="zhihu-login-close" class="qq-reader-modal-close" type="button" aria-label="关闭知乎登录窗口">×</button></header>
                 <div class="qq-reader-modal-body">
                   <p id="zhihu-relogin-target" class="qq-reader-field-hint" hidden></p>
@@ -168,7 +168,7 @@
         $('zhihu-login-open').textContent = configured ? '重新登录' : '添加账号';
         const selected = enabled && auth.auth_status === 'valid';
         const label = !enabled ? '已停用' : auth.auth_status === 'invalid' ? '登录已失效' : selected ? '当前使用' : '已启用';
-        $('zhihu-account').innerHTML = configured ? `<article class="qq-reader-account ${selected ? 'is-current' : ''} ${enabled ? '' : 'is-disabled'}"><div class="qq-reader-account-top"><span class="tag ${selected ? 'ok' : !enabled || auth.auth_status === 'invalid' ? 'off' : ''}">${esc(label)}</span><button id="zhihu-account-enable" class="switch qq-reader-account-switch ${enabled ? 'on' : ''}" type="button" aria-label="${enabled ? '停用' : '启用'}${esc(auth.username || '知乎账号')}" aria-pressed="${enabled}" ${editable && !zhihuState.pending ? '' : 'disabled'}><span></span></button></div><button id="zhihu-account-open" class="qq-reader-account-open" type="button" aria-haspopup="dialog" aria-controls="zhihu-account-dialog" aria-expanded="${opened}" ${zhihuState.pending ? 'disabled' : ''}>${zhihuAvatarHtml(auth)}<span><strong>${esc(auth.username || '知乎账号')}</strong><small>${esc(auth.user_id || auth.uid || '待确认')}</small></span><span class="qq-reader-arrow" aria-hidden="true">›</span></button><div class="qq-reader-account-vip"><span class="${vip.current && vip.isVip === true ? 'is-vip' : ''}">${esc(vip.label + (vip.historical ? '（上次查询）' : ''))}</span><small>到期 ${esc(vip.expires || '未返回')}</small>${auth.auth_status === 'invalid' && editable ? `<button id="zhihu-card-relogin" class="outline-button" type="button" ${zhihuState.pending ? 'disabled' : ''}>重新登录</button>` : ''}</div></article>` : '<div class="empty qq-reader-empty">还没有知乎账号，请添加账号。</div>';
+        $('zhihu-account').innerHTML = configured ? `<article class="qq-reader-account ${selected ? 'is-current' : ''} ${enabled ? '' : 'is-disabled'}"><div class="qq-reader-account-top"><span aria-hidden="true" class="book-pet pet-10"></span><span class="tag ${selected ? 'ok' : !enabled || auth.auth_status === 'invalid' ? 'off' : ''}">${esc(label)}</span><button id="zhihu-account-enable" class="switch qq-reader-account-switch ${enabled ? 'on' : ''}" type="button" aria-label="${enabled ? '停用' : '启用'}${esc(auth.username || '知乎账号')}" aria-pressed="${enabled}" ${editable && !zhihuState.pending ? '' : 'disabled'}><span></span></button></div><button id="zhihu-account-open" class="qq-reader-account-open" type="button" aria-haspopup="dialog" aria-controls="zhihu-account-dialog" aria-expanded="${opened}" ${zhihuState.pending ? 'disabled' : ''}>${zhihuAvatarHtml(auth)}<span><strong>${esc(auth.username || '知乎账号')}</strong><small>账号 ${esc(auth.user_id || auth.uid || '待确认')}</small></span><span class="qq-reader-arrow">详情 <b aria-hidden="true">›</b></span></button><div class="qq-reader-account-vip"><span class="${vip.current && vip.isVip === true ? 'is-vip' : ''}">${esc(vip.label + (vip.historical ? '（上次查询）' : ''))}</span><small>到期 ${esc(vip.expires || '未返回')}</small>${auth.auth_status === 'invalid' && editable ? `<button id="zhihu-card-relogin" class="outline-button" type="button" ${zhihuState.pending ? 'disabled' : ''}>重新登录</button>` : ''}</div></article>` : accountGuide('zhihu');
         $('zhihu-account-open')?.addEventListener('click', (event) => openZhihuDetail(event.currentTarget));
         $('zhihu-account-enable')?.addEventListener('click', () => void mutateZhihu('enable', !enabled));
         $('zhihu-card-relogin')?.addEventListener('click', (event) => openZhihuLogin(true, event.currentTarget));

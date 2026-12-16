@@ -3,10 +3,12 @@
 页面结构、样式和脚本分别维护，后端只负责把模板作为 HTML 响应返回。
 """
 
+from ..公共样式.新版外观样式 import 新版外观样式
+from .总览外观 import 总览外观
 from .业务管理.业务工作台 import 业务页面
 from .业务管理.业务工作台样式 import 业务样式
 from .业务管理.业务工作台脚本 import 业务脚本
-from .工作台框架 import 工作台侧栏, 工作台总览, 机器人选择
+from .工作台框架 import 工作台标志, 主题图标, 机器人入口, 工作台导航, 工作台总览, 机器人选择
 from .工作台样式 import 工作台样式
 from .帮助网页样式 import 控制台样式
 from .消息记录皮肤 import 消息记录皮肤
@@ -20,7 +22,7 @@ from .帮助网页脚本 import 控制台脚本
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f4efe4">
+  <meta name="theme-color" content="#f2f6fd">
   <title>馒头控制台</title>
   <script>
     (() => {
@@ -31,7 +33,7 @@ from .帮助网页脚本 import 控制台脚本
       document.documentElement.dataset.themePreference = preference;
       document.documentElement.dataset.theme = preference;
       const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.content = preference === 'dark' ? '#141310' : '#f4efe4';
+      if (meta) meta.content = preference === 'dark' ? '#0d1528' : '#f2f6fd';
     })();
   </script>
   <style>"""
@@ -43,14 +45,16 @@ from .帮助网页脚本 import 控制台脚本
   <svg class="msg-svg-defs" aria-hidden="true" focusable="false"><defs><linearGradient id="msg-document-fill" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#3ba2ff"/><stop offset=".55" stop-color="#168bff"/><stop offset="1" stop-color="#0075ff"/></linearGradient><symbol id="msg-document-symbol" viewBox="0 0 42 50"><path fill="url(#msg-document-fill)" d="M6 0h21l15 15v30a5 5 0 0 1-5 5H6a5 5 0 0 1-5-5V5a5 5 0 0 1 5-5Z"/><path fill="var(--msg-document-fold, #0878ee)" d="m27 0 15 15H31a4 4 0 0 1-4-4Z"/><path fill="none" stroke="var(--msg-document-lines, #e6f6ff)" stroke-width="3" stroke-linecap="round" d="M12 22h17M12 29h17M12 36h10"/></symbol></defs></svg>
   <div class="shell bot-picker-open">
     <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M9 10c-3-3 3-4 0-7m7 7c-3-3 3-4 0-7m7 7c-3-3 3-4 0-7"/><path d="M5 24a11 11 0 0 1 22 0c0 4-22 4-22 0Z"/></svg></div>
-        <div class="studio-brand-copy"><strong class="studio-brand-title">馒头运营工作台</strong><span class="version-badge" id="console-version" hidden></span></div>
+      <div class="studio-brand">
+        """ + 工作台标志 + """
+        <span class="version-badge" id="console-version" hidden></span>
       </div>
+""" + 工作台导航 + """
       <div class="top-actions">
-        <div class="theme-control"><button id="theme-toggle" class="theme-toggle-button" type="button" aria-label="切换到深色模式" title="切换到深色模式" aria-pressed="false"><span class="theme-control-icon" aria-hidden="true">☾</span></button></div>
+""" + 机器人入口 + """
+        <div class="theme-control"><button id="theme-toggle" class="theme-toggle-button" type="button" aria-label="切换到深色模式" title="切换到深色模式" aria-pressed="false">""" + 主题图标 + """</button></div>
         <div class="admin-menu">
-          <button class="admin-chip" id="admin-chip" type="button" aria-expanded="false" aria-controls="admin-popover"><span class="admin-avatar" id="admin-avatar">管</span><span id="admin-name">管理员</span><span class="admin-chevron" aria-hidden="true">⌄</span></button>
+          <button class="admin-chip" id="admin-chip" type="button" aria-expanded="false" aria-controls="admin-popover"><span class="admin-avatar" id="admin-avatar">管</span><span id="admin-name">管理员</span><span class="admin-chevron" aria-hidden="true"></span></button>
           <div class="admin-popover" id="admin-popover" hidden>
             <strong id="admin-popover-name">管理员</strong>
             <small id="admin-popover-role">控制台管理员 · 当前会话</small>
@@ -60,7 +64,6 @@ from .帮助网页脚本 import 控制台脚本
         </div>
       </div>
     </header>
-""" + 工作台侧栏 + """
     <main class="main">
 """ + 机器人选择 + """
       <div class="content" id="console-workspace" hidden>
@@ -68,6 +71,7 @@ from .帮助网页脚本 import 控制台脚本
         <div id="notice" class="notice"></div>
 """ + 工作台总览 + 业务页面 + 系统页面 + """
         <section id="page-messages" class="page-view" data-page="messages" hidden>
+          <h1 class="sr-only">消息记录</h1>
           <div class="msg-shell" id="msg-shell">
             <div class="msg-panel chat-list-panel" id="msg-chat-list-panel">
               <button class="msg-panel-toggle msg-list-collapse" id="msg-list-collapse" type="button" aria-expanded="true" aria-label="收起会话列表" title="收起会话列表">‹</button>
@@ -93,6 +97,7 @@ from .帮助网页脚本 import 控制台脚本
             </div>
             <div class="msg-panel msg-work">
               <div class="msg-head">
+                <span class="studio-item-art art-messages msg-seal" aria-hidden="true"></span>
                 <button class="msg-mobile-back" id="msg-mobile-back" type="button" hidden aria-label="返回会话列表" title="返回会话列表"><span aria-hidden="true">‹</span></button>
                 <div style="min-width:0">
                   <button class="msg-head-name" id="msg-head-name" type="button" disabled aria-haspopup="dialog" aria-expanded="false" aria-controls="msg-group-settings">选择一个会话</button>
@@ -109,7 +114,7 @@ from .帮助网页脚本 import 控制台脚本
               </div>
               <div class="msg-multi-bar" id="msg-multi-bar" hidden><span id="msg-multi-count">已选 0 条</span><button class="msg-btn primary" id="msg-multi-recall" type="button">撤回选中</button><button class="msg-btn" id="msg-multi-cancel" type="button">取消</button></div>
                <div class="msg-body-wrap" id="msg-body-wrap">
-                 <div class="msg-body" id="msg-body" tabindex="-1"><div class="msg-empty">从左侧选择会话开始查看</div></div>
+                 <div class="msg-body" id="msg-body" tabindex="-1"><div class="msg-empty msg-choose-chat">从左侧选择会话开始查看</div></div>
                  <div class="msg-scroll-date" id="msg-scroll-date" aria-hidden="true"></div>
                  <button class="msg-new-messages" id="msg-new-messages" type="button" hidden title="回到底部" aria-label="回到底部" aria-controls="msg-body"><span class="msg-new-messages-dot" aria-hidden="true" hidden></span><span id="msg-new-messages-label">回到底部</span><span class="msg-new-messages-arrow" aria-hidden="true">↓</span></button>
               </div>
@@ -206,15 +211,15 @@ from .帮助网页脚本 import 控制台脚本
                         <div id="msg-group-grid"></div>
                         <div id="msg-group-grid-status" role="status"></div>
                       </div>
-                      <h4>资料管理</h4>
+                      <h4><span class="studio-item-art art-settings" aria-hidden="true"></span>资料管理</h4>
                       <div class="mg-card">
                         <button type="button" class="mg-row" data-group-page="profile">群资料设置</button>
                         <button type="button" class="mg-row" id="msg-remark" aria-haspopup="dialog" aria-controls="msg-remark-modal" disabled>群聊备注<span id="msg-group-remark-preview"></span></button>
                         <button type="button" class="mg-row" id="msg-refresh-info">刷新群信息</button>
                       </div>
-                      <h4>群公告</h4>
+                      <h4><span class="studio-item-art art-messages" aria-hidden="true"></span>群公告</h4>
                       <div class="mg-card"><button type="button" class="mg-row" id="msg-group-announces-open" aria-haspopup="dialog" aria-controls="msg-group-announces" aria-label="查看群公告"><span id="msg-group-announcement-preview">查看群公告</span></button></div>
-                      <h4>群聊管理</h4>
+                      <h4><span class="studio-item-art art-bot" aria-hidden="true"></span>群聊管理</h4>
                       <div class="mg-card">
                         <label class="msg-pan-account-control" id="msg-pan-account-wrap" hidden><span>网盘账号</span><select id="msg-pan-account-select" aria-label="选择当前群的网盘账号" disabled><option value="">读取中</option></select></label>
                         <label class="mg-row" for="msg-group-ad-enabled">广告拦截<input id="msg-group-ad-enabled" type="checkbox" role="switch" disabled></label>
@@ -223,9 +228,9 @@ from .帮助网页脚本 import 控制台脚本
                         <button type="button" class="mg-row" data-group-page="permissions">机器人权限</button>
                       </div>
                       <div class="msg-group-status" id="msg-group-home-status" role="status"></div>
-                      <h4>开放设置</h4>
+                      <h4><span class="studio-item-art art-help" aria-hidden="true"></span>开放设置</h4>
                       <div class="mg-card"><button type="button" class="mg-row" data-group-page="approval">加群自动审批</button></div>
-                      <h4>聊天记录</h4>
+                      <h4><span class="studio-item-art art-novels" aria-hidden="true"></span>聊天记录</h4>
                       <div class="mg-card">
                         <button type="button" class="mg-row" id="msg-group-reload">刷新会话</button>
                         <button type="button" class="mg-row" id="msg-group-clear" aria-haspopup="dialog">删除聊天记录</button>
@@ -371,7 +376,9 @@ def 渲染控制台页面() -> str:
         _控制台页面缓存 = (
             页面头部前缀
             + 控制台样式
+            + 新版外观样式
             + 工作台样式
+            + 总览外观
             + 业务样式
             + 系统样式
             + 消息记录皮肤

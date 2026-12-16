@@ -1,5 +1,4 @@
 const bridge = window.AstrBotPluginView;
-const mount = document.getElementById('mantou-plugin-page');
 
 const copyAttributes = (target, source) => {
   for (const attribute of [...target.attributes]) target.removeAttribute(attribute.name);
@@ -47,7 +46,12 @@ const showLoadError = (text) => {
   const message = document.createElement('main');
   message.id = 'mantou-plugin-page';
   message.setAttribute('aria-live', 'polite');
-  message.style.cssText = 'font:16px system-ui;padding:2rem;color:#34413b';
+  if (!document.head.querySelector('link[href="./loading.css"]')) {
+    const style = document.createElement('link');
+    style.rel = 'stylesheet';
+    style.href = './loading.css';
+    document.head.appendChild(style);
+  }
   message.textContent = text;
   document.body.replaceChildren(message);
 };
@@ -69,6 +73,7 @@ if (!bridge) {
     const themePreference = themeData?.theme === 'dark' || themeData?.theme === 'light'
       ? themeData.theme
       : null;
+    document.documentElement.dataset.theme = themePreference || window.__MANTOU_HOST_THEME__;
     window.__MANTOU_THEME_PREFERENCE__ = themePreference;
     window.__MANTOU_THEME_OVERRIDE__ = Boolean(themePreference);
     window.__MANTOU_SAVE_THEME__ = async (theme) => {
