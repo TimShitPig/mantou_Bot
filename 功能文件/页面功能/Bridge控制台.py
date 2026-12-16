@@ -7,6 +7,7 @@ import codecs
 import hashlib
 from http.cookies import SimpleCookie
 import importlib
+import json
 import logging
 from pathlib import Path
 import secrets
@@ -164,8 +165,12 @@ def _客户端() -> ClientSession:
     return _CLIENT
 
 
-async def _读取JSON响应(响应: Any) -> Any:
+async def _读取JSON响应(响应: Any, *, 消息查询: bool = False) -> Any:
     try:
+        if 消息查询 and 响应.status == 200:
+            正文 = await 响应.read()
+            if len(正文) >= 256 * 1024:
+                return await 帮助网页.后端._控制台线程执行(json.loads, 正文)
         return await 响应.json(content_type=None)
     except (ValueError, UnicodeDecodeError):
         return {"ok": False, "error": "服务器返回格式错误"}
@@ -257,7 +262,11 @@ async def _调用旧API(
 
     try:
         async with _客户端().request(method, url, **request_kwargs) as response:
-            body = await _读取JSON响应(response)
+            body = await _读取JSON响应(response, 消息查询=path in {"/api/message/chats", "/api/message/history"})
+            if path == "/api/message/chats" and response.status == 200 and isinstance(body, dict):
+                标识 = response.headers.get("X-Mantou-Snapshot")
+                if 标识:
+                    body["snapshot_tag"] = 标识
             if path == "/api/login" and method == "POST" and response.status < 400:
                 cookie_header = response.headers.get("Set-Cookie", "")
                 parsed = SimpleCookie()

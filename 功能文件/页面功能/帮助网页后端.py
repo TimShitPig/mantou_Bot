@@ -21,7 +21,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import (
@@ -108,9 +108,19 @@ _控制台执行器锁 = globals().get("_控制台执行器锁") or threading.Lo
 消息列表缓存最大条目 = 64
 消息列表缓存字节上限 = 16 * 1024 * 1024
 _列表键 = tuple[str, str, int, int, str]
-# 重载时丢弃旧版可变字典及旧作用域快照，只缓存已编码的列表正文。
-消息列表缓存: dict[_列表键, tuple[float, bytes]] = {}
-消息查询任务: dict[tuple[Any, ...], asyncio.Task[bytes | None]] = {}
+_查询类型 = TypeVar("_查询类型")
+
+
+@dataclass(frozen=True)
+class _列表快照:
+    时间: float
+    正文: bytes
+    标识: str
+
+
+# 热重载丢弃旧快照。标识仅覆盖本次已编码的会话列表，不能作为消息历史的缓存版本。
+消息列表缓存: dict[_列表键, _列表快照] = {}
+消息查询任务: dict[tuple[Any, ...], asyncio.Task[Any]] = {}
 
 
 def _清理旧消息列表昵称任务() -> None:
@@ -327,10 +337,10 @@ def _编码消息响应(结果: dict[str, Any], appid: str) -> bytes:
         raise ValueError("消息查询作用域不一致")
     内容 = {"ok": True, **结果}
     try:
-        return json.dumps(内容, ensure_ascii=False).encode("utf-8")
+        return json.dumps(内容, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     except UnicodeEncodeError:
         # 兼容历史预览中的孤立代理字符，沿用 JSON 转义，不丢弃字符。
-        return json.dumps(内容).encode("ascii")
+        return json.dumps(内容, separators=(",", ":")).encode("ascii")
 
 
 def _消息响应(正文: bytes, appid: str) -> web.Response:
@@ -345,8 +355,8 @@ def _消息响应(正文: bytes, appid: str) -> web.Response:
 
 
 def _合并消息查询(
-    键: tuple[Any, ...], 查询: Callable[[], Coroutine[Any, Any, bytes | None]],
-) -> asyncio.Task[bytes | None]:
+    键: tuple[Any, ...], 查询: Callable[[], Coroutine[Any, Any, _查询类型]],
+) -> asyncio.Task[_查询类型]:
     """只合并同一代、同一作用域的在途查询；取消单个请求不影响其他等待者。"""
     任务 = 消息查询任务.get(键)
     if 任务 is not None and not 任务.done():
@@ -366,26 +376,27 @@ def _合并消息查询(
     return 任务
 
 
-async def _刷新消息列表(键: _列表键, 版本: int) -> bytes:
+async def _刷新消息列表(键: _列表键, 版本: int) -> _列表快照:
     from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
-    def 查询() -> bytes:
-        return _编码消息响应(消息记录.获取聊天列表(*键), 键[-1])
+    def 查询() -> _列表快照:
+        正文 = _编码消息响应(消息记录.获取聊天列表(*键), 键[-1])
+        标识 = hashlib.sha256(正文).hexdigest() if 键[:4] == ("snapshot", "", 1, 0) else ""
+        return _列表快照(time.monotonic(), 正文, 标识)
 
-    正文 = await _控制台线程执行(查询)
+    快照 = await _控制台线程执行(查询)
     if 版本 != 消息列表缓存版本:
-        return 正文
+        return 快照
     # 按写入顺序淘汰。超大列表仍完整返回，但不挤掉其他机器人的缓存。
     消息列表缓存.pop(键, None)
-    if len(正文) <= 消息列表缓存字节上限:
-        总大小 = len(正文) + sum(len(数据) for _, 数据 in 消息列表缓存.values())
+    if len(快照.正文) <= 消息列表缓存字节上限:
+        总大小 = len(快照.正文) + sum(len(项.正文) for 项 in 消息列表缓存.values())
         while 消息列表缓存 and (
             len(消息列表缓存) >= 消息列表缓存最大条目 or 总大小 > 消息列表缓存字节上限
         ):
-            _, 旧正文 = 消息列表缓存.pop(next(iter(消息列表缓存)))
-            总大小 -= len(旧正文)
-        消息列表缓存[键] = (time.monotonic(), 正文)
-    return 正文
+            总大小 -= len(消息列表缓存.pop(next(iter(消息列表缓存))).正文)
+        消息列表缓存[键] = 快照
+    return 快照
 
 
 插件配置字段定义: dict[str, dict[str, Any]] = {
@@ -4912,17 +4923,23 @@ async def _处理消息聊天列表(request: web.Request) -> web.Response:
     if not re.fullmatch(r"[0-9]{4,32}", appid):
         return _控制台错误(400, "会话参数无效")
     缓存键 = (过滤, 搜索, max(1, 页码), 每页, appid)
-    缓存项 = 消息列表缓存.get(缓存键)
-    if 缓存项 and time.monotonic() - 缓存项[0] < 消息列表缓存秒数:
-        return _消息响应(缓存项[1], appid)
+    已有标识 = (数据 or {}).get("snapshot_tag")
+    if not isinstance(已有标识, str) or not re.fullmatch(r"[0-9a-f]{64}", 已有标识):
+        已有标识 = ""
+    快照 = 消息列表缓存.get(缓存键)
     try:
-        版本 = 消息列表缓存版本
-        任务 = _合并消息查询(("列表", 版本, 缓存键), lambda: _刷新消息列表(缓存键, 版本))
-        # 已有列表先响应，过期只发起一次后台刷新；首次读取才等待。
-        正文 = 缓存项[1] if 缓存项 else await asyncio.shield(任务)
-        if 正文 is None:
-            return _控制台错误(500, "消息列表暂时不可用")
-        return _消息响应(正文, appid)
+        if 快照 is None or time.monotonic() - 快照.时间 >= 消息列表缓存秒数:
+            版本 = 消息列表缓存版本
+            任务 = _合并消息查询(("列表", 版本, 缓存键), lambda: _刷新消息列表(缓存键, 版本))
+            # 首屏可沿用缓存并后台校准。已有列表的条件查询必须等新快照，不能凭过期结果判定未变化。
+            if 快照 is None or 已有标识:
+                快照 = await asyncio.shield(任务)
+        if 快照.标识 and 快照.标识 == 已有标识:
+            return _消息响应(_编码消息响应({"appid": appid, "unchanged": True}, appid), appid)
+        响应 = _消息响应(快照.正文, appid)
+        if 快照.标识:
+            响应.headers["X-Mantou-Snapshot"] = 快照.标识
+        return 响应
     except Exception as exc:
         logger.warning("帮助控制台消息列表读取失败：错误类型=%s", type(exc).__name__)
         return _控制台错误(500, "消息列表暂时不可用")

@@ -24,7 +24,7 @@
     });
   };
 
-  window.fetch = async (input, init = {}) => {
+  const dispatch = async (input, init = {}, decoded = false) => {
     let url;
     try { url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, location.href); }
     catch (_) { return nativeFetch(input, init); }
@@ -91,7 +91,12 @@
       const result = await wait(bridge.apiPost('console/dispatch', envelope));
       if (signal?.aborted) throw abortError();
       const received = unwrap(result);
-      return asResponse(received?.http_status, received?.body);
+      const status = received?.http_status;
+      // 消息快照和历史已由 Bridge 解码。仅内部读取路径可直接消费对象，普通 fetch 仍返回标准 Response。
+      if (decoded && status === 200 && received?.body && typeof received.body === 'object') {
+        return {ok:true, status, json:async () => received.body};
+      }
+      return asResponse(status, received?.body);
     } catch (error) {
       // 附件上传失败时尚未提交消息，允许手动重试。调用方主动取消仍按取消处理。
       const uploadFailed = !dispatchStarted && method === 'POST'
@@ -110,4 +115,6 @@
       signal?.removeEventListener('abort', onAbort);
     }
   };
+  window.fetch = (input, init) => dispatch(input, init);
+  window.__MANTOU_MESSAGE_JSON__ = (input, init) => dispatch(input, init, true);
 })();

@@ -1417,7 +1417,9 @@ def _规范会话标识(会话: str, 类型: str) -> str:
 
 
 def _会话作用域键(会话标识: str, 类型: str, appid: str = "") -> str:
-    return json.dumps([str(appid or "").strip(), str(类型 or "group").strip(), str(会话标识 or "").strip()], ensure_ascii=False, separators=(",", ":"))
+    # 与紧凑 JSON 数组保持逐字节一致，批量列表不必为每个身份重复构造 JSONEncoder。
+    编码 = json.encoder.encode_basestring
+    return f'[{编码(str(appid or "").strip())},{编码(str(类型 or "group").strip())},{编码(str(会话标识 or "").strip())}]'
 
 
 def _读取作用域会话缓存(会话标识: str, 类型: str, appid: str = "") -> dict[str, Any]:
@@ -3190,7 +3192,10 @@ def _更新消息提及资料(
 
 def _替换消息提及名称(文本: Any, 记录: dict[str, Any], 会话标识: str) -> str:
     """优先使用该条消息自身的 mentions，缓存回退仅接受同 AppID 资料。"""
-    原文 = re.sub(r"@+(?=<@(?:!?[A-Za-z0-9_-]{5,128}|all)>)", "", str(文本 or ""), flags=re.IGNORECASE)
+    原文 = str(文本 or "")
+    if "<@" not in 原文:
+        return 原文
+    原文 = re.sub(r"@+(?=<@(?:!?[A-Za-z0-9_-]{5,128}|all)>)", "", 原文, flags=re.IGNORECASE)
     原文 = re.sub(r"<@all>", "@全体成员", 原文, flags=re.IGNORECASE)
     if "<@" not in 原文:
         return 原文
@@ -4148,7 +4153,7 @@ def _记录成员资料(
     appid = str(appid or "").strip()
     会话资料 = 成员资料缓存.setdefault(会话标识, {})
     旧资料 = 会话资料.get(成员标识)
-    原昵称 = _有效用户昵称(旧资料.get("nickname"), 成员标识) if isinstance(旧资料, dict) else ""
+    原昵称 = _有效用户昵称(旧资料.get("nickname"), 成员标识) if 回填系统消息 and isinstance(旧资料, dict) else ""
     if appid and 成员标识 in 会话资料 and (
         not isinstance(旧资料, dict) or str(旧资料.get("appid") or "").strip() != appid
     ):
@@ -6766,7 +6771,8 @@ def _恢复新活动群会话查询(会话标识: str, appid: str) -> None:
 
 
 def _群作用域缓存键(会话标识: str, appid: str) -> str:
-    return json.dumps([str(appid or "").strip(), str(会话标识 or "").strip()], separators=(",", ":"))
+    编码 = json.encoder.encode_basestring_ascii
+    return f'[{编码(str(appid or "").strip())},{编码(str(会话标识 or "").strip())}]'
 
 
 _群管理员权限项 = ("remove_member", "recall_others_message", "at_all_members")
@@ -9053,6 +9059,33 @@ def _旧会话元数据可复用(会话标识: str, 类型: str, appid: str) -> 
     return all(键 == (str(appid or "").strip(), 类型, 会话标识) for 键 in 作用域消息缓存 if 键[2] == 会话标识)
 
 
+def _列表置顶位置(
+    置顶顺序: dict[str, int], 作用域键: str, 应用: str, 类型: str, 标识: str,
+) -> int | None:
+    if 作用域键 in 置顶顺序:
+        return 置顶顺序[作用域键]
+    if 标识 in 置顶顺序 and _旧会话元数据可复用(标识, 类型, 应用):
+        return 置顶顺序[标识]
+    return None
+
+
+def _快照分页来源(来源: dict, 置顶顺序: dict[str, int]):
+    """索引与热点已经合并。按置顶、时间和身份取候选，暂不展开成员资料。"""
+    from heapq import heapify, heappop
+
+    堆 = []
+    for 键, (索引, 会话, _, _) in 来源.items():
+        应用, 类型, 标识 = 键
+        位置 = None
+        if 置顶顺序:
+            位置 = _列表置顶位置(置顶顺序, _会话作用域键(标识, 类型, 应用), 应用, 类型, 标识)
+        顺序 = 位置 if 位置 is not None else -max(int(索引.get("last_ts") or 0), int(会话.get("last_ts") or 0))
+        堆.append((位置 is None, 顺序, 键))
+    heapify(堆)
+    while 堆:
+        yield heappop(堆)[2]
+
+
 def _数据库聚合聊天项(
     过滤: str, 搜索: str, 本地数据: dict[str, Any], 置顶顺序: dict[str, int],
     appid: str | None = None, 页码: int = 1, 每页: int = 0,
@@ -9096,8 +9129,13 @@ def _数据库聚合聊天项(
             来源[键] = (索引, 会话, 热点最后, 数量)
 
     备注表 = 本地数据.get("remarks") or {}
+    起点, 终点 = (页码 - 1) * 每页, 页码 * 每页
+    快照分页 = 过滤 == "snapshot" and not 搜索 and 每页 > 0 and 终点 < len(来源)
+    目标键 = _快照分页来源(来源, 置顶顺序) if 快照分页 else 来源
+    普通数量 = 0
     候选 = []
-    for (应用, 类型, 标识), (索引, 会话, _, 数量) in 来源.items():
+    for 应用, 类型, 标识 in 目标键:
+        索引, 会话, _, 数量 = 来源[(应用, 类型, 标识)]
         if 过滤 in {"group", "user"} and 类型 != 过滤:
             continue
         作用域键 = _会话作用域键(标识, 类型, 应用)
@@ -9107,24 +9145,26 @@ def _数据库聚合聊天项(
         备注 = str(备注项.get("remark") or "")
         if 过滤 == "remark" and not 备注:
             continue
-        置顶键 = 作用域键
-        if 作用域键 not in 置顶顺序 and 标识 in 置顶顺序 and _旧会话元数据可复用(标识, 类型, 应用):
-            置顶键 = 标识
+        位置 = _列表置顶位置(置顶顺序, 作用域键, 应用, 类型, 标识)
         项 = {
             "chat_id": 标识, "chat_type": 类型, "appid": 应用, "msg_count": 数量,
             "last_ts": max(int(索引.get("last_ts") or 0), int(会话.get("last_ts") or 0)),
             "group_qq": str(备注项.get("group_qq") or ""), "remark": 备注,
-            "pinned": 置顶键 in 置顶顺序, "_pin_order": 置顶顺序.get(置顶键, 0),
+            "pinned": 位置 is not None, "_pin_order": 位置 or 0, "_scope": 作用域键,
             **_聊天群成员状态(标识, 类型, 应用),
         }
         # 网页用一份快照切换四个标签。直接查询则在计数和分页前分开普通与已移除会话。
         if (过滤 != "snapshot" or 搜索) and _聊天已移除(项) != (过滤 == "removed"):
             continue
         候选.append(项)
+        # 已移除项必须排到所有普通项之后。普通项不足一页时遍历到末尾，再统一排序补齐。
+        if 快照分页 and not _聊天已移除(项):
+            普通数量 += 1
+            if 普通数量 == 终点:
+                break
 
-    总数 = len(候选)
+    总数 = len(来源) if 快照分页 else len(候选)
     # 首屏、翻页及全量刷新共用索引与热点的同一排序快照，不让摘要中的旧时间跨页移动会话。
-    起点, 终点 = (页码 - 1) * 每页, 页码 * 每页
     if not 搜索 and 每页 and 起点 >= 总数:
         return [], 总数
     if not 搜索 and 每页 and 终点 < 总数:
@@ -9145,7 +9185,7 @@ def _数据库聚合聊天项(
             logger.debug("消息记录作用域摘要读取失败：错误类型=%s", type(异常).__name__)
     限定键 = None
     if len(候选) <= 100:
-        限定键 = tuple(_会话作用域键(项["chat_id"], 项["chat_type"], 项["appid"]) for 项 in 候选)
+        限定键 = tuple(项["_scope"] for 项 in 候选)
     未读表 = _读取全部持久化未读数(限定键)
     聊天项 = []
     for 项 in 候选:
@@ -9179,7 +9219,7 @@ def _数据库聚合聊天项(
             标识, 名称, 备注, 信息.get("group_name"), 项["group_qq"] if 类型 == "group" else "",
         )):
             continue
-        作用域键 = _会话作用域键(标识, 类型, 应用)
+        作用域键 = 项.pop("_scope")
         未读 = _未读待写.get(作用域键, max(int(会话.get("unread") or 0), int(未读表.get(作用域键) or 0)))
         最后预览 = _替换消息提及名称(_消息列表摘要(最后), 最后, 标识)
         聊天项.append({**项, "nickname": 名称,
