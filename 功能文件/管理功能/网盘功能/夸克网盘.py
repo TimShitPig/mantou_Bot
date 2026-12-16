@@ -1403,13 +1403,33 @@ async def _读取OSS文件块(文件: BinaryIO, 文件大小: int) -> AsyncItera
 
 
 def _读取SHA1中间状态(哈希对象: Any) -> tuple[int, int, int, int, int, int, int]:
-    指针 = 哈希对象._state.get()
-    if not 指针:
+    原始指针 = getattr(哈希对象, "_state", None)
+    if 原始指针 is None:
         raise RuntimeError("夸克网盘SHA1中间状态不可用")
-    状态 = ctypes.cast(指针, ctypes.POINTER(_SHA1内部状态)).contents
+    指针 = 原始指针.get() if hasattr(原始指针, "get") else 原始指针
+    try:
+        from Crypto.Util import _raw_api
+    except ImportError:
+        _raw_api = None
+    大小 = ctypes.sizeof(_SHA1内部状态)
+    if getattr(_raw_api, "backend", "") == "cffi":
+        # 部分环境（如安装 cffi 或 PyPy）下 pycryptodome 返回 cffi 指针，
+        # 不能交给 ctypes.cast；按其自带 ffi 读取同一块 SHA1 状态。
+        ffi = getattr(_raw_api, "ffi", None)
+        if ffi is None or 指针 == ffi.NULL:
+            raise RuntimeError("夸克网盘SHA1中间状态不可用")
+        原始字节 = bytes(ffi.buffer(ffi.cast("const char *", 指针), 大小))
+    else:
+        if not 指针:
+            raise RuntimeError("夸克网盘SHA1中间状态不可用")
+        原始字节 = ctypes.string_at(指针, 大小)
+
+    def 读无符号整数(偏移: int) -> int:
+        return int.from_bytes(原始字节[偏移:偏移 + 4], "little")
+
     return (
-        int(状态.h0), int(状态.h1), int(状态.h2), int(状态.h3), int(状态.h4),
-        int(状态.低位位数), int(状态.高位位数),
+        读无符号整数(0), 读无符号整数(4), 读无符号整数(8), 读无符号整数(12),
+        读无符号整数(16), 读无符号整数(88), 读无符号整数(92),
     )
 
 

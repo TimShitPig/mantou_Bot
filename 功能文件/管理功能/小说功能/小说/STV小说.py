@@ -61,8 +61,6 @@ _CHAPTER_DOWNLOAD_MAX_WAIT = 60.0
 _CHAPTER_DOWNLOAD_BUDGET = 120.0
 _CHAPTER_KEY_PATH = "/io/grantcontext/context"
 _CHAPTER_READ_PATH = "/"
-_CHAPTER_ACCOUNT_PATH = "/index.php"
-_CHAPTER_ACCOUNT_KEY = "stvmobilereader"
 
 
 def _acquire_connector() -> dict[str, Any]:
@@ -533,16 +531,6 @@ class STVClient:
         body, _ = await self._request("GET", _CHAPTER_READ_PATH, {"sajax": "readchapter", "h": host, "bookid": bookid, "c": cid, "key": self._key})
         return self._json(body, prefix=True)
 
-    async def _chapter_account_raw(self, host: str, bookid: str, cid: str) -> dict[str, Any]:
-        """App 下载章节接口，要求当前会话已登录账号。"""
-        if not self.uid or not self._has_access():
-            raise STVError("credential_invalid" if self.uid else "login_required", 200)
-        body, _ = await self._request("GET", _CHAPTER_ACCOUNT_PATH, {
-            "sajax": "readchapter", "h": host, "bookid": bookid, "c": cid,
-            "download": "true", "key": _CHAPTER_ACCOUNT_KEY,
-        }, account=True, limit=16 * 1024 * 1024)
-        return self._json(body, prefix=True)
-
     def _chapter_code(self, data: dict[str, Any]) -> None:
         code = str(data.get("code"))
         if code == "0":
@@ -567,22 +555,16 @@ class STVClient:
             try:
                 # App 默认 vp 对应 name；中文提取失败时再尝试 App 原文模式。
                 modes = ("name", "chinese")
-                use_account = reward_reading
-                if use_account and (not self.uid or not self._has_access()):
-                    raise STVError("credential_invalid" if self.uid else "login_required", 200)
                 refreshed = False
                 for mode in modes:
                     jar.update_cookies({"transmode": mode}, response_url=origin)
-                    if use_account:
-                        data = await self._chapter_account_raw(host, bookid, cid)
-                    else:
-                        if self._key_target != (host, bookid) or not self._key:
-                            await self._chapter_key(host, bookid)
+                    if self._key_target != (host, bookid) or not self._key:
+                        await self._chapter_key(host, bookid)
+                    data = await self._chapter_raw(host, bookid, cid)
+                    if not refreshed and str(data.get("code")) in {"10001", "10002"}:
+                        refreshed = True
+                        await self._chapter_key(host, bookid)
                         data = await self._chapter_raw(host, bookid, cid)
-                        if not refreshed and str(data.get("code")) in {"10001", "10002"}:
-                            refreshed = True
-                            await self._chapter_key(host, bookid)
-                            data = await self._chapter_raw(host, bookid, cid)
                     self._chapter_code(data)
                     try:
                         content = html_to_chinese_text(data.get("data"))
