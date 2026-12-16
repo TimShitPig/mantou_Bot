@@ -79,16 +79,17 @@ def _导航项(页面: str, 简称: str, 名称: str) -> str:
 机器人选择 = """
       <section id="bot-picker" class="bot-picker studio-picker" aria-labelledby="bot-picker-title" tabindex="-1">
         <header class="studio-picker-banner">
-          <span class="studio-kicker" lang="en">MANTOU CONSOLE</span>
-          <h1 id="bot-picker-title" tabindex="-1">选择机器人""" + 星光图标 + """</h1>
-          <p>选择要管理的 QQ 机器人，进入独立工作台。</p>
+          <div>
+            <span class="studio-kicker" lang="en">MANTOU CONSOLE</span>
+            <h1 id="bot-picker-title" tabindex="-1">选择机器人""" + 星光图标 + """</h1>
+          </div>
+          <div class="studio-picker-actions">
+            <span id="bot-picker-count" class="studio-picker-count"></span>
+            <button id="bot-picker-refresh" class="outline-button" type="button" aria-controls="bot-profile-list">""" + _图标("refresh") + """刷新列表</button>
+          </div>
         </header>
-        <div class="studio-picker-list-head">
-          <h2>机器人列表</h2>
-          <button id="bot-picker-refresh" class="outline-button" type="button">""" + _图标("refresh") + """刷新列表</button>
-        </div>
         <p id="bot-picker-error" class="bot-picker-error" role="status" hidden></p>
-        <div id="bot-profile-list" class="bot-profile-list" aria-label="机器人列表" aria-live="polite">
+        <div id="bot-profile-list" class="bot-profile-list" role="region" tabindex="0" aria-label="机器人列表" aria-live="polite">
           <div class="bot-selector-empty">正在读取机器人…</div>
         </div>
       </section>

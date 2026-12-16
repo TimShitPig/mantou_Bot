@@ -4670,23 +4670,42 @@
         }
       };
       const botStatusLabel = (status) => ({running:'运行中', pending:'连接中', error:'连接异常', stopped:'已停止', disabled:'已停用'})[status] || '状态未知';
-      const botPickerStatusLabel = (profile) => ({running:'在线', pending:'连接中', error:'离线（连接异常）', stopped:'离线（已停止）', disabled:'离线（已停用）'})[profile.status] || '状态未知';
       const botStatValue = (value) => Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString('zh-CN') : '—';
       const renderBotProfiles = () => {
         const host = $('bot-profile-list');
         if (!host) return;
         const profiles = window.msgBotProfiles || [];
+        const focused = host.contains(document.activeElement) ? document.activeElement.dataset.botSelect : null;
+        $('bot-picker-count').textContent = `共 ${profiles.length} 个`;
         host.innerHTML = profiles.map((profile) => {
           const name = profile.username || profile.platform_id || 'QQ官方机器人';
           const available = /^\d{4,32}$/.test(profile.appid);
-          const status = consoleEntering && profile.appid === consoleAppid ? '正在进入…' : !available ? '等待认证' : botPickerStatusLabel(profile);
-          const stats = profile.stats || {};
-          return `<button type="button" class="bot-selector-item" data-bot-select="${esc(profile.key)}" data-bot-unavailable="${!available}" aria-label="进入${esc(name)}控制台${profile.appid ? '，AppID ' + esc(profile.appid) : ''}" title="${esc(profile.appid ? 'AppID：' + profile.appid : '等待机器人认证')}" ${consoleEntering || !available ? 'disabled' : ''}><span class="bot-selector-avatar">${avatarHtml(profile.avatar, name, profile.appid)}</span><span class="bot-selector-copy"><span class="bot-selector-title"><strong>${esc(name)}</strong></span><small><span class="bot-selector-status ${profile.status === 'running' ? 'is-running' : ''}">${esc(status)}</span>${available ? `<span class="bot-selector-id">AppID ${esc(profile.appid)}</span>` : ''}</small></span><span class="bot-selector-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4 6 6-6 6"/></svg></span><span class="bot-selector-stats"><span class="bot-selector-stat"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="6" r="2.5"/><path d="M2.5 16v-2a5 5 0 0 1 10 0v2h-10Zm11-12a2.5 2.5 0 0 1 0 5m1 2a4 4 0 0 1 3 4v1h-2"/></svg><span>已记录群聊</span><strong data-bot-stat="groups">${esc(botStatValue(stats.group_count))}</strong></span><span class="bot-selector-stat"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="6" r="3"/><path d="M4 17v-2a6 6 0 0 1 12 0v2"/></svg><span>已记录用户</span><strong data-bot-stat="users">${esc(botStatValue(stats.user_count))}</strong></span></span></button>`;
+          const entering = consoleEntering && profile.appid === consoleAppid;
+          const status = entering ? '正在进入…' : !available ? '等待认证'
+            : profile.status === 'running' ? '在线' : botStatusLabel(profile.status);
+          const offline = available && !entering && ['disabled', 'stopped', 'error'].includes(profile.status);
+          const groups = botStatValue(profile.stats?.group_count);
+          const users = botStatValue(profile.stats?.user_count);
+          const label = `${name}，${offline ? '离线（' + status + '）' : status}${available ? '，AppID ' + profile.appid : ''}，已记录群聊 ${groups}，已记录用户 ${users}`;
+          return `<button type="button" class="bot-selector-item" data-bot-select="${esc(profile.key)}"
+                    data-bot-unavailable="${!available}" aria-label="进入控制台，${esc(label)}"
+                    title="${esc(label)}" ${consoleEntering || !available ? 'disabled' : ''}>
+            <span class="bot-selector-avatar">${avatarHtml(profile.avatar, name, profile.appid)}</span>
+            <span class="bot-selector-copy">
+              <span class="bot-selector-title">
+                <strong>${esc(name)}</strong>
+                <span class="bot-selector-status ${available && profile.status === 'running' ? 'is-running' : ''}">${esc(status)}</span>
+              </span>
+              ${available ? `<span class="bot-selector-id">AppID ${esc(profile.appid)}</span>` : ''}
+            </span>
+            <span class="bot-selector-arrow" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4 6 6-6 6"/></svg></span>
+            <span class="bot-selector-stats">
+              <span class="bot-selector-stat"><span><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="6" r="2.5"/><path d="M2.5 16v-2a5 5 0 0 1 10 0v2h-10Zm11-12a2.5 2.5 0 0 1 0 5m1 2a4 4 0 0 1 3 4v1h-2"/></svg>群聊</span><strong data-bot-stat="groups">${groups}</strong></span>
+              <span class="bot-selector-stat"><span><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="6" r="3"/><path d="M4 17v-2a6 6 0 0 1 12 0v2"/></svg>用户</span><strong data-bot-stat="users">${users}</strong></span>
+            </span>
+          </button>`;
         }).join('') || '<span class="bot-selector-empty">暂无已加载机器人</span>';
-        host.querySelectorAll('[data-bot-select]').forEach((button) => button.addEventListener('click', () => {
-          const profile = profiles.find((item) => item.key === button.dataset.botSelect);
-          if (profile) void enterBotConsole(profile);
-        }));
+        if (focused) host.querySelector(`[data-bot-select="${CSS.escape(focused)}"]`)?.focus({preventScroll:true});
       };
       const applyBotProfile = (profile = {}, refreshMessages = false) => {
         const data = profile && typeof profile === 'object' ? profile : {};
@@ -12036,6 +12055,12 @@
       }, 1000);
 
       $('studio-bot-exit').addEventListener('click', () => exitBotConsole());
+      $('bot-profile-list').addEventListener('click', (event) => {
+        const button = event.target.closest('[data-bot-select]');
+        if (!button || button.disabled) return;
+        const profile = window.msgBotProfiles?.find((item) => item.key === button.dataset.botSelect);
+        if (profile) void enterBotConsole(profile);
+      });
       $('bot-picker-refresh').addEventListener('click', async () => {
         if (consoleEntering) return;
         const button = $('bot-picker-refresh'); button.disabled = true; botProfileLoadedAt = 0;

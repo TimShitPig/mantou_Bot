@@ -27,7 +27,12 @@
       --library-haze:#e4f0ff3d;
     }
     :root[data-theme="dark"] .shell::before { --library-haze:#020b2e30; }
-    .shell.bot-picker-open { grid-template-rows:var(--top-height) 1fr; grid-template-areas:"top" "main"; }
+    /* 内嵌选择页在列表以外也不把滚动传给 AstrBot 宿主。 */
+    html:has(body > .shell.bot-picker-open),body:has(> .shell.bot-picker-open) { overscroll-behavior:contain; }
+    .shell.bot-picker-open {
+      height:100vh; height:100dvh; min-height:0; overflow:clip;
+      grid-template-rows:var(--top-height) minmax(0,1fr); grid-template-areas:"top" "main";
+    }
     .shell > .topbar {
       grid-area:top; display:flex; align-items:center; justify-content:space-between;
       min-width:0; gap:1rem; padding:0 var(--studio-space); position:relative; z-index:21;
