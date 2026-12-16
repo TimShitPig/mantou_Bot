@@ -9,12 +9,14 @@ _平台同步调用 = 创建平台同步调用('STV')
 import asyncio
 import hashlib
 import html
+import ipaddress
 import json
 import re
 import ssl
 import sys as _sys
 import time
 import unicodedata
+from collections import deque
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from http.cookies import SimpleCookie
@@ -55,13 +57,38 @@ _ACCOUNT_QUERY_RETRY_DELAY = 0.5
 _CHAPTER_DOWNLOAD_GATES = globals().get(
     "_CHAPTER_DOWNLOAD_GATES", getattr(_旧协议模块, "_CHAPTER_DOWNLOAD_GATES", {}),
 )
-STV_DOWNLOAD_CONCURRENCY = 100
+_PROXY_POOLS = globals().get(
+    "_PROXY_POOLS", getattr(_旧协议模块, "_PROXY_POOLS", {}),
+)
+STV_DOWNLOAD_CONCURRENCY = 200
 STV_DOWNLOAD_REQUEST_INTERVAL = 0.9
 _CHAPTER_DOWNLOAD_ATTEMPTS = 3
 _CHAPTER_DOWNLOAD_MAX_WAIT = 60.0
 _CHAPTER_DOWNLOAD_BUDGET = 120.0
 _CHAPTER_KEY_PATH = "/io/grantcontext/context"
 _CHAPTER_READ_PATH = "/"
+# 免费代理平台：ProxyScrape、proxifly（jsDelivr 镜像）、TheSpeedX/PROXY-List。仅使用可校验证书的 HTTP 代理。
+STV_PROXY_SOURCES = (
+    "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies"
+    "&protocol=http&proxy_format=ipport&format=text&anonymity=all&timeout=10000",
+    "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt",
+    "https://raw.githubusercontent.com/roosterkid/openproxylist/main/HTTPS_RAW.txt",
+    "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
+    "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/http/data.txt",
+)
+STV_PROXY_CHECK_PATH = "/mobile/bookinfo.php?host=qidian&hid=1041637443"
+STV_PROXY_PER_PROXY_CONCURRENCY = 3
+STV_PROXY_TARGET_LIVE = 67
+STV_PROXY_VALIDATE_CONCURRENCY = 300
+STV_PROXY_VALIDATE_TIMEOUT = 12.0
+STV_PROXY_LIVE_MAX_AGE = 180.0
+STV_PROXY_COOLDOWN = 300.0
+STV_PROXY_REFRESH_INTERVAL = 300.0
+STV_PROXY_IDLE_TIMEOUT = 180.0
+STV_PROXY_ACQUIRE_TIMEOUT = 15.0
+STV_PROXY_FIRST_ACQUIRE_TIMEOUT = 40.0
+STV_PROXY_SOURCE_TIMEOUT = 25.0
+STV_PROXY_MAX_CANDIDATES = 12000
 
 
 def _acquire_connector() -> dict[str, Any]:
@@ -140,6 +167,246 @@ def _retry_after_seconds(value: Any, server_date: Any = None) -> float | None:
     except (ValueError, TypeError, OverflowError):
         pass
     return None
+
+
+def _proxy_failure(exc: STVError) -> bool:
+    if exc.category in {"network_error", "timeout", "rate_limited"}:
+        return True
+    return (
+        exc.category in {"http_error", "operation_unconfirmed"}
+        and exc.http_status in {403, 407, 408, 429, 502, 503, 504}
+    )
+
+
+class _ProxyPool:
+    """免费代理列表拉取、验证、轮换与冷却；同一事件循环内共享。"""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop):
+        self.loop = loop
+        self.live: dict[str, float] = {}
+        self.active: dict[str, int] = {}
+        self.failed_until: dict[str, float] = {}
+        self.candidates: deque[str] = deque()
+        self.candidate_set: set[str] = set()
+        self.task: asyncio.Task | None = None
+        self.last_used = time.monotonic()
+        self.last_source_fetch = 0.0
+        self.ever_live = False
+        self.event = asyncio.Event()
+
+    def ensure_worker(self) -> None:
+        if self.task is None or self.task.done():
+            self._prune_live(time.monotonic())
+            if not self.live:
+                self.last_source_fetch = 0.0
+            self.task = self.loop.create_task(self._worker())
+
+    def _prune_live(self, now: float) -> None:
+        stale = [
+            proxy for proxy, stamp in self.live.items()
+            if now - stamp > STV_PROXY_LIVE_MAX_AGE and self.active.get(proxy, 0) <= 0
+        ]
+        for proxy in stale:
+            self.live.pop(proxy, None)
+            self.active.pop(proxy, None)
+
+    def try_acquire(self) -> str | None:
+        now = time.monotonic()
+        self._prune_live(now)
+        best, least = None, 1 << 30
+        for proxy in self.live:
+            if self.failed_until.get(proxy, 0.0) > now:
+                continue
+            current = self.active.get(proxy, 0)
+            if current < STV_PROXY_PER_PROXY_CONCURRENCY and current < least:
+                best, least = proxy, current
+        if best is None:
+            return None
+        self.active[best] = least + 1
+        return best
+
+    async def acquire(self, timeout: float) -> str | None:
+        self.last_used = time.monotonic()
+        self.ensure_worker()
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            proxy = self.try_acquire()
+            if proxy is not None:
+                return proxy
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            self.ensure_worker()
+            self.event.clear()
+            proxy = self.try_acquire()
+            if proxy is not None:
+                return proxy
+            try:
+                await asyncio.wait_for(self.event.wait(), timeout=min(remaining, 1.0))
+            except asyncio.TimeoutError:
+                pass
+
+    def release(self, proxy: str | None, ok: bool) -> None:
+        if proxy is None:
+            return
+        current = self.active.get(proxy, 0) - 1
+        if current > 0:
+            self.active[proxy] = current
+        else:
+            self.active.pop(proxy, None)
+        now = time.monotonic()
+        if ok:
+            if proxy in self.live:
+                self.live[proxy] = now
+        else:
+            self.live.pop(proxy, None)
+            self.failed_until[proxy] = now + STV_PROXY_COOLDOWN
+        self.event.set()
+
+    async def _fetch_sources(self) -> None:
+        async with aiohttp.ClientSession(
+            headers={"User-Agent": UA},
+            timeout=aiohttp.ClientTimeout(total=STV_PROXY_SOURCE_TIMEOUT),
+        ) as session:
+            async def fetch(url: str) -> list[str]:
+                try:
+                    async with session.get(url, allow_redirects=True) as response:
+                        if response.status != 200:
+                            return []
+                        text = await response.text(errors="ignore")
+                except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+                    return []
+                if len(text) > 4 * 1024 * 1024:
+                    return []
+                found = []
+                for raw in text.splitlines():
+                    line = raw.strip()
+                    if line.startswith("http://"):
+                        line = line[7:]
+                    elif line.startswith("https://"):
+                        line = line[8:]
+                    match = re.fullmatch(r"(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})", line)
+                    if match is None:
+                        continue
+                    try:
+                        address = ipaddress.ip_address(match.group(1))
+                        port = int(match.group(2))
+                    except ValueError:
+                        continue
+                    if address.version != 4 or not address.is_global or not 0 < port < 65536:
+                        continue
+                    found.append(f"http://{address}:{port}")
+                return found
+
+            groups = await asyncio.gather(*(fetch(url) for url in STV_PROXY_SOURCES))
+        now = time.monotonic()
+        fresh: list[str] = []
+        for group in groups:
+            for proxy in group:
+                if (
+                    proxy in self.live or proxy in self.candidate_set
+                    or self.failed_until.get(proxy, 0.0) > now
+                ):
+                    continue
+                fresh.append(proxy)
+                self.candidate_set.add(proxy)
+        # 最新列表放到队首，优先验证本次平台的代理。
+        for proxy in reversed(fresh):
+            self.candidates.appendleft(proxy)
+        while len(self.candidate_set) > STV_PROXY_MAX_CANDIDATES and self.candidates:
+            dropped = self.candidates.pop()
+            self.candidate_set.discard(dropped)
+        added = len(fresh)
+        # 列表源全部失败或没有新候选时 30 秒后重试，避免长时间空池。
+        self.last_source_fetch = (
+            now if added else max(0.0, now - STV_PROXY_REFRESH_INTERVAL + 30.0)
+        )
+
+    async def _validate(self, session: aiohttp.ClientSession, batch: list[str]) -> None:
+        semaphore = asyncio.Semaphore(STV_PROXY_VALIDATE_CONCURRENCY)
+
+        async def check(proxy: str) -> None:
+            async with semaphore:
+                try:
+                    async with session.get(
+                        BASE + STV_PROXY_CHECK_PATH, proxy=proxy, allow_redirects=False,
+                        timeout=aiohttp.ClientTimeout(total=STV_PROXY_VALIDATE_TIMEOUT),
+                    ) as response:
+                        if response.status != 200:
+                            return
+                        body = await response.content.read(4096)
+                except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+                    return
+                if not body.lstrip().startswith(b"{"):
+                    return
+                now = time.monotonic()
+                self.live[proxy] = now
+                self.active.setdefault(proxy, 0)
+                self.failed_until.pop(proxy, None)
+                self.ever_live = True
+                self.event.set()
+
+        tasks = [asyncio.create_task(check(proxy)) for proxy in batch]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _worker(self) -> None:
+        session = None
+        current = asyncio.current_task()
+        try:
+            while True:
+                now = time.monotonic()
+                if not self.active and now - self.last_used > STV_PROXY_IDLE_TIMEOUT:
+                    break
+                if (
+                    len(self.live) < STV_PROXY_TARGET_LIVE
+                    and now - self.last_source_fetch >= STV_PROXY_REFRESH_INTERVAL
+                ):
+                    await self._fetch_sources()
+                    continue
+                if len(self.live) < STV_PROXY_TARGET_LIVE and self.candidates:
+                    batch = []
+                    while self.candidates and len(batch) < STV_PROXY_VALIDATE_CONCURRENCY:
+                        proxy = self.candidates.popleft()
+                        self.candidate_set.discard(proxy)
+                        if proxy in self.live or self.failed_until.get(proxy, 0.0) > time.monotonic():
+                            continue
+                        batch.append(proxy)
+                    if not batch:
+                        continue
+                    if session is None:
+                        connector = aiohttp.TCPConnector(
+                            limit=STV_PROXY_VALIDATE_CONCURRENCY,
+                            limit_per_host=STV_PROXY_VALIDATE_CONCURRENCY,
+                            ttl_dns_cache=300, keepalive_timeout=30,
+                        )
+                        session = aiohttp.ClientSession(
+                            headers=HEADERS, connector=connector,
+                            timeout=aiohttp.ClientTimeout(total=STV_PROXY_VALIDATE_TIMEOUT),
+                        )
+                    await self._validate(session, batch)
+                    continue
+                for proxy in [key for key, stamp in self.failed_until.items() if stamp <= now]:
+                    self.failed_until.pop(proxy, None)
+                await asyncio.sleep(2.0)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # 后台拉取失败不影响正在等待的请求，下次取用会重建任务。
+            pass
+        finally:
+            if session is not None:
+                await session.close()
+            if not self.active:
+                self.live.clear()
+            if self.task is current:
+                self.task = None
+            self.event.set()
 
 
 def _identity(host: Any, bookid: Any) -> tuple[str, str]:
@@ -313,6 +580,36 @@ class STVClient:
             and value.key not in {"readcontextid", "transmode", "foreignlang"}
         ]
 
+    async def _proxy_pool(self) -> _ProxyPool | None:
+        if not STV_PROXY_SOURCES:
+            return None
+        loop = asyncio.get_running_loop()
+        for closed in [key for key in _PROXY_POOLS if key.is_closed()]:
+            _PROXY_POOLS.pop(closed, None)
+        pool = _PROXY_POOLS.get(loop)
+        if pool is None:
+            pool = _ProxyPool(loop)
+            _PROXY_POOLS[loop] = pool
+        return pool
+
+    async def _acquire_proxy(self, deadline: float | None = None) -> str | None:
+        pool = await self._proxy_pool()
+        if pool is None:
+            return None
+        timeout = STV_PROXY_FIRST_ACQUIRE_TIMEOUT if not pool.ever_live else STV_PROXY_ACQUIRE_TIMEOUT
+        if deadline is not None:
+            timeout = min(timeout, max(0.0, deadline - time.monotonic()))
+        if timeout <= 0:
+            return None
+        return await pool.acquire(timeout)
+
+    def _release_proxy(self, proxy: str | None, ok: bool) -> None:
+        if proxy is None:
+            return
+        pool = _PROXY_POOLS.get(asyncio.get_running_loop())
+        if pool is not None:
+            pool.release(proxy, ok)
+
     async def _request(
         self, method: str, path: str, params: dict[str, Any] | None = None,
         data: dict[str, Any] | str | None = None, *, limit: int = 16 * 1024 * 1024,
@@ -322,17 +619,18 @@ class STVClient:
             path in {_CHAPTER_READ_PATH, "/index.php"} and (params or {}).get("sajax") == "readchapter"
         )
         if not (self._chapter_download and method == "GET" and chapter_read and not mutation and not account):
-            return await self._request_once(method, path, params, data, limit=limit, mutation=mutation, account=account)
+            return await self._request_via_pool(
+                method, path, params, data, limit=limit, mutation=mutation, account=account,
+            )
         loop = asyncio.get_running_loop()
         gate = _CHAPTER_DOWNLOAD_GATES.setdefault(
             loop, {"cooldown_until": 0.0},
         )
-        # 热重载可保留旧串行门的冷却截止时间，但不再保留主动请求间隔。
         if gate.get("limit") != STV_DOWNLOAD_CONCURRENCY:
             gate["semaphore"] = asyncio.Semaphore(STV_DOWNLOAD_CONCURRENCY)
             gate["limit"] = STV_DOWNLOAD_CONCURRENCY
         gate.setdefault("next_start", 0.0)
-        interval = gate.setdefault("interval", STV_DOWNLOAD_REQUEST_INTERVAL)
+        interval = gate.get("interval")
         if not isinstance(interval, (int, float)) or isinstance(interval, bool) or interval < 0:
             gate["interval"] = STV_DOWNLOAD_REQUEST_INTERVAL
         deadline = time.monotonic() + _CHAPTER_DOWNLOAD_BUDGET
@@ -341,36 +639,112 @@ class STVClient:
             async with asyncio.timeout(_CHAPTER_DOWNLOAD_BUDGET):
                 for attempt in range(1, _CHAPTER_DOWNLOAD_ATTEMPTS + 1):
                     async with gate["semaphore"]:
-                        while True:
-                            now = time.monotonic()
-                            cooldown_delay = max(0.0, gate["cooldown_until"] - now)
-                            if cooldown_delay > _CHAPTER_DOWNLOAD_MAX_WAIT or now + cooldown_delay >= deadline:
-                                raise last_error or STVError("rate_limited")
-                            delay = max(cooldown_delay, gate["next_start"] - now)
-                            if now + delay >= deadline:
-                                raise last_error or STVError("rate_limited")
-                            if not delay:
-                                gate["next_start"] = now + gate["interval"]
-                                break
-                            await asyncio.sleep(delay)
+                        now = time.monotonic()
+                        cooldown_delay = max(0.0, gate["cooldown_until"] - now)
+                        if cooldown_delay > _CHAPTER_DOWNLOAD_MAX_WAIT or now + cooldown_delay >= deadline:
+                            raise last_error or STVError("rate_limited")
+                        if cooldown_delay:
+                            await asyncio.sleep(cooldown_delay)
+                        proxy = await self._acquire_proxy(deadline)
+                        if proxy is None:
+                            while True:
+                                now = time.monotonic()
+                                cooldown_delay = max(0.0, gate["cooldown_until"] - now)
+                                if cooldown_delay > _CHAPTER_DOWNLOAD_MAX_WAIT or now + cooldown_delay >= deadline:
+                                    raise last_error or STVError("rate_limited")
+                                delay = max(cooldown_delay, gate["next_start"] - now)
+                                if now + delay >= deadline:
+                                    raise last_error or STVError("rate_limited")
+                                if not delay:
+                                    gate["next_start"] = now + gate["interval"]
+                                    break
+                                await asyncio.sleep(delay)
                         try:
-                            return await self._request_once(method, path, params, data, limit=limit)
+                            result = await self._request_once(
+                                method, path, params, data, limit=limit, proxy=proxy,
+                            )
                         except STVError as exc:
-                            if exc.category != "rate_limited" or exc.http_status != 429:
-                                raise
+                            if proxy is not None:
+                                failed = _proxy_failure(exc)
+                                self._release_proxy(proxy, ok=not failed)
+                                if not failed:
+                                    raise
+                                last_error = exc
+                                delay = exc.retry_after if exc.category == "rate_limited" else 0.0
+                                if delay is not None and delay > 0:
+                                    gate["cooldown_until"] = max(
+                                        gate["cooldown_until"], time.monotonic() + delay,
+                                    )
+                                if attempt == _CHAPTER_DOWNLOAD_ATTEMPTS or (
+                                    delay is not None and delay > _CHAPTER_DOWNLOAD_MAX_WAIT
+                                ):
+                                    raise
+                                continue
                             last_error = exc
-                            delay = exc.retry_after if exc.retry_after is not None else 5.0 * 2 ** (attempt - 1)
-                            gate["cooldown_until"] = max(gate["cooldown_until"], time.monotonic() + delay)
-                            if attempt == _CHAPTER_DOWNLOAD_ATTEMPTS or delay > _CHAPTER_DOWNLOAD_MAX_WAIT:
-                                raise
+                            if exc.category == "rate_limited" and exc.http_status == 429:
+                                delay = exc.retry_after if exc.retry_after is not None else 5.0 * 2 ** (attempt - 1)
+                                gate["cooldown_until"] = max(gate["cooldown_until"], time.monotonic() + delay)
+                                if attempt == _CHAPTER_DOWNLOAD_ATTEMPTS or delay > _CHAPTER_DOWNLOAD_MAX_WAIT:
+                                    raise
+                                continue
+                            if (
+                                STV_PROXY_SOURCES
+                                and exc.category in {"network_error", "timeout", "http_error"}
+                                and attempt < _CHAPTER_DOWNLOAD_ATTEMPTS
+                            ):
+                                continue
+                            raise
+                        except BaseException:
+                            self._release_proxy(proxy, ok=True)
+                            raise
+                        else:
+                            self._release_proxy(proxy, ok=True)
+                            return result
         except asyncio.TimeoutError:
             raise last_error or STVError("timeout") from None
         raise last_error or STVError("rate_limited")
 
-    async def _request_once(
+    async def _request_via_pool(
         self, method: str, path: str, params: dict[str, Any] | None = None,
         data: dict[str, Any] | str | None = None, *, limit: int = 16 * 1024 * 1024,
         mutation: bool = False, account: bool = False,
+    ) -> tuple[str, dict[str, str]]:
+        attempts = 3 if method == "GET" and not mutation and not account else 1
+        last_error = None
+        for attempt in range(1, attempts + 1):
+            proxy = await self._acquire_proxy()
+            try:
+                result = await self._request_once(
+                    method, path, params, data, limit=limit,
+                    mutation=mutation, account=account, proxy=proxy,
+                )
+            except STVError as exc:
+                if proxy is None:
+                    if (
+                        STV_PROXY_SOURCES and attempt < attempts
+                        and exc.category in {"network_error", "timeout", "http_error"}
+                    ):
+                        last_error = exc
+                        continue
+                    raise
+                failed = _proxy_failure(exc)
+                self._release_proxy(proxy, ok=not failed)
+                if not failed or attempt == attempts:
+                    raise
+                last_error = exc
+                continue
+            except BaseException:
+                self._release_proxy(proxy, ok=True)
+                raise
+            else:
+                self._release_proxy(proxy, ok=True)
+                return result
+        raise last_error or STVError("network_error")
+
+    async def _request_once(
+        self, method: str, path: str, params: dict[str, Any] | None = None,
+        data: dict[str, Any] | str | None = None, *, limit: int = 16 * 1024 * 1024,
+        mutation: bool = False, account: bool = False, proxy: str | None = None,
     ) -> tuple[str, dict[str, str]]:
         if path not in _PATHS or method not in {"GET", "POST"}:
             raise STVError("invalid_endpoint")
@@ -385,7 +759,12 @@ class STVClient:
         try:
             async with self._session().request(
                 method, url, data=data, headers=headers, allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=30 if account else 60, sock_connect=15, sock_read=30 if account else 45),
+                proxy=proxy,
+                timeout=aiohttp.ClientTimeout(
+                    total=25 if proxy else 30 if account else 60,
+                    sock_connect=12 if proxy else 15,
+                    sock_read=20 if proxy else 30 if account else 45,
+                ),
             ) as response:
                 if response.status in {401, 403} and account:
                     raise STVError("credential_invalid" if response.status == 401 else "verification_required", response.status)
@@ -609,14 +988,22 @@ class STVClient:
 
 
     async def chapter_batch(self, host: str, bookid: str, chapter_ids: list[str]) -> list[dict[str, Any] | None]:
-        """同一会话最多100路读取；切模式或刷新密钥前等待本批请求全部结束。"""
+        """同一会话最多200路读取；切模式或刷新密钥前等待本批请求全部结束。"""
         host, bookid = _identity(host, bookid)
         if not self._chapter_download or not 0 < len(chapter_ids) <= STV_DOWNLOAD_CONCURRENCY:
             raise STVError("invalid_input")
         chapter_ids = [_item_id(cid) for cid in chapter_ids]
 
-        async def fetch(indices: list[int]) -> list[dict[str, Any]]:
-            tasks = [asyncio.create_task(self._chapter_raw(host, bookid, chapter_ids[index])) for index in indices]
+        async def fetch(indices: list[int]) -> list[dict[str, Any] | None]:
+            async def one(index: int) -> dict[str, Any] | None:
+                try:
+                    return await self._chapter_raw(host, bookid, chapter_ids[index])
+                except STVError as exc:
+                    if exc.category in {"timeout", "network_error", "http_error", "rate_limited"}:
+                        return None
+                    raise
+
+            tasks = [asyncio.create_task(one(index)) for index in indices]
             try:
                 return await asyncio.gather(*tasks)
             finally:
@@ -640,7 +1027,8 @@ class STVClient:
                         await self._chapter_key(host, bookid)
                     data = await fetch(pending)
                     renew = [offset for offset, item in enumerate(data)
-                             if pending[offset] not in refreshed and str(item.get("code")) in {"10001", "10002"}]
+                             if item is not None and pending[offset] not in refreshed
+                             and str(item.get("code")) in {"10001", "10002"}]
                     if renew:
                         await self._chapter_key(host, bookid)
                         indices = [pending[offset] for offset in renew]
@@ -649,6 +1037,8 @@ class STVClient:
                             data[offset] = item
                     fallback = []
                     for index, item in zip(pending, data):
+                        if item is None:
+                            continue
                         try:
                             self._chapter_code(item)
                         except STVError as exc:
@@ -2998,16 +3388,30 @@ async def 生成STV下载回复流(event: Any, source: str, config: Any = None) 
             contents = []
             selected = []
             failures = skipped_vip
-            # 每批最多100章复用同一会话和密钥，批内并发；结果仍按原目录顺序合并。
-            for offset in range(0, len(chapters), STV_DOWNLOAD_CONCURRENCY):
-                batch = chapters[offset:offset + STV_DOWNLOAD_CONCURRENCY]
-                bodies = await client.chapter_batch(host, number, [str(chapter["cid"]) for chapter in batch])
-                for chapter, body in zip(batch, bodies):
-                    if body is None:
-                        failures += 1
-                        continue
-                    selected.append(chapter)
-                    contents.append(body["content"])
+            results: list[dict[str, Any] | None] = [None] * len(chapters)
+            pending = list(range(len(chapters)))
+            # 每批最多200章复用同一会话和密钥，批内并发；瞬时失败的章节补读一次。
+            for _ in range(2):
+                failed = []
+                for offset in range(0, len(pending), STV_DOWNLOAD_CONCURRENCY):
+                    indices = pending[offset:offset + STV_DOWNLOAD_CONCURRENCY]
+                    bodies = await client.chapter_batch(
+                        host, number, [str(chapters[index]["cid"]) for index in indices],
+                    )
+                    for index, body in zip(indices, bodies):
+                        if body is None:
+                            failed.append(index)
+                        else:
+                            results[index] = body
+                pending = failed
+                if not pending:
+                    break
+            for chapter, body in zip(chapters, results):
+                if body is None:
+                    failures += 1
+                    continue
+                selected.append(chapter)
+                contents.append(body["content"])
             if not contents:
                 logger.info("STV小说没有可下载章节：书籍编号=%s, 总章节=%s, skipped=%s",
                             identity, total_chapters, failures)
