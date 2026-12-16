@@ -154,7 +154,17 @@ async def _读取移除响应(响应):
     return json.loads(原文)
 
 
+# 保留未开放接口的协议定义和控制台路由，禁止发起请求。
+_成员和黑名单接口开放 = False
+
+
+def _尚未开放():
+    return _错误("not_available", "QQ 暂未开放此接口", 501)
+
+
 async def _请求(chat_id, appid, http, stage, method, path, *, params=None, body=None, 校验授权=None):
+    if not _成员和黑名单接口开放 and stage in {"members", "member", "blacklist", "blacklist_op"}:
+        return _尚未开放()
     # 核心、网页、身份核验及群管在实际发送处共用官方额度。
     请求已提交 = False
     审批操作 = stage.startswith("group_approval_")
@@ -515,10 +525,14 @@ async def 写入群审批策略(chat_id, appid="", *, 操作, 参数, 校验授�
 
 
 async def 获取群成员列表(chat_id, appid="", cursor="", force=False, 上下文=None):
+    if not _成员和黑名单接口开放:
+        return _尚未开放()
     return await _分页读取(chat_id, appid, "members", "/v2/groups/%s/members" % chat_id, "members", cursor, 0, force, 上下文)
 
 
 async def 获取群成员信息(chat_id, appid="", member_openid="", force=False, 上下文=None):
+    if not _成员和黑名单接口开放:
+        return _尚未开放()
     if not _标识有效(member_openid) or type(force) is not bool:
         return _错误("invalid_member", "成员参数无效", 400)
     通道, 错误 = _通道(chat_id, appid, 上下文)
@@ -550,6 +564,8 @@ async def 获取群成员信息(chat_id, appid="", member_openid="", force=False
 
 
 async def 获取群黑名单(chat_id, appid="", cursor="", limit=20, force=False, 上下文=None):
+    if not _成员和黑名单接口开放:
+        return _尚未开放()
     if type(limit) is not int or not 1 <= limit <= 100:
         return _错误("invalid_limit", "黑名单分页参数无效", 400)
     return await _分页读取(chat_id, appid, "blacklist", "/v2/groups/%s/member_blacklist" % chat_id, "users", cursor, limit, force, 上下文)
@@ -752,6 +768,8 @@ async def _执行批量移除(chat_id, appid, http, member_openids, add_to_membe
     固定数据库键 = 消息记录._群成员状态上下文()[1]
     固定令牌 = getattr(http, "_token", None)
     member_openids = list(member_openids)
+    if add_to_member_blacklist and not _成员和黑名单接口开放:
+        return _尚未开放()
     请求体 = {"member_openids": member_openids}
     if add_to_member_blacklist:
         请求体["add_to_member_blacklist"] = True
@@ -1047,6 +1065,8 @@ async def _移除后撤回消息(
 
 
 async def 操作群黑名单(chat_id, appid="", op="", member_openids=None, 上下文=None):
+    if not _成员和黑名单接口开放:
+        return _尚未开放()
     if not isinstance(op, str) or op not in {"add", "del"} or not _批量有效(member_openids):
         return _错误("invalid_operation", "黑名单操作参数无效，单次最多 20 人", 400)
     通道, 错误 = _通道(chat_id, appid, 上下文)

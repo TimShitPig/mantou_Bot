@@ -7856,6 +7856,8 @@ async def _请求群资料GET(
     请求时序: dict[str, float] | None = None,
 ) -> Any:
     """同一 Token、对象和端点合并在途 GET；强制刷新也遵守失败冷却。"""
+    if getattr(route, "path", "") == "/v2/groups/{group_openid}/members/{member_openid}":
+        raise ValueError("群成员信息接口暂未开放")
     if 请求时序 is not None:
         请求时序["started_at"] = 0.0
     if str(getattr(route, "method", "")).upper() != "GET":
@@ -11158,7 +11160,8 @@ async def 撤回消息(
             目标 = "" if 自身 else str(记录.get("user_id") or "")
             if not 自身 and not 目标:
                 raise 群管功能.QQ官方群操作错误("identity_unknown")
-            已核实成员 = not 自身 and _撤回原始成员(记录, 会话标识, appid, 消息ID, 目标)
+            if not 自身 and not _撤回原始成员(记录, 会话标识, appid, 消息ID, 目标):
+                raise 群管功能.QQ官方群操作错误("identity_unknown")
             状态 = _读取群机器人状态(会话标识, appid)
             if not 自身:
                 限制 = 联动撤回限制(会话标识, appid)
@@ -11167,7 +11170,6 @@ async def 撤回消息(
             角色时间 = max(状态["checked_at"], 状态["change_timestamps"].get("member_role", 0))
             if (状态["status"] == "active" and 状态["appid"] == appid and 状态["group_openid"] == 会话标识
                     and 状态["member_role"] in {"owner", "admin", "member"}
-                    and (自身 or 已核实成员 or 状态["member_openid"])
                     and 0 <= time.time() - 角色时间 < 群机器人状态缓存有效期秒):
                 身份 = dict(appid=appid, group_id=会话标识, http=http, token=令牌, database_key=固定数据库键,
                           bot_openid=状态["member_openid"], bot_role=状态["member_role"], checked_at=time.monotonic())
@@ -11175,11 +11177,8 @@ async def 撤回消息(
                 阶段 = "bot_state"
                 身份 = await 群管功能.获取QQ官方群操作身份(bot, 会话标识)
                 校验作用域()
-            if 已核实成员:
+            if not 自身:
                 身份.update(member_openid=目标, member_role="member", member_bot=目标 == 身份["bot_openid"])
-            elif not 自身:
-                阶段 = "member"
-                身份 = await 群管功能.获取QQ官方群操作身份(bot, 会话标识, 目标, 机器人身份=身份)
             身份 = 群管功能.校验QQ官方群操作权限(身份, "recall", 自身消息=自身)
             校验作用域()
             身份["recall_generation"] = 清理代次
@@ -11196,14 +11195,13 @@ async def 撤回消息(
                        阶段, 原因, type(exc).__name__, 字段["http_status"], 字段["code"], 字段["err_code"])
         if isinstance(exc, 群管功能.QQ官方群操作错误):
             提示 = exc.message
-        elif 阶段 in {"bot_state", "member"}:
+        elif 阶段 == "bot_state":
             from 功能文件.管理功能.群聊功能 import 群聊设置
 
             诊断 = 群聊设置._群身份查询诊断(exc)
             原因字段 = 诊断.get("last_failure") or 诊断
             if "11253" in (原因字段.get("code"), 原因字段.get("err_code")):
-                查询 = "机器人群内状态" if 阶段 == "bot_state" else "群成员信息"
-                提示 = f"未提交撤回，机器人未开通{查询}查询权限（11253），请向 QQ 平台申请"
+                提示 = "未提交撤回，机器人未开通机器人群内状态查询权限（11253），请向 QQ 平台申请"
             else:
                 提示 = "未提交撤回，" + 群聊设置.群成员资料失败提示(诊断)
         elif 阶段 == "message":

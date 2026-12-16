@@ -1135,7 +1135,7 @@ class QQ官方群操作错误(RuntimeError):
         self.message = {
             "bot_not_admin": "机器人不是该群管理员，无法执行此操作",
             "target_protected": "群主、管理员和机器人不能执行此成员操作",
-            "identity_unknown": "群成员身份未确认，请刷新资料后重试",
+            "identity_unknown": "无法从本群消息核实成员身份，暂不能执行此操作",
             "message_unknown": "消息归属未确认，请刷新消息后重试",
             "history_changed": "聊天记录已清理，请重新选择消息",
             "recall_disabled": "该群未授权机器人撤回他人消息",
@@ -1189,16 +1189,22 @@ async def 获取QQ官方群操作身份(
         if 成员标识 == 身份["bot_openid"]:
             身份.update(member_openid=成员标识, member_role=身份["bot_role"], member_bot=True)
         else:
-            数据 = await 消息记录._请求群资料GET(http, Route(
-                "GET", "/v2/groups/{group_openid}/members/{member_openid}",
-                group_openid=群号, member_openid=成员标识,
-            ))
-            if (not isinstance(数据, dict) or 数据.get("member_openid") != 成员标识
-                    or not isinstance(数据.get("member_role"), str)
-                    or 数据["member_role"] not in {"member", "admin", "owner"}
-                    or type(数据.get("bot")) is not bool):
+            # 成员详情未开放。只采信该成员最近的同群、同应用官方事件。
+            会话 = 消息记录._读取作用域会话缓存(群号, "group", appid)
+            for 记录 in reversed(会话.get("messages") or []):
+                if (记录.get("user_id") != 成员标识 or 记录.get("appid") != appid
+                        or 记录.get("chat_type") != "group" or 记录.get("_session") != 群号):
+                    continue
+                编号 = 记录.get("message_id")
+                时间 = 记录.get("ts")
+                if (not 编号 or 记录.get("is_self") or type(时间) not in (int, float)
+                        or not 0 <= time.time() - 时间 <= 120
+                        or not 消息记录._撤回原始成员(记录, 群号, appid, 编号, 成员标识)):
+                    raise QQ官方群操作错误("identity_unknown")
+                身份.update(member_openid=成员标识, member_role="member", member_bot=False)
+                break
+            else:
                 raise QQ官方群操作错误("identity_unknown")
-            身份.update(member_openid=成员标识, member_role=数据["member_role"], member_bot=数据["bot"])
     _校验QQ官方固定权限(bot, 群号, 身份, "identity")
     return 身份
 

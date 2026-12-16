@@ -5301,8 +5301,6 @@
       const msgGroupSnapshotScope = (target) => JSON.stringify([target?.chat_id || '', target?.chat_type || '', target?.appid || '']);
       const msgGroupSnapshotVisible = () => !$('page-messages')?.hidden && document.visibilityState !== 'hidden';
       const stopMsgGroupSnapshots = () => {
-        msgMentionLookup?.abort();
-        msgMentionLookup = null;
         Object.keys(msgGroupSnapshotTasks).forEach((kind) => {
           const task = msgGroupSnapshotTasks[kind];
           msgGroupSnapshotTasks[kind] = null;
@@ -9150,7 +9148,6 @@
           return;
         }
         syncMsgMentionPreview();
-        void lookupMsgReplyMention();
         renderMsgQuotePreview();
         const referenceIndex = buildMsgReferenceIndex(msgs, data.references, profiles);
         const renderSignature = JSON.stringify({
@@ -10696,12 +10693,12 @@
           $(`msg-group-${kind}-count`).textContent = `已选 ${page.selected.size} / 20`;
           $(`msg-group-${kind}-prev`).disabled = busy || page.loading || page.index === 0;
           $(`msg-group-${kind}-next`).disabled = busy || page.loading || !page.nextCursor;
-          $(`msg-group-${kind}-refresh`).disabled = busy || page.loading;
+          $(`msg-group-${kind}-refresh`).disabled = !groupDirectoryAvailable || busy || page.loading;
           $(`msg-group-${kind}-remove`).disabled = !canSelect || page.selected.size < 1;
           $('msg-group-blacklist-page').textContent = `第 ${page.index + 1} 页 · 每页 20 人`;
         }
-        $('msg-group-blacklist-openid').disabled = !manageable || busy;
-        $('msg-group-blacklist-add').disabled = !manageable || busy;
+        $('msg-group-blacklist-openid').disabled = !groupDirectoryAvailable || !manageable || busy;
+        $('msg-group-blacklist-add').disabled = !groupDirectoryAvailable || !manageable || busy;
         $('msg-group-mutes-refresh').disabled = busy || Boolean(session.muteLoading);
       };
       const closeGroupSettings = (force = false) => {
@@ -10786,11 +10783,11 @@
         all.checked = checked > 0 && (checked === candidates || page.selected.size >= 20);
         all.indeterminate = checked > 0 && !all.checked;
         $('msg-group-members-next').hidden = !page.nextCursor;
-        $('msg-group-members-next').disabled = $('msg-group-members-refresh').disabled = busy || page.loading;
+        $('msg-group-members-next').disabled = $('msg-group-members-refresh').disabled = !groupDirectoryAvailable || busy || page.loading;
         $('msg-group-members-pick').disabled = !enabled;
         $('msg-group-members-remove').disabled = !canPick || !page.selected.size || page.selected.size > 20;
         $('msg-group-members-cancel').disabled = busy;
-        $('msg-group-remove-blacklist').disabled = !canPick;
+        $('msg-group-remove-blacklist').disabled = !groupDirectoryAvailable || !canPick;
         $('msg-group-members-count').textContent = `已选 ${page.selected.size} / 20 人`;
         $('msg-group-members-chosen').innerHTML = Array.from(page.selected, (id) => {
           const member = byId.get(id);
@@ -10862,58 +10859,12 @@
         return groupRailCurrent(rail) ? getGroupRailPage(target, kind) : null;
       };
       // 只补当前群最新一条机器人回复开头的提及。优先等已发起的侧栏请求，不让历史页触发批量查询。
-      let msgMentionLookup = null;
-      const msgMentionCooldown = new Map();
-      const missingMsgReplyMention = (target) => {
-        if (!msgGroupSnapshotVisible() || msgState.historyWindow || msgState.recalledOnly || msgState.chatRemoved
-          || (compactMessageViewport.matches && !document.body.classList.contains('msg-mobile-chat-view'))) return '';
-        for (let i = msgState.messages.length - 1; i >= 0; i--) {
-          const m = msgState.messages[i];
-          if (!String(m.source || '').startsWith('bot_') || m.appid !== target.appid || m.chat_type !== 'group'
-            || (m.chat_id && m.chat_id !== target.chat_id) || (m._session && m._session !== target.chat_id)
-            || m.optimistic_id || m.send_status === 'failed' || msgIsRecalled(m)) continue;
-          const id = String(m.content || '').match(/^\s*@*<@!?([A-Za-z0-9_-]{5,128})>/)?.[1];
-          if (!id || msgKnownMention(id) || msgNicknameState(msgState.profiles[id], id)
-            || msgMemberRemoved({...target, user_id:id}, msgState.profiles[id])) return '';
-          return id;
-        }
-        return '';
-      };
-      const lookupMsgReplyMention = async () => {
-        const target = captureGroupTarget();
-        if (!target || msgMentionLookup || activeView !== 'messages') return;
-        const id = missingMsgReplyMention(target);
-        if (!id) return;
-        const key = JSON.stringify([target.appid, target.chat_id, id]);
-        if (msgMentionCooldown.get(key) > Date.now()) return;
-        const generation = msgMemberOperationContext();
-        const controller = msgMentionLookup = new AbortController();
-        const current = () => !controller.signal.aborted && msgKickTargetCurrent(target, generation)
-          && missingMsgReplyMention(target) === id;
-        let timeout;
-        try {
-          await groupRailFor(target)?.members?.pending;
-          if (!current()) return;
-          msgMentionCooldown.delete(key);
-          msgMentionCooldown.set(key, Date.now() + 60000);
-          if (msgMentionCooldown.size > 256) msgMentionCooldown.delete(msgMentionCooldown.keys().next().value);
-          timeout = setTimeout(() => controller.abort(), 10000);
-          const data = await api('message/group-member/info', {method:'POST', signal:controller.signal,
-            body:JSON.stringify({...target, member_openid:id})});
-          if (current() && msgGroupSnapshotMatches(data, target) && data.member?.member_openid === id) {
-            applyMsgRosterMentions(target, [data.member]);
-          }
-        } catch (error) {
-          if (error.status === 401 && current()) showAuthError(error);
-        } finally {
-          clearTimeout(timeout);
-          if (msgMentionLookup === controller) {
-            msgMentionLookup = null;
-            // 在途期间若已出现新的回复，只检查当前最新一条，跳过中间消息。
-            if (msgKickTargetCurrent(target, generation) && missingMsgReplyMention(target) !== id) void lookupMsgReplyMention();
-          }
-        }
-      };
+      // 保留成员和黑名单页面，暂不向宿主发送未开放的接口请求。
+      const groupDirectoryAvailable = false;
+      if (!groupDirectoryAvailable) {
+        $('msg-rail-find').disabled = true;
+        $('msg-group-members-search').disabled = true;
+      }
       const renderGroupRail = (rail, kind) => {
         if (!groupRailCurrent(rail)) return;
         const page = rail[kind];
@@ -10941,6 +10892,11 @@
       };
       const loadGroupRail = (rail, kind, force = false) => {
         if (!groupRailCurrent(rail) || rail[kind]?.pending) return;
+        if (!groupDirectoryAvailable && kind === 'members') {
+          $('msg-rail-status').textContent = 'QQ 暂未开放群成员列表';
+          $('msg-rail-more').hidden = true;
+          return;
+        }
         const page = rail[kind] ||= {rows:[], cursors:new Set(), nextCursor:'', loaded:false};
         const cursor = force ? '' : page.nextCursor;
         const controller = page.controller = new AbortController();
@@ -11059,7 +11015,7 @@
         $('msg-group-title').textContent = title;
         $('msg-group-openid').textContent = target.chat_id;
         $('msg-group-remark-preview').textContent = (session.localRemark ?? settings?.remark ?? session.initialRemark) || '填写备注';
-        $('msg-group-total').textContent = count !== null ? `查看${count}名群成员` : '查看全部成员';
+        $('msg-group-total').textContent = !groupDirectoryAvailable ? '暂未开放' : count !== null ? `查看${count}名群成员` : '查看全部成员';
         const preview = members.rows.slice(0, 14).map((member) => {
           const name = esc(groupMemberName(member));
           return `<button type="button" data-group-member-info="${esc(member.member_openid)}" title="${name}"><span class="msg-avatar">${groupMemberAvatar(member,session)}</span><small>${name}</small></button>`;
@@ -11086,6 +11042,14 @@
       const loadGroupSettingsPage = async (session, kind, force = false, more = false) => {
         if (!groupSettingsCurrent(session) || groupSettingsState.mutating || session[kind].loading) return;
         const page = session[kind], members = kind === 'members';
+        if (!groupDirectoryAvailable) {
+          page.available = false;
+          page.error = 'QQ 暂未开放' + (members ? '群成员列表和资料查询' : '群黑名单查询和操作');
+          groupSettingsMessage(kind, page.error);
+          if (members) $('msg-group-grid-status').textContent = page.error;
+          groupSettingsControls();
+          return;
+        }
         const cursor = members ? (more ? page.nextCursor : '') : page.cursors[page.index] || '';
         if (more && !cursor) return;
         page.loading = true; page.error = '';
@@ -11394,6 +11358,7 @@
       const showGroupMemberInfo = async (id, source = null) => {
         const session = groupSettingsState.session;
         if (!groupSettingsCurrent(session) || groupSettingsState.mutating || session.members.picking) return;
+        if (!groupDirectoryAvailable) return toast('QQ 暂未开放群成员资料查询');
         const request = ++session.detailRequest;
         session.detailFocus = source;
         const detail = $('msg-group-member-detail');
@@ -11453,6 +11418,7 @@
         });
       };
       const updateGroupSettingsBlacklist = async (op) => {
+        if (!groupDirectoryAvailable) return toast('QQ 暂未开放群黑名单操作');
         const session = groupSettingsState.session;
         if (!groupSettingsCurrent(session) || groupSettingsState.mutating) return;
         const ids = op === 'add' ? [$('msg-group-blacklist-openid').value.trim()].filter(Boolean) : Array.from(session.blacklist.selected);
