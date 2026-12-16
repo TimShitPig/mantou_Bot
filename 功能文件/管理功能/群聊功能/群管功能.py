@@ -1138,6 +1138,8 @@ class QQ官方群操作错误(RuntimeError):
             "identity_unknown": "群成员身份未确认，请刷新资料后重试",
             "message_unknown": "消息归属未确认，请刷新消息后重试",
             "history_changed": "聊天记录已清理，请重新选择消息",
+            "recall_disabled": "该群未授权机器人撤回他人消息",
+            "bot_removed": "机器人已不在本群",
             "rate_limited": "操作过于频繁，请稍后重试",
         }.get(reason, "群聊与机器人身份不匹配，请刷新资料后重试")
         super().__init__(self.message)

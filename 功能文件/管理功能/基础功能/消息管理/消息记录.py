@@ -11069,6 +11069,41 @@ async def _读取撤回操作记录(会话标识: str, 消息ID: str, appid: str
     return next((项 for 项 in 匹配 if 项.get("recalled") is True), 匹配[0])
 
 
+def _撤回原始成员(记录: dict, 群: str, appid: str, 编号: str, 成员: str) -> bool:
+    """只信任服务端保存的同一条 QQ 群事件，不读引用、正文或网页提交的角色。"""
+    from 功能文件.管理功能.群聊功能 import 群管功能
+
+    if 记录.get("is_bot") or _规范QQ群成员角色(记录.get("member_role")) in {"admin", "owner"}:
+        raise 群管功能.QQ官方群操作错误("target_protected")
+    if 记录.get("source") != "qq_official" or not _OPENID规则.fullmatch(成员):
+        return False
+    原文 = 记录.get("raw_message")
+    if isinstance(原文, str):
+        if len(原文) > 65536:
+            return False
+        try:
+            原文 = json.loads(原文)
+        except (ValueError, RecursionError):
+            return False
+    for _ in range(4):
+        if not isinstance(原文, dict):
+            break
+        if any(str(原文.get(键, appid)) != appid for 键 in ("appid", "app_id")):
+            raise 群管功能.QQ官方群操作错误("scope_mismatch")
+        作者 = 原文.get("author")
+        if isinstance(作者, dict) and 原文.get("group_openid"):
+            if (原文["group_openid"] != 群 or 原文.get("group_id", 群) != 群
+                    or 原文.get("id", 编号) != 编号 or 原文.get("message_id", 编号) != 编号
+                    or 作者.get("member_openid", 成员) != 成员):
+                raise 群管功能.QQ官方群操作错误("scope_mismatch")
+            if 作者.get("bot") is True or 作者.get("is_you") is True or _规范QQ群成员角色(作者.get("member_role")) in {"admin", "owner"}:
+                raise 群管功能.QQ官方群操作错误("target_protected")
+            return ((原文.get("id") or 原文.get("message_id")) == 编号 and 作者.get("member_openid") == 成员
+                    and 作者.get("member_role") == "member" and 作者.get("bot") is False)
+        原文 = next((原文[k] for k in ("raw_data", "d", "data", "payload") if isinstance(原文.get(k), dict)), None)
+    return False
+
+
 async def 撤回消息(
     会话标识: str, 消息ID: str, appid: str = "", 类型: str = ""
 ) -> dict[str, Any]:
@@ -11123,8 +11158,28 @@ async def 撤回消息(
             目标 = "" if 自身 else str(记录.get("user_id") or "")
             if not 自身 and not 目标:
                 raise 群管功能.QQ官方群操作错误("identity_unknown")
-            阶段 = "identity"
-            身份 = await 群管功能.获取QQ官方群操作身份(bot, 会话标识, 目标)
+            已核实成员 = not 自身 and _撤回原始成员(记录, 会话标识, appid, 消息ID, 目标)
+            状态 = _读取群机器人状态(会话标识, appid)
+            if not 自身:
+                限制 = 联动撤回限制(会话标识, appid)
+                if 限制:
+                    raise 群管功能.QQ官方群操作错误(限制)
+            角色时间 = max(状态["checked_at"], 状态["change_timestamps"].get("member_role", 0))
+            if (状态["status"] == "active" and 状态["appid"] == appid and 状态["group_openid"] == 会话标识
+                    and 状态["member_role"] in {"owner", "admin", "member"}
+                    and (自身 or 已核实成员 or 状态["member_openid"])
+                    and 0 <= time.time() - 角色时间 < 群机器人状态缓存有效期秒):
+                身份 = dict(appid=appid, group_id=会话标识, http=http, token=令牌, database_key=固定数据库键,
+                          bot_openid=状态["member_openid"], bot_role=状态["member_role"], checked_at=time.monotonic())
+            else:
+                阶段 = "bot_state"
+                身份 = await 群管功能.获取QQ官方群操作身份(bot, 会话标识)
+                校验作用域()
+            if 已核实成员:
+                身份.update(member_openid=目标, member_role="member", member_bot=目标 == 身份["bot_openid"])
+            elif not 自身:
+                阶段 = "member"
+                身份 = await 群管功能.获取QQ官方群操作身份(bot, 会话标识, 目标, 机器人身份=身份)
             身份 = 群管功能.校验QQ官方群操作权限(身份, "recall", 自身消息=自身)
             校验作用域()
             身份["recall_generation"] = 清理代次
@@ -11141,10 +11196,16 @@ async def 撤回消息(
                        阶段, 原因, type(exc).__name__, 字段["http_status"], 字段["code"], 字段["err_code"])
         if isinstance(exc, 群管功能.QQ官方群操作错误):
             提示 = exc.message
-        elif 阶段 == "identity":
+        elif 阶段 in {"bot_state", "member"}:
             from 功能文件.管理功能.群聊功能 import 群聊设置
 
-            提示 = "未提交撤回，" + 群聊设置.群成员资料失败提示(群聊设置._群身份查询诊断(exc))
+            诊断 = 群聊设置._群身份查询诊断(exc)
+            原因字段 = 诊断.get("last_failure") or 诊断
+            if "11253" in (原因字段.get("code"), 原因字段.get("err_code")):
+                查询 = "机器人群内状态" if 阶段 == "bot_state" else "群成员信息"
+                提示 = f"未提交撤回，机器人未开通{查询}查询权限（11253），请向 QQ 平台申请"
+            else:
+                提示 = "未提交撤回，" + 群聊设置.群成员资料失败提示(诊断)
         elif 阶段 == "message":
             提示 = "未能读取消息归属，请刷新消息后重试"
         elif 阶段 == "session" or 原因 == "authentication_missing":
