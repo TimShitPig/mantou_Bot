@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，控制台集成在 AstrBot 工作台插件页中，并提供免费阅读 APP 书源和 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.737-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.738-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.737 |
+| 版本 | v6.1.738 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -296,6 +296,8 @@ UC、夸克、百度以配置目录为总目录，小说上传进入 `总目录/
 插件在 10 秒内最多读取 16 KiB 的图床错误响应。收到完整的 HTTP 400 固定响应时，日志分别记录 `server_format_not_allowed`（图床限制该扩展名）、`server_file_invalid`（文件名或类型异常）、`server_telegram_unconfigured`（无可用 Telegram 渠道）或 `server_telegram_upload`（渠道上传或后续处理失败）。HTTP 500 继续区分 `server_storage_unconfigured`（未配置 KV/D1）和 `server_storage_write`（元数据写入失败）。其他响应保留 `http`，不输出响应原文或票据。渠道处理失败时文件可能已经发出，上传结果未知时仍保持待确认。
 
 ## 网页消息记录与群管理
+
+在 AstrBot 停用机器人后，仍可查看该机器人的聊天记录和已缓存的群资料。后台暂停查询群信息、机器人角色及禁言状态。重新启用并连接成功后，后台会在后续轮询中更新到期的群资料，也可以点击「刷新群信息」。每次轮询只处理归属已确认的会话，停用机器人不会占用其他机器人的刷新名额。
 
 网页聊天按同条原始消息中的已知编号显示 QQ 系统表情，Unicode 表情保持原字符；只有“偷笑”等普通文字、原始编号已丢失或图片无法读取时保留文字。表情小图不作为聊天附件重复上传。
 

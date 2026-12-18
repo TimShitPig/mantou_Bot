@@ -5487,16 +5487,20 @@ async def _处理消息禁言(request: web.Request) -> web.Response:
 def _读取网页群状态快照(
     类型: str, 会话标识: str, appid: str = "", 强制: bool = False,
 ) -> dict[str, Any]:
-    """状态读取不等待官方接口；未取得资料时明确返回 pending。"""
+    """状态读取不等待官方接口。停用或未连接时只返回快照，不触发补查。"""
     from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
     会话标识, appid = 消息记录._网页群状态作用域(会话标识, appid)
-    if not 消息记录.群会话允许查询资料(会话标识, appid):
+    允许查询 = 消息记录.群会话允许查询资料(会话标识, appid)
+    通道可用 = 允许查询 and 消息记录.群资料通道可用(appid)
+    if not 通道可用:
         for 清理键 in (("roles", appid, 会话标识), ("mutes", appid, 会话标识)):
             旧任务 = 群状态刷新任务.pop(清理键, None)
             if 旧任务 is not None and not 旧任务.done():
                 旧任务.cancel()
-            群状态刷新失败冷却.pop(清理键, None)
+            if not 允许查询:
+                群状态刷新失败冷却.pop(清理键, None)
+    if not 允许查询:
         状态 = {
             "chat_id": 会话标识, "chat_type": "group", "appid": appid,
             "available": False, "has_data": False, "cached": False,
@@ -5524,7 +5528,7 @@ def _读取网页群状态快照(
         if 截止 <= 当前时间:
             群状态刷新失败冷却.pop(冷却键, None)
     冷却中 = 群状态刷新失败冷却.get(键, 0.0) > 当前时间
-    if (需要刷新 or 强制) and 现有任务 is None and (强制 or not 冷却中):
+    if 通道可用 and (需要刷新 or 强制) and 现有任务 is None and (强制 or not 冷却中):
         global _群状态刷新并发
         if _群状态刷新并发 is None:
             _群状态刷新并发 = asyncio.Semaphore(2)
@@ -5535,6 +5539,7 @@ def _读取网页群状态快照(
                 return (
                     群状态刷新任务.get(键) is asyncio.current_task()
                     and 消息记录.群会话允许查询资料(键[2], 键[1])
+                    and 消息记录.群资料通道可用(键[1])
                 )
 
             try:
@@ -5579,7 +5584,11 @@ def _读取网页群状态快照(
     状态["refreshing"] = 现有任务 is not None and not 现有任务.done()
     冷却剩余 = max(0.0, 群状态刷新失败冷却.get(键, 0.0) - time.monotonic())
     状态["retry_after_ms"] = 1000
-    if 冷却剩余 and 需要刷新 and not 状态["refreshing"]:
+    if not 通道可用:
+        状态["pending"] = False
+        状态["stale"] = bool(状态.get("has_data"))
+        状态["status"] = "stale" if 状态["stale"] else "unavailable"
+    elif 冷却剩余 and 需要刷新 and not 状态["refreshing"]:
         状态["pending"] = False
         状态["status"] = "stale" if 状态.get("has_data") else "unavailable"
         状态["next_refresh_at"] = time.time() + 冷却剩余
@@ -6058,13 +6067,11 @@ async def _处理群信息刷新(request: web.Request) -> web.Response:
     try:
         from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 
-        # 网页按钮表示管理员明确要求更新，忽略 24 小时缓存和失败冷却。
-        结果 = await 消息记录.刷新群信息(
-            会话标识,
-            str((数据 or {}).get("appid") or ""),
-            强制=True,
-        )
+        appid = 消息记录._获取群信息appid(会话标识, str((数据 or {}).get("appid") or ""))
+        结果 = await 消息记录.刷新群信息(会话标识, appid, 强制=True)
         if 结果 is None:
+            if appid and not 消息记录.群资料通道可用(appid):
+                return _控制台错误(409, "机器人已停用或尚未连接，请在 AstrBot 启用并连接后再刷新")
             return _控制台错误(409, "群信息刷新失败")
         清理消息列表缓存()
         return web.json_response({"ok": True, **结果})
