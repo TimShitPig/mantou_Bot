@@ -9340,10 +9340,10 @@
           const plainContent = plainMsgPreview(displayContent, profiles);
           const isWelcomeMessage = botMessage && msgState.chatType === 'group'
             && /^欢迎\s*@.+?\s+加入本群/.test(plainContent)
-            && /点击下方按钮查看使用教程和小说列表/.test(plainContent);
+            && /点击下方按钮查看使用教程/.test(plainContent);
           const keyboardHtml = renderMsgKeyboardButtons(m.keyboard_buttons);
           const welcomeKeyboardHtml = keyboardHtml || (isWelcomeMessage
-            ? '<div class="msg-inline-keyboard" role="group" aria-label="QQ消息按钮预览"><div class="msg-inline-keyboard-row" style="--msg-keyboard-cols:2"><span class="msg-inline-keyboard-button" aria-disabled="true">使用教程</span><span class="msg-inline-keyboard-button" aria-disabled="true">小说列表</span></div></div>'
+            ? '<div class="msg-inline-keyboard" role="group" aria-label="QQ消息按钮预览"><div class="msg-inline-keyboard-row" style="--msg-keyboard-cols:1"><span class="msg-inline-keyboard-button" aria-disabled="true">使用教程</span></div></div>'
             : '');
           const mediaBeforeText = mediaTextPosition
             ? mediaTextPosition.before

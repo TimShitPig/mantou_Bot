@@ -819,16 +819,13 @@ def _找书平台显示名(平台: str) -> str:
     return "知乎小说" if 平台 == "盐言" else 平台
 
 
-def _格式化找书空结果(关键词: str, 平台显示名: str = "") -> str:
+def _格式化找书空结果(关键词: str) -> str:
     if not 关键词:
-        return f"{平台显示名}没有找到相关书籍"
-    return f"{平台显示名}没有找到和「{关键词}」相关的书"
+        return "没有找到相关书籍"
+    return f"没有找到和「{关键词}」相关的书"
 
 
 def _格式化找书等待提示(查询: dict[str, str]) -> str:
-    平台 = _找书平台显示名(查询.get("platform", ""))
-    if 平台:
-        return f"正在为您在{平台}查找「{查询['keyword']}」，请稍等"
     return f"正在为您找{查询['keyword']}请稍等"
 
 
@@ -3579,19 +3576,14 @@ async def _补全本页知乎资料(会话: dict[str, Any]) -> None:
             await asyncio.gather(*任务, return_exceptions=True)
 
 
-def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str, str]:
+def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str]:
     书名 = 清理文本(项.get("title") or "未知") or "未知"
     作者 = 清理文本(项.get("author") or "未知") or "未知"
     平台 = 清理文本(项.get("platform") or "未知") or "未知"
     状态 = 规范化找书状态(项, platform=平台)
-    平台 = _找书平台显示名(平台)
-    if 平台 == "番茄畅听":
-        平台 = "番茄小说"
-    if 平台 == "STV":
-        平台 = STV小说.获取STV书源名称(项.get("book_id")) if STV小说 is not None else "未知书源"
     if 平台 == "番茄" and 项.get("_match_type") == "official_suggestion":
         书名 += "（猜你想找）"
-    return 书名, 作者, 平台, 状态
+    return 书名, 作者, 状态
 
 
 找书书目分隔线 = "──────────"
@@ -3599,11 +3591,10 @@ def _找书展示字段(项: dict[str, Any]) -> tuple[str, str, str, str]:
 
 def 格式化找书结果(会话: dict[str, Any]) -> str:
     当前页, 页码, 总页 = _获取找书分页(会话)
-    平台 = _找书平台显示名(清理文本(会话.get("requested_platform") or ""))
     关键词 = 清理搜索关键词(会话.get("keyword"))
     if not 当前页:
-        return _格式化找书空结果(关键词, 平台)
-    行: list[str] = [f"{平台}找书结果 · {页码}/{总页}"]
+        return _格式化找书空结果(关键词)
+    行: list[str] = [f"找书结果 · {页码}/{总页}"]
     if 关键词:
         行.append(f"关键词：{关键词}")
     行.append("")
@@ -3614,8 +3605,8 @@ def 格式化找书结果(会话: dict[str, Any]) -> str:
         if 项 is None:
             行.extend(["暂不可用", ""])
             continue
-        书名, 作者, 来源, 状态 = _找书展示字段(项)
-        行.extend([f"书名：{书名}", f"作者：{作者} · {来源} · {状态}", ""])
+        书名, 作者, 状态 = _找书展示字段(项)
+        行.extend([f"书名：{书名}", f"作者：{作者} · {状态}", ""])
     翻页 = (["上一页"] if 页码 > 1 else []) + (["下一页"] if 页码 < 总页 else [])
     if 翻页:
         行.append("  ".join(翻页))
@@ -3624,13 +3615,12 @@ def 格式化找书结果(会话: dict[str, Any]) -> str:
 
 
 def 格式化找书结果MD(会话: dict[str, Any]) -> str:
-    """每本两行，书名、作者、平台和状态均可点选同一本书。"""
+    """每本两行，书名、作者和状态均可点选同一本书。"""
     当前页, 页码, 总页 = _获取找书分页(会话)
-    平台 = _找书平台显示名(清理文本(会话.get("requested_platform") or ""))
     关键词 = 清理搜索关键词(会话.get("keyword"))
     if not 当前页:
-        return _格式化找书空结果(关键词, 平台)
-    行: list[str] = [f"**{平台}找书结果 · {页码}/{总页}**"]
+        return _格式化找书空结果(关键词)
+    行: list[str] = [f"**找书结果 · {页码}/{总页}**"]
     if 关键词:
         行.extend(["", f"关键词：{关键词}"])
     行.append("")
@@ -3641,11 +3631,11 @@ def 格式化找书结果MD(会话: dict[str, Any]) -> str:
         if 项 is None:
             行.extend(["暂不可用", ""])
             continue
-        书名, 作者, 来源, 状态 = _找书展示字段(项)
+        书名, 作者, 状态 = _找书展示字段(项)
         指令 = f"选{序号}"
         行.extend([
             f"书名：{生成小说文字指令(指令, 书名)}",
-            f"作者：{生成小说文字指令(指令, f'{作者} · {来源} · {状态}')}",
+            f"作者：{生成小说文字指令(指令, f'{作者} · {状态}')}",
             "",
         ])
     行.append("直接发送编号，或点击书名、作者后发送")
@@ -3874,7 +3864,7 @@ async def _开始找书(
                 return None
             if 部分平台无匹配:
                 return _格式化找书空结果(关键词)
-            return f"{_找书平台显示名(指定平台)}搜索失败，请稍后再试"
+            return "搜索失败，请稍后再试"
         if 正在处理的找书.get(会话键) is not 查询标记:
             return None
         logger.info(
@@ -3882,10 +3872,9 @@ async def _开始找书(
             f"平台={指定平台 or '全部可用平台'}, 总数={len(结果)}, 会话={会话键}"
         )
         if not 结果:
-            return _格式化找书空结果(关键词, _找书平台显示名(指定平台))
+            return _格式化找书空结果(关键词)
         会话 = {
             "keyword": 关键词,
-            "requested_platform": 指定平台,
             "results": 结果,
             "page": 1,
             "ts": time.monotonic(),
