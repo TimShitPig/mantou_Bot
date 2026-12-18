@@ -64,7 +64,7 @@
     }
   },
   "legado_settings": {
-    "description": "阅读 APP 免费书源",
+    "description": "旧版阅读书源兼容配置（已停用）",
     "type": "object",
     "invisible": true,
     "items": {

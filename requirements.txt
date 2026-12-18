@@ -1,5 +1,4 @@
 aiohttp>=3.12
-beautifulsoup4>=4.12
 cryptography
 httpx[http2]
 requests

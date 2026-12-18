@@ -693,84 +693,6 @@
         });
       };
 
-      const sourceDialog = $('legado-dialog');
-      $('legado-open').addEventListener('click', () => {
-        if (!sourceDialog.open) sourceDialog.showModal();
-        sourceDialog.scrollTop = 0;
-      });
-      $('legado-close').addEventListener('click', () => sourceDialog.close());
-      sourceDialog.addEventListener('close', () => {
-        if ($('toast')?.parentElement === sourceDialog) document.body.appendChild($('toast'));
-      });
-      const renderLegado = (fields, editable) => {
-        const editor = $('legado-editor');
-        const enabled = fields.find(f => f.key === 'legado_enabled')?.value === true;
-        const address = fields.find(f => f.key === 'legado_base_url');
-        if (!address) return;
-        const base = String(address.value || '');
-        const sources = address.sources || {};
-        const previous = $('legado-choice')?.value;
-        $('legado-indicator').classList.toggle('online', enabled && !!base);
-        editor.innerHTML = `
-          <div class="legado-control">
-            <div class="legado-setting">
-              <div><label for="legado-enabled">公开书源</label>
-                <p>所有机器人共用。开启后任何人都能通过服务器免费搜索和阅读公开章节。</p></div>
-              <input id="legado-enabled" data-config-field="legado_enabled" type="checkbox" role="switch" ${enabled ? 'checked' : ''} ${editable ? '' : 'disabled'}>
-            </div>
-            <label for="legado-url">书源公网地址</label>
-            <input id="legado-url" data-config-field="legado_base_url" type="url" autocomplete="off" spellcheck="false" placeholder="https://books.example.com" value="${esc(base)}" ${editable ? '' : 'disabled'}>
-            <p>可带端口或代理前缀，省略 /legado/v1。</p>
-            <div class="legado-save"><span data-config-message role="status" class="config-message"></span>
-              <button class="primary-button" data-config-save type="button" ${editable ? '' : 'disabled'}>保存设置</button></div>
-          </div>
-          <div class="legado-share">
-            <label for="legado-choice">发给读者</label>
-            <select id="legado-choice"><option value="all">聚合搜索 · 全平台</option>
-              <option value="bundle">书源合集 · 可单独启用平台</option>
-              <optgroup label="单个平台">${Object.entries(sources).filter(([code]) => code !== 'all').map(([code,name]) =>
-                `<option value="${esc(code)}">${esc(name)}</option>`).join('')}</optgroup>
-            </select>
-            <div class="legado-link"><textarea id="legado-link" rows="2" aria-label="网络导入链接" readonly spellcheck="false"></textarea>
-              <button class="primary-button" id="legado-copy" type="button">复制链接</button></div>
-            <p id="legado-note" aria-live="polite"></p>
-            <a id="legado-download" target="_blank" rel="noreferrer noopener" hidden>下载 JSON 文件 ↓</a>
-          </div>
-          <p class="legado-help">阅读 APP → 我的 → 书源管理 → 右上角菜单 → 网络导入，粘贴链接后确认。可在 APP 内离线缓存。</p>`;
-        const toggle = $('legado-enabled'), input = $('legado-url'), choice = $('legado-choice');
-        const copy = $('legado-copy'), link = $('legado-link'), download = $('legado-download');
-        if (previous && [...choice.options].some(item => item.value === previous)) choice.value = previous;
-        const update = () => {
-          const changed = toggle.checked !== enabled || input.value.trim() !== base;
-          const ready = enabled && !!base && !changed;
-          const bundle = choice.value === 'bundle';
-          const path = bundle ? 'sources.json' : choice.value + '/source.json';
-          link.value = ready ? base + '/legado/v1/' + path : '';
-          link.placeholder = changed ? '保存后生成链接' : '开启书源并保存后生成链接';
-          copy.disabled = !ready;
-          download.hidden = !ready;
-          if (ready) download.href = link.value; else download.removeAttribute('href');
-          $('legado-note').textContent = bundle ? '导入合集后默认只启用聚合搜索。可在书源管理中改选单个平台。'
-            : choice.value === 'all' ? '同书按平台分列，站内按书号去重。慢平台稍后返回，重复搜索可查看补充结果。'
-            : address.catalogOnly?.includes(choice.value) ? '该平台仅提供公开书目和目录，不使用账号读取正文。'
-            : '只搜索所选平台。会员、锁定或无公开文字的章节可能无法阅读。';
-        };
-        toggle.addEventListener('change', update);
-        input.addEventListener('input', update);
-        choice.addEventListener('change', update);
-        link.addEventListener('click', () => link.select());
-        copy.addEventListener('click', async () => {
-          if (!link.value) return;
-          try { await navigator.clipboard.writeText(link.value); toast('已复制书源链接'); }
-          catch (_) { link.focus(); link.select(); toast('请手动复制选中的链接'); }
-        });
-        editor.querySelector('[data-config-save]').addEventListener('click', () => {
-          input.required = toggle.checked;
-          if (!input.reportValidity()) return;
-          saveConfig(editor);
-        });
-        update();
-      };
       const readerApiDialog = $('reader-api-dialog');
       const closeReaderApiDialog = () => {
         if (!readerApiDialog.open) return;
@@ -1453,7 +1375,6 @@
         const configList = $('config-list'); if (configList) configList.innerHTML = `<div class="config-item"><span>监听地址</span><strong>${esc(server.listen || '--')}</strong></div><div class="config-item"><span>访问地址</span><strong title="${esc(server.address)}">${esc(server.address || '--')}</strong></div><div class="config-item"><span>域名模式</span><strong>${data.config && data.config.custom_domain ? '自定义域名' : '自动服务器 IP'}</strong></div><div class="config-item"><span>登录方式</span><strong>${esc(data.config && data.config.auth_mode || '账号密码会话')}</strong></div>`;
         const configFields = data.config && data.config.fields || [];
         renderConfigEditor('basic-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => ['basic_settings', 'help_web_settings', 'shaoniandream_settings'].includes(field.category));
-        renderLegado(configFields, Boolean(data.config?.editable));
         renderConfigEditor('qq-reader-api-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'qq_reader_api_settings');
         renderConfigEditor('database-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'database_settings');
         renderDatabaseStatus(database);
@@ -4771,8 +4692,7 @@
         if ($('toast').parentElement !== document.body) document.body.appendChild($('toast'));
         document.querySelectorAll('#console-workspace input,#console-workspace textarea,#qq-reader-account-dialog input,#jinjiang-account-dialog input').forEach((node) => { node.value = ''; });
         closeRobotDialog();
-        sourceDialog.close();
-        for (const id of ['pan-grid','legado-editor','basic-config-editor','qq-reader-api-config-editor','database-config-editor']) if ($(id)) $(id).replaceChildren();
+        for (const id of ['pan-grid','basic-config-editor','qq-reader-api-config-editor','database-config-editor']) if ($(id)) $(id).replaceChildren();
         showNotice(''); showBotPicker(); renderBotProfiles();
         document.querySelectorAll('[data-page]').forEach((node) => { node.hidden = true; });
         for (const url of browserMediaObjectUrls.values()) { try { URL.revokeObjectURL(url); } catch (_) {} }

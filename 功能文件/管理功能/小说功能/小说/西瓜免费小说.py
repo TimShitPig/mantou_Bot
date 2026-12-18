@@ -476,10 +476,10 @@ async def 获取西瓜详情(session: aiohttp.ClientSession, book_id: str) -> tu
             "word_count": _文本(book.get("totalWordSize")) or "未知"}, chapters
 
 
-async def _正文元数据(session: aiohttp.ClientSession, book_id: str, batch: list[dict[str, str]], *, 自动支付: bool = True) -> dict[str, dict[str, Any]]:
+async def _正文元数据(session: aiohttp.ClientSession, book_id: str, batch: list[dict[str, str]]) -> dict[str, dict[str, Any]]:
     ids = [chapter["id"] for chapter in batch]
     response = await _请求(session, "1153", {"bookId": book_id, "chapterIds": ids,
-                           "autoPay": "1" if 自动支付 else "0", "keepShowAd": 1}, 2)
+                           "autoPay": "1", "keepShowAd": 1}, 2)
     data = response.get("data")
     rows = data.get("chapterInfo") if isinstance(data, dict) else None
     if not isinstance(rows, list) or ("bookId" in data and _书号(data["bookId"]) != book_id):

@@ -335,20 +335,6 @@ def 格式化小米字数(值: Any) -> str:
     return 格式化小说字数(值)
 
 
-def _小米书目(信息: dict[str, Any], 实际编号: str) -> dict[str, Any]:
-    return {
-        "book_id": 实际编号,
-        "title": str(信息.get("title") or "未知").strip(),
-        "author": str(信息.get("authors") or "未知").strip(),
-        "intro": str(信息.get("summary") or 信息.get("content") or "").strip(),
-        "status": {"1": "完结", "true": "完结", "0": "连载", "false": "连载"}.get(
-            str(信息.get("finish", "")).strip().lower(), "未知"
-        ),
-        "word_count": 信息.get("word_count") or 0,
-        "chapter_count": _安全整数(信息.get("chapter_count")),
-    }
-
-
 async def 获取小米详情(会话: aiohttp.ClientSession, 书籍编号: str) -> dict[str, Any]:
     新接口, 实际编号 = _拆分小米书籍编号(书籍编号)
     if 新接口:
@@ -364,7 +350,17 @@ async def 获取小米详情(会话: aiohttp.ClientSession, 书籍编号: str) -
             return {}
         if str(信息.get("source_id") or 信息.get("fiction_id") or "") != 实际编号:
             return {}
-        return _小米书目(信息, 实际编号)
+        return {
+            "book_id": 实际编号,
+            "title": str(信息.get("title") or "未知").strip(),
+            "author": str(信息.get("authors") or "未知").strip(),
+            "intro": str(信息.get("summary") or 信息.get("content") or "").strip(),
+            "status": {"1": "完结", "true": "完结", "0": "连载", "false": "连载"}.get(
+                str(信息.get("finish", "")).strip().lower(), "未知"
+            ),
+            "word_count": 信息.get("word_count") or 0,
+            "chapter_count": _安全整数(信息.get("chapter_count")),
+        }
     数据 = await _请求JSON(会话, f"{小米详情地址}/{urllib.parse.quote(书籍编号)}", {})
     if not _小米业务成功(数据):
         return {}
@@ -386,7 +382,7 @@ async def 获取小米详情(会话: aiohttp.ClientSession, 书籍编号: str) -
 
 
 async def 获取小米目录(
-    会话: aiohttp.ClientSession, 书籍编号: str, *, 书目: dict[str, Any] | None = None
+    会话: aiohttp.ClientSession, 书籍编号: str
 ) -> list[dict[str, Any]]:
     新接口, 实际编号 = _拆分小米书籍编号(书籍编号)
     if 新接口:
@@ -403,7 +399,7 @@ async def 获取小米目录(
                 return []
             信息 = 数据.get("item") if isinstance(数据.get("item"), dict) else {}
             返回编号 = str(信息.get("fiction_id") or 信息.get("source_id") or "")
-            if (书目 is not None or 返回编号) and 返回编号 != 实际编号:
+            if 返回编号 and 返回编号 != 实际编号:
                 return []
             目标数量 = _安全整数(信息.get("chapter_count"))
             项目列表 = 信息.get("toc")
@@ -429,8 +425,6 @@ async def 获取小米目录(
                 })
             if 目标数量 and len(目录) != 目标数量:
                 return []
-            if 书目 is not None and str(信息.get("title") or "").strip():
-                书目.update(_小米书目(信息, 实际编号))
             return 目录
         return []
     数据 = await _请求JSON(会话, f"{小米目录地址}/{urllib.parse.quote(书籍编号)}", {})

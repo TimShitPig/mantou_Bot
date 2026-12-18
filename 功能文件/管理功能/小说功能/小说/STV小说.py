@@ -544,9 +544,7 @@ class STVClient:
     """一次会话保存一个账号的 Cookie；正文 key 与 readcontextid 始终成对使用。"""
 
     def __init__(self, cookies: list[dict[str, Any]] | None = None, uid: str = "",
-                 *, chapter_download: bool = False, public_reader: bool = False):
-        if public_reader and (cookies or uid):
-            raise STVError("invalid_input")
+                 *, chapter_download: bool = False):
         if uid and not re.fullmatch(r"[1-9]\d*", str(uid)):
             raise STVError("invalid_input")
         self.uid = str(uid)
@@ -559,8 +557,7 @@ class STVClient:
         self._key_context = ""
         self._reward_offer: tuple[str, float] | None = None
         self.mutation_guard = None
-        self._public_reader = public_reader
-        self._chapter_download = chapter_download or public_reader
+        self._chapter_download = chapter_download
 
     async def __aenter__(self) -> STVClient:
         jar = aiohttp.CookieJar()
@@ -645,9 +642,6 @@ class STVClient:
         return pool
 
     async def _acquire_proxy(self, deadline: float | None = None) -> str | None:
-        # 公开书源只发游客直连，不让外部读者触发机器人代理池初始化和等待。
-        if self._public_reader:
-            return None
         pool = await self._proxy_pool()
         if pool is None:
             return None
@@ -766,7 +760,7 @@ class STVClient:
         data: dict[str, Any] | str | None = None, *, limit: int = 16 * 1024 * 1024,
         mutation: bool = False, account: bool = False,
     ) -> tuple[str, dict[str, str]]:
-        if not self._public_reader and method == "GET" and not mutation and not account:
+        if method == "GET" and not mutation and not account:
             attempts = _CHAPTER_KEY_ATTEMPTS if path == _CHAPTER_KEY_PATH else _REQUEST_GET_ATTEMPTS
         else:
             attempts = 1
@@ -3321,10 +3315,10 @@ def _元数据(row: dict[str, Any], identity: str) -> dict[str, Any]:
             "word_count": int(count), "intro": _文本(row.get("info")), "url": 构造STV链接(identity)}
 
 
-async def 搜索STV小说(keyword: str, limit: int = 20, *, public_reader: bool = False) -> list[dict[str, Any]]:
+async def 搜索STV小说(keyword: str, limit: int = 20) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     known: set[str] = set()
-    async with STVClient(public_reader=public_reader) as client:
+    async with STVClient() as client:
         for page in range(min(3, max(1, (limit + 9) // 10))):
             rows = await client.search(keyword, page=page)
             for row in rows:
