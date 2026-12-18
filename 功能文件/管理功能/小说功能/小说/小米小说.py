@@ -69,8 +69,8 @@ from 功能文件.管理功能.小说功能.功能.文本处理 import 去除章
     "Referer": "https://dushu.xiaomi.com/",
 }
 小米设备编号 = f"D950{uuid.uuid4().hex[:12].upper()}"
-小米目录每批数量 = 150
-小米目录最大批次 = 200
+小米目录首批数量 = 2000
+小米目录数量上限 = 30000
 小米最大并发数 = 10
 小米请求重试次数 = 3
 小米小说缓存目录 = 文件缓存工具.小说缓存目录
@@ -335,6 +335,20 @@ def 格式化小米字数(值: Any) -> str:
     return 格式化小说字数(值)
 
 
+def _小米书目(信息: dict[str, Any], 实际编号: str) -> dict[str, Any]:
+    return {
+        "book_id": 实际编号,
+        "title": str(信息.get("title") or "未知").strip(),
+        "author": str(信息.get("authors") or "未知").strip(),
+        "intro": str(信息.get("summary") or 信息.get("content") or "").strip(),
+        "status": {"1": "完结", "true": "完结", "0": "连载", "false": "连载"}.get(
+            str(信息.get("finish", "")).strip().lower(), "未知"
+        ),
+        "word_count": 信息.get("word_count") or 0,
+        "chapter_count": _安全整数(信息.get("chapter_count")),
+    }
+
+
 async def 获取小米详情(会话: aiohttp.ClientSession, 书籍编号: str) -> dict[str, Any]:
     新接口, 实际编号 = _拆分小米书籍编号(书籍编号)
     if 新接口:
@@ -350,17 +364,7 @@ async def 获取小米详情(会话: aiohttp.ClientSession, 书籍编号: str) -
             return {}
         if str(信息.get("source_id") or 信息.get("fiction_id") or "") != 实际编号:
             return {}
-        return {
-            "book_id": 实际编号,
-            "title": str(信息.get("title") or "未知").strip(),
-            "author": str(信息.get("authors") or "未知").strip(),
-            "intro": str(信息.get("summary") or 信息.get("content") or "").strip(),
-            "status": {"1": "完结", "true": "完结", "0": "连载", "false": "连载"}.get(
-                str(信息.get("finish", "")).strip().lower(), "未知"
-            ),
-            "word_count": 信息.get("word_count") or 0,
-            "chapter_count": _安全整数(信息.get("chapter_count")),
-        }
+        return _小米书目(信息, 实际编号)
     数据 = await _请求JSON(会话, f"{小米详情地址}/{urllib.parse.quote(书籍编号)}", {})
     if not _小米业务成功(数据):
         return {}
@@ -382,55 +386,53 @@ async def 获取小米详情(会话: aiohttp.ClientSession, 书籍编号: str) -
 
 
 async def 获取小米目录(
-    会话: aiohttp.ClientSession, 书籍编号: str
+    会话: aiohttp.ClientSession, 书籍编号: str, *, 书目: dict[str, Any] | None = None
 ) -> list[dict[str, Any]]:
     新接口, 实际编号 = _拆分小米书籍编号(书籍编号)
     if 新接口:
-        目录: list[dict[str, Any]] = []
-        已见: set[str] = set()
-        游标 = 0
-        目标数量 = 0
-        for _ in range(小米目录最大批次):
+        # 旧章节重发后 ID 会穿插到目录开头。按最大 ID 翻页会跳过中间数百章。
+        # 从第一章按平台目录顺序取，长书只按同书返回的总数补取一次完整快照。
+        请求数量 = 小米目录首批数量
+        for _ in range(2):
             参数 = _小米设备参数()
-            参数.update({"chapter_id": 游标, "count": 小米目录每批数量})
+            参数.update({"chapter_id": 0, "count": 请求数量})
             数据 = await _请求JSON(
-                会话,
-                f"{小米新接口目录地址}/{urllib.parse.quote(实际编号)}",
-                参数,
+                会话, f"{小米新接口目录地址}/{urllib.parse.quote(实际编号)}", 参数
             )
             if not _小米业务成功(数据):
                 return []
             信息 = 数据.get("item") if isinstance(数据.get("item"), dict) else {}
-            目标数量 = _安全整数(信息.get("chapter_count"), 目标数量)
-            项目列表 = 信息.get("toc", [])
-            if not isinstance(项目列表, list) or not 项目列表:
-                break
-            本批新增 = 0
-            最大编号 = 游标
+            返回编号 = str(信息.get("fiction_id") or 信息.get("source_id") or "")
+            if (书目 is not None or 返回编号) and 返回编号 != 实际编号:
+                return []
+            目标数量 = _安全整数(信息.get("chapter_count"))
+            项目列表 = 信息.get("toc")
+            if not isinstance(项目列表, list) or not 项目列表 or 目标数量 > 小米目录数量上限:
+                return []
+            if 目标数量 > 请求数量 and len(项目列表) < 目标数量:
+                请求数量 = 目标数量
+                continue
+            目录 = []
+            已见 = set()
             for 项目 in 项目列表:
                 if not isinstance(项目, dict):
-                    continue
+                    return []
                 编号 = _数字文本(项目.get("chapter_id"))
                 标题 = str(项目.get("title") or "").strip()
-                if not 编号 or not 标题:
-                    continue
-                最大编号 = max(最大编号, _安全整数(编号, 最大编号))
-                if 编号 in 已见:
-                    continue
+                if not 编号 or not 标题 or 编号 in 已见:
+                    return []
                 已见.add(编号)
-                目录.append(
-                    {
-                        "id": 编号,
-                        "title": 标题,
-                        "free": bool(项目.get("free")),
-                        "price": _安全整数(项目.get("price")),
-                    }
-                )
-                本批新增 += 1
-            if 本批新增 == 0 or (目标数量 and len(目录) >= 目标数量):
-                break
-            游标 = 最大编号 + 1
-        return 目录 if (not 目标数量 or len(目录) == 目标数量) else []
+                目录.append({
+                    "id": 编号, "title": 标题,
+                    "free": 项目.get("free") is True or str(项目.get("free")) == "1",
+                    "price": _安全整数(项目.get("price"), -1),
+                })
+            if 目标数量 and len(目录) != 目标数量:
+                return []
+            if 书目 is not None and str(信息.get("title") or "").strip():
+                书目.update(_小米书目(信息, 实际编号))
+            return 目录
+        return []
     数据 = await _请求JSON(会话, f"{小米目录地址}/{urllib.parse.quote(书籍编号)}", {})
     if not _小米业务成功(数据):
         return []

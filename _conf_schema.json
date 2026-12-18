@@ -63,6 +63,25 @@
       }
     }
   },
+  "legado_settings": {
+    "description": "阅读 APP 免费书源",
+    "type": "object",
+    "invisible": true,
+    "items": {
+      "legado_enabled": {
+        "description": "启用公开阅读书源",
+        "type": "bool",
+        "default": false,
+        "invisible": true
+      },
+      "legado_base_url": {
+        "description": "书源公网地址",
+        "type": "string",
+        "default": "",
+        "invisible": true
+      }
+    }
+  },
   "qq_reader_api_settings": {
     "description": "QQ阅读开放接口",
     "type": "object",

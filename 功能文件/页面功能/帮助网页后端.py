@@ -487,6 +487,14 @@ async def _刷新消息列表(键: _列表键, 版本: int) -> _列表快照:
         "kind": "admin_list",
         "secret": False,
     },
+    "legado_enabled": {
+        "category": "legado_settings", "label": "启用公开阅读书源",
+        "kind": "boolean", "secret": False, "default": False,
+    },
+    "legado_base_url": {
+        "category": "legado_settings", "label": "书源公网地址",
+        "kind": "text", "secret": False, "default": "",
+    },
     "qq_reader_api_enabled": {
         "category": "qq_reader_api_settings", "label": "开启 QQ 阅读开放接口",
         "kind": "boolean", "secret": False, "default": False,
@@ -633,6 +641,7 @@ async def _刷新消息列表(键: _列表键, 版本: int) -> _列表快照:
 }
 
 配置字段分类显示名 = {
+    "legado_settings": "阅读书源",
     "qq_reader_api_settings": "QQ 阅读开放接口",
     "zlibrary_account_settings": "ZLibrary 账号注册",
     "shaoniandream_settings": "少年梦账号",
@@ -830,6 +839,10 @@ def _读取插件配置摘要() -> dict[str, Any]:
             项目["placeholder"] = str(定义["placeholder"])
         if 定义.get("options"):
             项目["options"] = list(定义["options"])
+        if 字段名 == "legado_base_url":
+            from . import 阅读书源
+            项目["sources"] = 阅读书源.书源名称
+            项目["catalogOnly"] = sorted(阅读书源.书源检索.仅书目平台)
         if 定义["kind"] == "api_keys":
             from 功能文件.页面功能 import QQ阅读开放接口
             项目["keys"] = QQ阅读开放接口.读取接口密钥摘要(配置)
@@ -961,6 +974,9 @@ def _校验插件配置字段(字段名: str, 值: Any) -> Any:
         if not 文本.isdigit() or not 1 <= int(文本) <= 65535:
             raise ValueError("帮助网页端口无效")
         return 文本
+    if 字段名 == "legado_base_url":
+        from . import 阅读书源
+        return 阅读书源.规范公网地址(文本)
     if 字段名 == "help_web_domain":
         if not 文本:
             return ""
@@ -2803,6 +2819,14 @@ async def _修改QQ阅读API密钥(request: web.Request) -> web.Response:
     return web.json_response(响应, headers={"Cache-Control": "no-store"})
 
 
+_书源保存前配置: dict[int, dict[str, Any]] = {}
+
+
+def 已保存的书源配置() -> Any:
+    # 机器人配置会在异步落盘前先修改内存。保存失败或取消时，不能短暂开放公网读取。
+    return _书源保存前配置.get(id(当前帮助网页配置), 当前帮助网页配置)
+
+
 async def _处理当前机器人配置写入(request: web.Request) -> web.Response:
     数据 = await _读取请求JSON(request)
     字段数据 = (数据 or {}).get("fields")
@@ -2812,6 +2836,7 @@ async def _处理当前机器人配置写入(request: web.Request) -> web.Respon
         return _控制台错误(503, "插件配置不可用")
     配置字典: dict[str, Any] | None = None
     原配置快照: dict[str, Any] | None = None
+    书源保存键 = None
     阶段 = "读取配置"
     try:
         配置字典 = _读取插件配置字典(_当前作用域配置())
@@ -2837,8 +2862,24 @@ async def _处理当前机器人配置写入(request: web.Request) -> web.Respon
                 )
             ):
                 continue
-            值 = _校验插件配置字段(字段名, 原值)
+            try:
+                值 = _校验插件配置字段(字段名, 原值)
+            except ValueError as exc:
+                if 字段名 == "legado_base_url":
+                    return _控制台错误(400, str(exc))
+                raise
             待更新.append((字段名, 定义, 值))
+        书源字段 = {k: v for k, d, v in 待更新 if d["category"] == "legado_settings"}
+        if 书源字段:
+            def 书源设置(key):
+                return 书源字段.get(key, _读取插件配置值(配置字典, "legado_settings", key))
+            if 书源设置("legado_enabled") and not 书源设置("legado_base_url"):
+                return _控制台错误(400, "请先填写书源公网地址")
+            书源保存键 = id(当前帮助网页配置)
+            _书源保存前配置[书源保存键] = {"legado_settings": {
+                key: _读取插件配置值(当前帮助网页配置, "legado_settings", key)
+                for key in ("legado_enabled", "legado_base_url")
+            }}
         已更新 = []
         阶段 = "写入配置"
         # 先完整校验，再一次性写入，避免同一请求中后续字段失败时留下半套配置。
@@ -2869,7 +2910,8 @@ async def _处理当前机器人配置写入(request: web.Request) -> web.Respon
                 "ok": True,
                 "updated": 已更新,
                 "restart_required": any(
-                    插件配置字段定义[键]["category"] not in 机器人独立配置分类
+                    键 not in 书源字段
+                    and 插件配置字段定义[键]["category"] not in 机器人独立配置分类
                     and not (插件配置字段定义[键]["category"] == "help_web_settings" and 键 in 机器人独立帮助字段)
                     for 键 in 已更新
                 ),
@@ -2877,7 +2919,8 @@ async def _处理当前机器人配置写入(request: web.Request) -> web.Respon
                     原认证指纹,
                     获取控制台认证指纹(_当前作用域配置()),
                 ),
-                "message": "配置已保存；共用数据库连接、监听地址和登录账号等变更需重载插件生效",
+                "message": ("阅读书源设置已保存" if 书源字段 and len(书源字段) == len(已更新)
+                            else "配置已保存；共用数据库连接、监听地址和登录账号等变更需重载插件生效"),
             }
         )
     except ValueError:
@@ -2903,6 +2946,9 @@ async def _处理当前机器人配置写入(request: web.Request) -> web.Respon
             type(exc).__name__,
         )
         return _控制台错误(409, "配置保存失败，请稍后重试")
+    finally:
+        if 书源保存键 is not None:
+            _书源保存前配置.pop(书源保存键, None)
 
 
 async def _处理网盘账号列表(request: web.Request) -> web.Response:

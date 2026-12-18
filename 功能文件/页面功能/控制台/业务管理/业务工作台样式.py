@@ -1783,4 +1783,76 @@
       .stv-log-row { grid-template-columns: minmax(0, 1fr); gap: 3px; }
       .stv-modal .stv-logout { margin-left: 0; }
     }
+    #page-novels .novel-masthead { grid-template-columns:1.15fr 1fr 1fr auto; }
+    #legado-open {
+      order:1; display:flex; align-items:center; justify-content:center; gap:.48rem;
+      background:linear-gradient(115deg,#fff4d0,#ffda91); color:#503417; font-size:1rem;
+      border:1px solid #fff6cf; border-radius:15px 6px; padding:.7rem .9rem; font-weight:750;
+      box-shadow:0 3px 0 #b77d3b,0 6px 16px #0b1e5044;
+    }
+    #legado-open:hover { filter:brightness(1.06); }
+    #legado-indicator { width:.55rem; height:.55rem; border-radius:50%; background:#a4835d; }
+    #legado-indicator.online { background:#008364; box-shadow:0 0 0 3px #11bc8026; }
+    #legado-dialog {
+      width:min(42rem,94vw); max-height:91dvh; overflow:auto; overscroll-behavior:contain;
+      padding:0; border:1px solid var(--glass-edge); border-radius:26px;
+      background:var(--sheet); color:var(--ink); box-shadow:0 24px 80px #03163860;
+    }
+    #legado-dialog::backdrop { background:#08174285; backdrop-filter:blur(5px); }
+    .legado-cover {
+      display:flex; justify-content:space-between; align-items:center; padding:1.25rem 1.6rem;
+      background:linear-gradient(105deg,#152d68 4%,#1c4077bd 42%,#26336a20),url("./library.webp") center 43% / cover;
+      border-bottom:3px solid #f6ca72;
+    }
+    .legado-cover span { color:#ffdf9c; letter-spacing:.22em; font-weight:750; font-size:.78rem; }
+    #legado-dialog .legado-cover h2 { color:white; font-size:1.7rem; margin:.15rem 0 0; }
+    #legado-close { width:2.55rem; height:2.55rem; line-height:1; font-size:1.65rem; border-radius:50%; background:#ffffffed; color:#1a325d; border:0; }
+    #legado-editor { padding:1.45rem 1.65rem; font-size:1rem; }
+    #legado-editor label { font-weight:720; color:var(--ink); }
+    #legado-editor p { margin:.38rem 0 0; line-height:1.65; color:var(--muted); font-size:.89rem; }
+    #legado-editor :is(input:not([type=checkbox]),select,textarea) {
+      display:block; box-sizing:border-box; width:100%; min-width:0; min-height:3rem; margin-top:.5rem;
+      border:1px solid var(--edge); border-radius:12px; padding:.6rem .8rem;
+      color:var(--ink); background:var(--glass); font:inherit;
+    }
+    #legado-editor :is(input,select,textarea):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+    .legado-setting,.legado-save,.legado-link { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
+    .legado-setting { margin-bottom:1.25rem; }
+    #legado-enabled {
+      flex:none; width:3.3rem; height:1.9rem; appearance:none; cursor:pointer; background:var(--switch-track);
+      border:1px solid var(--edge); border-radius:2rem; margin:0; padding:.2rem;
+    }
+    #legado-enabled:checked { background:var(--accent-fill); }
+    #legado-enabled::before { display:block; content:""; width:1.36rem; height:1.36rem; border-radius:50%; background:#fff; box-shadow:0 1px 4px #06194650; }
+    #legado-enabled:checked::before { transform:translateX(1.36rem); }
+    .legado-save { margin:1rem 0 1.2rem; }
+    #legado-editor button { flex:none; }
+    .legado-share { border:1px solid var(--edge); padding:1rem; border-radius:18px; background:linear-gradient(120deg,#6597ff16,#b089ff12); }
+    .legado-link { margin:.7rem 0; gap:.6rem; }
+    #legado-editor #legado-link {
+      margin:0; font-size:.91rem; line-height:1.45; height:4.1rem; padding:.6rem;
+      resize:none; overflow-wrap:anywhere; word-break:break-all;
+    }
+    #legado-editor .legado-help { margin-top:1rem; }
+    #legado-download:not([hidden]) { display:inline-block; margin-top:.55rem; color:var(--accent); font-weight:650; }
+    @media(min-width:960px) {
+      #legado-dialog { width:min(57rem,94vw); }
+      #legado-editor { display:grid; grid-template-columns:minmax(0, .9fr) minmax(0, 1.1fr); column-gap:1.45rem; }
+      .legado-control { padding-block:.5rem; }
+      .legado-save { margin-bottom:0; }
+      #legado-editor .legado-help { grid-column:1/-1; border-top:1px solid var(--edge); padding-top:.8rem; }
+    }
+    @media(max-width:920px) {
+      #page-novels .novel-masthead { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:1rem; }
+      #page-novels .novel-inscription { grid-column:1; border:0; padding:0; }
+      #legado-open { grid-row:1; grid-column:2; justify-self:end; font-size:.9rem; }
+      #page-novels .novel-inscription div { display:block; }
+    }
+    @media(max-width:560px) {
+      #legado-editor { padding:1rem; }
+      .legado-cover { padding:1rem; }
+      .legado-link { flex-direction:column; align-items:stretch; }
+      #legado-open { padding:.6rem; }
+      #page-novels .novel-inscription .novel-symbol { display:none; }
+    }
 """

@@ -21,7 +21,7 @@ except Exception:
 
 _载入前已有页面模块 = set(sys.modules)
 
-from . import QQ阅读开放接口, 知乎账号后台
+from . import QQ阅读开放接口, 知乎账号后台, 书源检索, 书源平台, 阅读书源
 from .控制台 import 知乎账号页面, 起点账号页面
 from . import 帮助网页后端 as 后端
 from .公共样式 import 新版外观样式
@@ -61,6 +61,9 @@ for _页面模块 in (
     登录页面,
     后端,
     QQ阅读开放接口,
+    书源检索,
+    书源平台,
+    阅读书源,
     知乎账号后台,
     控制台密码,
 ):
@@ -99,6 +102,7 @@ async def _处理插件视图媒体令牌(request: web.Request) -> web.Response:
 def _注册路由(app: web.Application) -> None:
     QQ阅读开放接口.注册路由(app, lambda: 后端.当前帮助网页配置)
     知乎账号后台.注册路由(app, 后端)
+    阅读书源.注册路由(app, 后端)
     路由 = (
         ("get", "/tutorial-images/{filename}", 后端._处理教程图片),
         ("get", "/api/plugin-view/media-token", _处理插件视图媒体令牌),

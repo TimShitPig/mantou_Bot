@@ -154,11 +154,23 @@ from ..起点账号页面 import 起点账号页签, 起点账号分区
                 <div><h3>小说总开关</h3><p id="novel-master-label">读取中</p></div>
                 <button id="global-switch" class="switch" type="button" aria-label="切换本机器人的小说功能" aria-describedby="novel-master-label novel-enabled-count" disabled><span></span></button>
               </div>
+              <button id="legado-open" type="button" aria-haspopup="dialog" aria-controls="legado-dialog">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15"/><path d="M7 7v6l2-1 2 1V6" fill="currentColor" stroke="none"/>
+                </svg>阅读书源<span id="legado-indicator"></span>
+              </button>
               <div class="studio-novel-control novel-test">
                 <div><h3>管理员测试模式</h3><p id="novel-test-label">读取中</p></div>
                 <button id="test-switch" class="switch" type="button" aria-label="切换管理员测试模式" aria-describedby="novel-test-label" disabled><span></span></button>
               </div>
             </header>
+            <dialog id="legado-dialog" aria-labelledby="legado-title">
+              <header class="legado-cover">
+                <div><span>LEGADO</span><h2 id="legado-title">阅读书源</h2></div>
+                <button id="legado-close" type="button" aria-label="关闭阅读书源">×</button>
+              </header>
+              <div id="legado-editor"><div class="empty">正在读取书源设置…</div></div>
+            </dialog>
             <section class="novel-album" aria-label="小说平台">
               <div id="novel-grid" class="novel-grid"><div class="empty">正在读取小说平台…</div></div>
               <footer><span>点按平台切换链接识别和下载</span><span>书耽开关同时控制找书</span></footer>
