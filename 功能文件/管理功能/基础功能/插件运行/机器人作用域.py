@@ -18,8 +18,7 @@ _机器人配置锁 = globals().get("_机器人配置锁") or threading.RLock()
 _机器人配置写入代次 = globals().get("_机器人配置写入代次") or {}
 机器人独立配置分类 = (
     "basic_settings", "uc_pan_settings", "quark_pan_settings",
-    "baidu_pan_settings", "zlibrary_account_settings", "shubl_account_settings",
-    "shaoniandream_settings",
+    "baidu_pan_settings", "zlibrary_account_settings",
 )
 机器人独立帮助字段 = {"welcome_tutorial_image_width"}
 机器人业务字段分类 = {
@@ -101,7 +100,7 @@ def _业务快照(数据: dict[str, Any]) -> dict[str, Any]:
         字段: copy.deepcopy(帮助[字段]) for 字段 in 机器人独立帮助字段 if 字段 in 帮助
     }
     for 字段, 分类 in 机器人业务字段分类.items():
-        if 字段 in 数据 and 字段 not in 快照[分类]:
+        if 分类 in 快照 and 字段 in 数据 and 字段 not in 快照[分类]:
             快照[分类][字段] = copy.deepcopy(数据[字段])
     return 快照
 
@@ -120,6 +119,15 @@ class 机器人配置(dict):
             self.pop(字段, None)
         for 名称 in 机器人独立配置分类:
             self[名称] = copy.deepcopy(业务.get(名称) or {})
+        # 兼容旧版配置中的初始 Cookie，上传目录仍由各机器人设置。
+        for 平台 in ("uc", "quark", "baidu"):
+            分类, 字段 = 平台 + "_pan_settings", 平台 + "_pan_cookie"
+            初始 = (数据.get(分类) or {}).get(字段) or 数据.get(字段)
+            if not 初始:
+                初始 = next(((项.get(分类) or {}).get(字段) for 项 in
+                           (数据.get("bot_profiles") or {}).values() if isinstance(项, dict)
+                           and (项.get(分类) or {}).get(字段)), "")
+            self[分类][字段] = 初始
         帮助 = dict(数据.get("help_web_settings") or {})
         帮助.update(copy.deepcopy(业务.get("help_web_settings") or {}))
         self["help_web_settings"] = 帮助
@@ -153,6 +161,16 @@ class 机器人配置(dict):
         表 = 原始.setdefault("bot_profiles", {})
         旧项 = copy.deepcopy(表.get(self.机器人AppID))
         新项 = _业务快照(self)
+        # 展示共享初始 Cookie 时不覆盖旧机器人保存的原值。
+        for 平台 in ("uc", "quark", "baidu"):
+            分类, 字段 = 平台 + "_pan_settings", 平台 + "_pan_cookie"
+            旧分类 = (旧项 or {}).get(分类) or {}
+            if 字段 in 旧分类:
+                新项[分类][字段] = 旧分类[字段]
+            else:
+                新项[分类].pop(字段, None)
+        if isinstance(旧项, dict) and "_legacy_accounts" in 旧项:
+            新项["_legacy_accounts"] = 旧项["_legacy_accounts"]
         配置键 = id(self.基础配置)
         业务代次键 = (配置键, "bot_profiles", self.机器人AppID)
         业务代次 = _机器人配置写入代次.get(业务代次键, 0) + 1
@@ -255,8 +273,15 @@ def 获取机器人配置(配置: Any, appid: str = "") -> Any:
         业务 = 配置表.get(目标)
         if not isinstance(业务, dict):
             业务 = 配置表[目标] = _业务快照(数据)
-            业务["shubl_account_settings"] = {}
-            业务["shaoniandream_settings"] = {}
+        for 分类 in ("shubl_account_settings", "shaoniandream_settings"):
+            for 项 in 配置表.values():
+                if not isinstance(项, dict) or 分类 not in 项:
+                    continue
+                旧值 = 项.pop(分类)
+                if isinstance(旧值, dict) and any(旧值.values()):
+                    项.setdefault("_legacy_accounts", {})[分类] = 旧值
+                    if not any((数据.get(分类) or {}).values()):
+                        数据[分类] = copy.deepcopy(旧值)
         结果 = 机器人配置(配置, 目标, 业务)
         if len(_机器人配置缓存) >= 128:
             _机器人配置缓存.pop(next(iter(_机器人配置缓存)))
@@ -278,7 +303,7 @@ def 机器人作用域缓存键(配置: Any) -> tuple[int, str]:
     return id(_获取基础配置(配置)), 获取当前机器人AppID(配置)
 
 
-def 枚举机器人配置(配置: Any, 上下文: Any = None) -> list[Any]:
+def 枚举机器人AppID(配置: Any, 上下文: Any = None) -> set[str]:
     基础 = _获取基础配置(配置)
     数据 = _原配置字典(基础) or {}
     appids = {规范化机器人AppID(值) for 值 in (数据.get("bot_profiles") or {})}
@@ -296,7 +321,12 @@ def 枚举机器人配置(配置: Any, 上下文: Any = None) -> list[Any]:
         appids.update(消息记录.获取已配置机器人AppID列表(上下文))
     except (ImportError, AttributeError):
         pass
-    return [获取机器人配置(基础, 值) for 值 in sorted(appids) if 值]
+    return appids - {""}
+
+
+def 枚举机器人配置(配置: Any, 上下文: Any = None) -> list[Any]:
+    基础 = _获取基础配置(配置)
+    return [获取机器人配置(基础, 值) for 值 in sorted(枚举机器人AppID(基础, 上下文))]
 
 
 def 包装机器人事件入口(函数: Any) -> Any:

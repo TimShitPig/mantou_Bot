@@ -116,9 +116,9 @@
       $('theme-toggle')?.addEventListener('click', () => { window.__MANTOU_THEME_OVERRIDE__ = true; applyTheme(requestedTheme === 'dark' ? 'light' : 'dark'); });
       const views = {
         dashboard: ['工作台总览', '查看当前机器人的业务和服务器状态'],
-        bot: ['机器人与账号', '集中管理机器人身份、权限和阅读账号'],
+        bot: ['机器人与账号', '阅读账号由所有机器人共用，聊天记录分开保存'],
         novels: ['小说服务', '管理当前机器人的找书、下载和翻页功能'],
-        pans: ['网盘与分享', '切换平台，管理网盘账号、默认项和上传目录'],
+        pans: ['网盘与分享', '所有机器人共用网盘账号，上传目录可分别设置'],
         runtime: ['运行状态', '查看最近一次采集的服务器资源与服务状态'],
         help: ['帮助指令', '查询找书、下载、群聊和管理指令'],
          settings: ['系统设置', '查看 MySQL 状态并编辑连接参数'],
@@ -537,7 +537,7 @@
           if (savedInput) { savedInput.value = ''; savedInput.placeholder = '粘贴包含 id 和 logintoken 的 JSON'; }
           const status = panel.querySelector('[data-shaoniandream-status]');
           if (status) { status.textContent = '已保存会话'; status.className = 'shaoniandream-status configured'; }
-          message.textContent = '登录成功，已保存到当前机器人'; message.className = 'config-message ok';
+          message.textContent = '登录成功，所有机器人均可使用'; message.className = 'config-message ok';
         } catch (error) {
           if (!isCurrent()) return;
           if (error.status === 401) showAuthError(error);
@@ -1621,7 +1621,7 @@
         if(action!=='import'&&(!ids.length||ids.length>100))return toast('每次请选择 1～100 个账号');
         if (action === 'delete') {
           const request = s.request, modal = s.modal;
-          if (!await confirmAccountDelete('ZLibrary', `将从当前机器人移除所选的 ${ids.length} 个账号和本地备注，不会注销站点账号。`)) return;
+          if (!await confirmAccountDelete('ZLibrary', `将从所有机器人移除所选的 ${ids.length} 个账号和本地备注，不会注销站点账号。`)) return;
           if (s.mutating || s.request !== request || s.modal !== modal || s.appid !== consoleAppid) return;
           if (!ids.every(id => s.data?.accounts?.some(row => row.id === id) && (modal || s.selected.has(id)))) return;
         }
@@ -2202,7 +2202,7 @@
       const deleteQQReaderAccount = async (id, button) => {
         if (qqReader.mutation || !qqReaderEditable()) return;
         const scope = consoleGeneration;
-        if (!await confirmAccountDelete('QQ 阅读', '将从当前机器人移除此账号及其登录信息，不会注销 QQ 阅读账号。')) return;
+        if (!await confirmAccountDelete('QQ 阅读', '将从所有机器人移除此账号及其登录信息，不会注销 QQ 阅读账号。')) return;
         if (qqReader.mutation || !$('qq-reader-account-dialog')?.open || qqReaderAccount()?.id !== id || !button.isConnected) return;
         qqReader.mutation = true;
         qqReader.request += 1;
@@ -2405,7 +2405,7 @@
           node.innerHTML = `<div class="qq-reader-toolbar"><span id="jinjiang-summary"></span><div class="qq-auth-actions"><button class="outline-button" id="jinjiang-refresh" type="button">刷新列表</button><button class="outline-button" id="jinjiang-add" type="button">添加账号</button></div></div><div id="jinjiang-accounts" class="qq-reader-accounts"></div>`;
           const modal = document.createElement('dialog'); modal.id = 'jinjiang-account-dialog'; modal.className = 'qq-reader-modal reader-dialog';
           modal.setAttribute('aria-labelledby','jinjiang-modal-title'); modal.setAttribute('aria-modal','true'); modal.tabIndex = -1;
-          modal.innerHTML = `<div class="qq-reader-modal-head"><h3 id="jinjiang-modal-title">晋江账号</h3><button class="qq-reader-modal-close" id="jinjiang-modal-close" type="button" aria-label="关闭账号窗口">×</button></div><div class="qq-reader-modal-body"><section id="jinjiang-detail" class="qq-reader-detail" hidden></section><section id="jinjiang-add-panel" class="qq-reader-add-panel" hidden><div class="qq-auth-tabs" role="group" aria-label="选择晋江登录方式"><button class="qq-auth-tab active" id="jinjiang-method-scan" type="button" aria-pressed="true">App 扫码登录</button><button class="qq-auth-tab" id="jinjiang-method-token" type="button" aria-pressed="false">手动添加</button></div><div id="jinjiang-scan-panel" class="qq-reader-scan-panel"><button class="outline-button" id="jinjiang-scan-start" type="button">获取二维码</button><img id="jinjiang-qr-image" class="qq-reader-qr-image" alt="晋江 App 登录二维码" hidden><p id="jinjiang-qr-message" class="qq-reader-field-hint" aria-live="polite"></p><button class="text-button" id="jinjiang-scan-cancel" type="button" hidden>取消扫码</button></div><div id="jinjiang-manual-panel" class="jinjiang-manual-panel" hidden><label class="qq-reader-field-label" for="jinjiang-token">Token</label><input id="jinjiang-token" class="qq-reader-cookie" type="password" autocomplete="off" spellcheck="false" placeholder="填写晋江登录 Token"><label class="qq-reader-field-label" for="jinjiang-reader-id">读者编号</label><input id="jinjiang-reader-id" class="qq-reader-cookie" type="text" inputmode="numeric" autocomplete="off" placeholder="readerId"><p class="qq-reader-field-hint">登录凭据仅用于当前机器人的晋江账号，不会在账号列表中回显。</p><div class="qq-auth-actions"><button class="primary-button" id="jinjiang-save" type="button">添加并使用</button></div></div></section></div>`;
+          modal.innerHTML = `<div class="qq-reader-modal-head"><h3 id="jinjiang-modal-title">晋江账号</h3><button class="qq-reader-modal-close" id="jinjiang-modal-close" type="button" aria-label="关闭账号窗口">×</button></div><div class="qq-reader-modal-body"><section id="jinjiang-detail" class="qq-reader-detail" hidden></section><section id="jinjiang-add-panel" class="qq-reader-add-panel" hidden><div class="qq-auth-tabs" role="group" aria-label="选择晋江登录方式"><button class="qq-auth-tab active" id="jinjiang-method-scan" type="button" aria-pressed="true">App 扫码登录</button><button class="qq-auth-tab" id="jinjiang-method-token" type="button" aria-pressed="false">手动添加</button></div><div id="jinjiang-scan-panel" class="qq-reader-scan-panel"><button class="outline-button" id="jinjiang-scan-start" type="button">获取二维码</button><img id="jinjiang-qr-image" class="qq-reader-qr-image" alt="晋江 App 登录二维码" hidden><p id="jinjiang-qr-message" class="qq-reader-field-hint" aria-live="polite"></p><button class="text-button" id="jinjiang-scan-cancel" type="button" hidden>取消扫码</button></div><div id="jinjiang-manual-panel" class="jinjiang-manual-panel" hidden><label class="qq-reader-field-label" for="jinjiang-token">Token</label><input id="jinjiang-token" class="qq-reader-cookie" type="password" autocomplete="off" spellcheck="false" placeholder="填写晋江登录 Token"><label class="qq-reader-field-label" for="jinjiang-reader-id">读者编号</label><input id="jinjiang-reader-id" class="qq-reader-cookie" type="text" inputmode="numeric" autocomplete="off" placeholder="readerId"><p class="qq-reader-field-hint">登录凭据仅用于所有机器人共用的晋江账号，不会在账号列表中回显。</p><div class="qq-auth-actions"><button class="primary-button" id="jinjiang-save" type="button">添加并使用</button></div></div></section></div>`;
           document.body.appendChild(modal);
           let backdropDown = false;
           const outside = (event) => { const rect = modal.getBoundingClientRect(); return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom; };
@@ -2446,7 +2446,7 @@
           $('jinjiang-profile-refresh').addEventListener('click', () => void mutateJinjiangAccount('refresh', account.id));
           $('jinjiang-select').addEventListener('click', () => void mutateJinjiangAccount('select', account.id));
           $('jinjiang-delete').addEventListener('click', async () => {
-            if (!await confirmAccountDelete('晋江', '将从当前机器人移除此账号及其登录信息，不会注销晋江账号。')) return;
+            if (!await confirmAccountDelete('晋江', '将从所有机器人移除此账号及其登录信息，不会注销晋江账号。')) return;
             if ($('jinjiang-account-dialog')?.open && jinjiangAccount() === account) await mutateJinjiangAccount('delete', account.id);
           });
         } else detail.replaceChildren();
@@ -2998,7 +2998,7 @@
       $('stv-register')?.addEventListener('click', () => submitSTV(true));
       $('stv-delete')?.addEventListener('click', async () => {
         const revision = stv.auth?.revision, modal = stv.modalGeneration;
-        if (!await confirmAccountDelete('STV', '将退出当前机器人的 STV 账号，停止挂时长，并清除本地资料和阅读进度。')) return;
+        if (!await confirmAccountDelete('STV', '将退出所有机器人共用的 STV 账号，停止挂时长，并清除本地资料和阅读进度。')) return;
         if (modal !== stv.modalGeneration || !$('stv-account-dialog')?.open) return;
         if (!revision || revision !== stv.auth?.revision) return toast('账号已变化，请刷新后重新确认');
         await mutateSTV('delete', {revision});
@@ -3098,7 +3098,7 @@
        };
        const deletePanAccount = async (platform, index, button) => {
          const credential = button.dataset.credentialRef;
-         if (!await confirmAccountDelete(platform + '网盘', `将移除当前机器人保存的${platform}网盘账号 ${index}，网盘中的文件会保留。`)) return;
+         if (!await confirmAccountDelete(platform + '网盘', `将移除所有机器人共用的${platform}网盘账号 ${index}，网盘中的文件会保留。`)) return;
          if (!button.isConnected || !credential || button.dataset.credentialRef !== credential) return toast('账号已变化，请刷新后重新确认');
          button.disabled = true;
          try {
@@ -6462,7 +6462,7 @@
           return;
         }
         const choices = Array.isArray(data.choices) ? data.choices : [];
-        const defaultLabel = data.default?.label ? `跟随本机器人默认 · ${data.default.label}` : '跟随本机器人默认 · 暂无可用账号';
+        const defaultLabel = data.default?.label ? `跟随共享默认账号 · ${data.default.label}` : '跟随共享默认账号 · 暂无可用账号';
         const options = [`<option value="__default__">${esc(defaultLabel)}</option>`, '<option value="__file__">关闭网盘，直接发送文件</option>', ...choices.map((choice) => `<option value="${esc(choice.value)}">${esc(choice.label)}</option>`)];
         const selectedValue = msgState.panSelectionSaving ? select.value : data.selected_value;
         const optionsHtml = options.join('');

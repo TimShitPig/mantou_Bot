@@ -74,7 +74,7 @@ from ..起点账号页面 import 起点账号页签, 起点账号分区
             </section>
 """ + 起点账号分区 + 知乎账号分区 + """            <section id="bot-panel-stv" class="studio-bot-panel" role="region" aria-labelledby="bot-tab-stv" tabindex="0" hidden>
               <header class="studio-service-head account-cover">
-                <div><h2>STV 账号</h2><p>Sáng Tác Việt · 每个机器人可保存一个账号。</p></div>
+                <div><h2>STV 账号</h2><p>Sáng Tác Việt · 所有机器人共用一个账号。</p></div>
               </header>
               <div class="studio-panel-body">
                 <div class="qq-reader-toolbar">

@@ -18,22 +18,59 @@ from 功能文件.管理功能.基础功能.插件运行.机器人作用域 impo
 _运行状态表结构版本 = 1
 _已确保运行状态表: set[tuple[int, str]] = globals().get("_已确保运行状态表", set())
 _运行状态表锁 = globals().get("_运行状态表锁") or threading.Lock()
+共享账号空间 = frozenset({
+    "novel_pan_auth", "novel_pan_account_selection", "qq_reader_auth",
+    "qidian_auth", "jinjiang_auth", "stv_auth", "zhihu_auth", "zlibrary_accounts",
+})
 机器人业务状态命名空间 = frozenset({
-    "admin_whitelist", "novel_pan_auth", "novel_pan_account_selection",
-    "novel_pan_enabled", "novel_share_pan", "qq_reader_auth", "qidian_auth", "jinjiang_auth", "stv_auth", "zhihu_auth",
-    "zlibrary_accounts", "novel_feature_switch", "msg_console_layout", "group_ad_protection",
+    "admin_whitelist", "novel_pan_enabled", "novel_share_pan",
+    "novel_feature_switch", "msg_console_layout", "group_ad_protection",
 })
 _机器人状态快照缓存 = globals().get("_机器人状态快照缓存") or set()
 _机器人状态快照锁 = globals().get("_机器人状态快照锁") or threading.RLock()
 _机器人快照标记 = "__bot_scope_v1__"
 
 
+def _旧空间(appid: str, 名称: str) -> str:
+    return "bot_" + hashlib.sha256(f"{appid}\x1f{名称}".encode()).hexdigest()[:56]
+
+
+def _初始化共享账号(游标, 表名, 配置, 原始, 新空间):
+    # 标记和数据在同一事务内提交。并发初始化或删除后重启都不再导入。
+    游标.execute(
+        f"INSERT IGNORE INTO `{表名}` (namespace,state_key,state_value,updated_at) VALUES (%s,%s,%s,%s)",
+        (新空间, _机器人快照标记, "1", int(time.time())),
+    )
+    if not 游标.rowcount:
+        return
+    from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 枚举机器人AppID
+    ids = 枚举机器人AppID(配置)
+    if appid := 获取当前机器人AppID(配置):
+        ids.add(appid)
+    来源 = [_旧空间(x, 原始) for x in sorted(ids)]
+    if 来源:
+        占位 = ",".join(["%s"] * len(来源))
+        游标.execute(f"SELECT 1 FROM `{表名}` WHERE namespace IN ({占位}) LIMIT 1", tuple(来源))
+        if not 游标.fetchone():
+            来源 = []
+    来源 = 来源 or [原始]
+    占位 = ",".join(["%s"] * len(来源))
+    # 完整迁移每个状态键，保留注销标记，不拼接不同版本的凭据。
+    游标.execute(
+        f"INSERT IGNORE INTO `{表名}` (namespace,state_key,state_value,updated_at) "
+        f"SELECT %s,state_key,state_value,updated_at FROM `{表名}` "
+        f"WHERE namespace IN ({占位}) AND state_key<>%s ORDER BY updated_at DESC, namespace ASC",
+        (新空间, *来源, _机器人快照标记),
+    )
+
+
 def _机器人状态命名空间(配置: Any, 命名空间: str) -> str:
     原始 = str(命名空间)
     appid = 获取当前机器人AppID(配置)
-    if not appid or 原始 not in 机器人业务状态命名空间:
+    共享 = 原始 in 共享账号空间
+    if not appid or (not 共享 and 原始 not in 机器人业务状态命名空间):
         return 原始
-    新空间 = "bot_" + hashlib.sha256(f"{appid}\x1f{原始}".encode()).hexdigest()[:56]
+    新空间 = "shared_" + 原始 if 共享 else _旧空间(appid, 原始)
     if not 已配置运行状态数据库(配置):
         return 新空间
     数据库配置 = 获取数据库配置(配置)
@@ -47,8 +84,11 @@ def _机器人状态命名空间(配置: Any, 命名空间: str) -> str:
         with 打开数据库连接(数据库配置) as 连接:
             _确保运行状态表一次(连接, 数据库配置, 表名)
             with 连接.cursor() as 游标:
-                游标.execute(f"SELECT state_value FROM `{表名}` WHERE namespace=%s AND state_key=%s LIMIT 1", (新空间, _机器人快照标记))
-                if 游标.fetchone() is None:
+                if 共享:
+                    _初始化共享账号(游标, 表名, 配置, 原始, 新空间)
+                else:
+                    游标.execute(f"SELECT state_value FROM `{表名}` WHERE namespace=%s AND state_key=%s LIMIT 1", (新空间, _机器人快照标记))
+                if not 共享 and 游标.fetchone() is None:
                     # 首次为每个机器人复制一次旧状态；后续不再跟随全局值。
                     # INSERT IGNORE 保留已确认的独立值，并发初始化也不覆盖。
                     游标.execute(

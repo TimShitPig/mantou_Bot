@@ -147,7 +147,7 @@
         $('zhihu-profile-refresh')?.addEventListener('click', () => void mutateZhihu('refresh'));
         $('zhihu-profile-login')?.addEventListener('click', () => openZhihuLogin(true, $('zhihu-account-open')));
         $('zhihu-account-delete')?.addEventListener('click', async () => {
-          if (!await confirmAccountDelete('知乎', '将清除当前机器人保存的知乎登录信息和资料，不会注销知乎账号。')) return;
+          if (!await confirmAccountDelete('知乎', '将清除所有机器人共用的知乎登录信息和资料，不会注销知乎账号。')) return;
           if (!$('zhihu-account-dialog')?.open || auth !== zhihuState.auth) return;
           await mutateZhihu('delete');
         });
@@ -385,7 +385,7 @@
               const latest = await api('zhihu-auth', {botAppid:appid});
               if (!zhihuCurrent(appid,scope,generation)) return;
               zhihuState.auth = latest; zhihuState.loadedAppid = appid;
-              message = !zhihuHasAccount(latest) ? '当前机器人已没有知乎账号。'
+              message = !zhihuHasAccount(latest) ? '已没有共享的知乎账号。'
                 : reason === 'save_conflict' ? '账号已变化，请核对当前账号后重新确认。' : '当前仍有知乎账号，请核对后再操作。';
             } catch (_) { message = '暂时无法核对删除结果，请重新打开知乎分区查看。'; }
           }

@@ -92,21 +92,14 @@ async def _下载账号快照(配置: Any) -> tuple[str, dict[str, Any] | None]:
     from 功能文件.管理功能.基础功能.消息管理 import 消息记录
     from 功能文件.管理功能.小说功能.小说 import QQ阅读
     appids = sorted({规范化机器人AppID(x) for x in 消息记录.获取已配置机器人AppID列表()} - {""})
-    快照 = [(appid, dict(获取机器人配置(配置, appid))) for appid in appids]
+    if not appids:
+        return "", None
+    # 机器人仅提供任务上下文，共享账号只读取一次。
+    appid = appids[0]
+    快照 = dict(获取机器人配置(配置, appid))
+    账号 = await _平台同步调用(QQ阅读._读取QQ阅读登录态, 快照)
+    return appid, dict(账号) if 账号 else None
 
-    def 读取() -> tuple[str, dict[str, Any] | None]:
-        候选 = []
-        for appid, 机器人配置 in 快照:
-            账号 = QQ阅读._读取QQ阅读登录态(机器人配置)
-            if 账号:
-                候选.append((appid, dict(账号)))
-                if len(候选) > 1:
-                    return "", None
-        if 候选:
-            return 候选[0]
-        return (appids[0], None) if len(appids) == 1 else ("", None)
-
-    return await _平台同步调用(读取)
 
 
 def _公开任务(任务: dict[str, Any]) -> dict[str, Any]:

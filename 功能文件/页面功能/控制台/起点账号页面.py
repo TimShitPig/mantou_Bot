@@ -10,7 +10,7 @@
             <section id="bot-panel-qidian" class="studio-bot-panel" role="region" aria-labelledby="bot-tab-qidian" tabindex="0" hidden>
               <section class="studio-account-section" aria-labelledby="qidian-section-title">
                 <header class="studio-service-head account-cover">
-                  <div><h2 id="qidian-section-title">起点账号</h2><p>每个机器人可保存一个账号。</p></div>
+                  <div><h2 id="qidian-section-title">起点账号</h2><p>所有机器人共用一个账号。</p></div>
                 </header>
                 <div class="studio-panel-body">
                   <div class="qq-reader-toolbar">
@@ -32,7 +32,7 @@
                 <div class="qq-reader-modal-body">
                   <section id="qidian-detail" class="qq-reader-detail" hidden></section>
                   <section id="qidian-cookie-form" class="qq-reader-add-panel" hidden>
-                    <p id="qidian-replace-hint" class="qq-reader-field-hint" hidden>登录成功后，将替换当前机器人的起点账号。</p>
+                    <p id="qidian-replace-hint" class="qq-reader-field-hint" hidden>登录成功后，将替换所有机器人共用的起点账号。</p>
                     <div class="qq-auth-tabs" id="qidian-auth-tabs" role="group" aria-label="起点登录方式"><button id="qidian-method-scan" class="qq-auth-tab active" type="button" aria-pressed="true">扫码登录</button><button id="qidian-method-cookie" class="qq-auth-tab" type="button" aria-pressed="false">粘贴 Cookie</button></div>
                     <div id="qidian-scan-panel" class="qq-reader-scan-panel">
                       <button class="outline-button" id="qidian-scan-start" type="button">获取二维码</button>
@@ -273,7 +273,7 @@
             <button id="qidian-detail-delete" class="qq-reader-delete" type="button" ${disabled}>清除账号</button>
           </div>
           <div id="qidian-delete-panel" role="group" aria-labelledby="qidian-delete-hint" hidden>
-            <p id="qidian-delete-hint">确定清除当前机器人的起点账号（UID ${esc(account.uid)}）？清除后需要重新登录。</p>
+            <p id="qidian-delete-hint">确定清除所有机器人共用的起点账号（UID ${esc(account.uid)}）？清除后需要重新登录。</p>
             <div class="qq-auth-actions">
               <button id="qidian-delete-cancel" class="outline-button" type="button">取消</button>
               <button id="qidian-delete-confirm" class="qq-reader-delete" type="button">确认清除</button>

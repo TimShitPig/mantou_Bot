@@ -2053,11 +2053,12 @@ def _作用域(配置: Any) -> str:
 
 def _任务键(配置: Any) -> str:
     values = json.dumps(获取数据库配置(配置) if 已配置运行状态数据库(配置) else {}, sort_keys=True, default=str)
-    return _作用域(配置) + ":" + hashlib.sha256(values.encode()).hexdigest()
+    _作用域(配置)
+    return "shared:" + hashlib.sha256(values.encode()).hexdigest()
 
 
 def _锁(配置: Any, *, 调度: bool = False) -> asyncio.Lock:
-    key = _作用域(配置) + ":scheduler" if 调度 else _任务键(配置)
+    key = "shared:scheduler" if 调度 else _任务键(配置)
     loop = asyncio.get_running_loop()
     if key not in _锁表 or _锁表[key][0] is not loop:
         _锁表[key] = (loop, asyncio.Lock())
@@ -2877,7 +2878,7 @@ async def _替换任务(配置: Any) -> None:
     old_tasks = []
     for table in (_任务表, _资料任务表):
         for old_key in list(table):
-            if old_key.startswith(_作用域(配置) + ":") and old_key != key:
+            if old_key != key:
                 old_tasks.append(table.pop(old_key))
     for task in old_tasks:
         if task is not asyncio.current_task() and not task.done():

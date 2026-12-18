@@ -210,16 +210,9 @@ async def _请求少年梦草稿正文(session: aiohttp.ClientSession, fields: d
 
 
 def 读取少年梦账号(config: Any) -> tuple[int, str]:
-    # 只能使用当前机器人的快照，不能借用顶层配置或其他机器人账号。
-    appid = 获取当前机器人AppID(config)
-    if not appid or not isinstance(config, dict):
+    if not 获取当前机器人AppID(config) or not isinstance(config, dict):
         raise 少年梦请求错误("account_missing")
-    if config.get("__mantou_bot_appid__") == appid:
-        settings = config.get("shaoniandream_settings")
-    else:
-        profiles = config.get("bot_profiles")
-        profile = profiles.get(appid) if isinstance(profiles, dict) else None
-        settings = profile.get("shaoniandream_settings") if isinstance(profile, dict) else None
+    settings = config.get("shaoniandream_settings")
     value = settings.get("shaoniandream_session") if isinstance(settings, dict) else None
     return _解析少年梦会话(value)
 
