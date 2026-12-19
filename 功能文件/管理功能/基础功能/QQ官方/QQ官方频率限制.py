@@ -253,6 +253,15 @@ def _记录响应(scope, endpoint, response):
     response.json = read_json
 
 
+def 当前限流句柄():
+    return _安装句柄
+
+
+def 限流句柄有效(句柄):
+    """旧请求在退避或续期期间遇到停止、重载时不再发出。"""
+    return 句柄 is _安装句柄 and (句柄 is None or 句柄["active"])
+
+
 def 安装QQ官方限流():
     """覆盖已创建和未来会话；不改 AstrBot/SDK 文件，也不新建重试任务。"""
     global _安装句柄

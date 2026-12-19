@@ -1021,17 +1021,18 @@
            const isDefault = index === Number(item.default_account || item.selected_account || 0);
            const avatar = panAccountAvatarHtml(account, name);
            const quark = item.key === '夸克';
+           const usage = quark ? panUsagePercent(account) : '';
            const subtitle = quark ? `权益 · ${esc(account.membership || '未获取')}` : `${esc(item.name)} · 账号 ${esc(index)}`;
            return `<article class="pan-object-card pan-account-object ${enabled ? '' : 'is-disabled'}">
-             <button class="pan-object-open pan-account-object-main" type="button" data-pan-object-open="${esc(item.key)}" data-pan-object-type="account" data-index="${esc(index)}" aria-label="打开${esc(item.name)}账号${esc(index)}，${esc(name)}，账号设置">
+             <button class="pan-object-open pan-account-object-main" type="button" data-pan-object-open="${esc(item.key)}" data-pan-object-type="account" data-index="${esc(index)}" aria-label="打开${esc(item.name)}账号${esc(index)}，${esc(name)}，账号设置"${usage ? ` aria-description="已用 ${esc(usage)}，${esc(panAccountSpaceText(account))}"` : ''}>
                ${avatar}
-               <span class="pan-object-copy"><strong>${esc(name)}</strong><small>${subtitle}</small></span>
-               <span class="pan-object-arrow">账号设置 <b aria-hidden="true">›</b></span>
-               ${quark ? panAccountMetaHtml(account) : ''}
+               <span class="pan-object-copy"><strong title="${esc(name)}">${esc(name)}</strong><small>${subtitle}</small></span>
+               <span class="pan-object-arrow" aria-hidden="true" title="账号设置"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span>
+               ${quark ? panAccountMetaHtml(account, usage) : ''}
              </button>
              <div class="pan-account-card-actions">
-               <span class="tag ${enabled ? 'ok' : 'off'}">${enabled ? '运行中' : '已停用'}</span>
                ${panDefaultControl(item.key, index, enabled, isDefault, editable)}
+               <span class="tag ${enabled ? 'ok' : 'off'}">${enabled ? '运行中' : '已停用'}</span>
                ${panAccountSwitch(item, index, enabled, editable)}
              </div>
            </article>`;
@@ -1049,7 +1050,7 @@
            const url = new URL(raw, location.href);
            if (url.protocol === 'https:' && url.hostname === 'image.quark.cn') avatar = url.href;
          } catch (_) {}
-         const initial = String(name || '未命名账号').trim().slice(0, 1) || '?';
+         const initial = Array.from(String(name || '未命名账号').trim())[0] || '?';
          return `<span class="pan-account-avatar" aria-hidden="true"><span>${esc(initial)}</span>${avatar ? `<img src="${esc(avatar)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>`;
        };
        const formatPanBytes = (value) => {
@@ -1062,19 +1063,29 @@
          return `${unit === 0 || bytes >= 10 ? bytes.toFixed(0) : bytes.toFixed(1)} ${units[unit]}`;
        };
        const panAccountSpaceText = (account) => `${formatPanBytes(account?.space_used_bytes)} / ${formatPanBytes(account?.space_total_bytes)}`;
-       const panUsage = (account) => {
+       const panUsagePercent = (account) => {
          const used = account?.space_used_bytes, total = account?.space_total_bytes;
          if (!Number.isFinite(used) || used < 0 || !Number.isFinite(total) || total <= 0 || used > total) return '';
-         return `<progress class="pan-usage" aria-hidden="true" max="${total}" value="${used}"></progress>`;
+         const percent = used / total * 100;
+         if (used > 0 && percent < .01) return '<0.01%';
+         if (used < total && percent > 99.99) return '>99.99%';
+         return `${Number(percent.toFixed(2))}%`;
        };
-       const panAccountMetaHtml = (account) => `<span class="pan-account-meta"><span>空间用量</span><b>${esc(panAccountSpaceText(account))}</b>${panUsage(account)}</span>`;
+       const panUsage = (account, percent = panUsagePercent(account)) => percent
+         ? `<progress class="pan-usage" aria-hidden="true" max="${account.space_total_bytes}" value="${account.space_used_bytes}"></progress>` : '';
+       const panAccountMetaHtml = (account, percent) => {
+         if (!percent) return '<span class="pan-account-meta"><span>空间用量</span><span>暂未获取</span></span>';
+         return `<span class="pan-account-meta"><span>已用 ${esc(percent)}</span>
+           <span class="pan-volume"><b>${esc(formatPanBytes(account?.space_used_bytes))}</b> / ${esc(formatPanBytes(account?.space_total_bytes))}</span>
+           ${panUsage(account, percent)}</span>`;
+       };
        const panAccountStatsHtml = (account) => `<div class="pan-account-stats"><div><small>空间用量</small><strong>${esc(panAccountSpaceText(account))}</strong>${panUsage(account)}</div><div><small>账号权益</small><strong>${esc(account?.membership || '未获取')}</strong></div></div>`;
        const panSwitchHtml = (key, enabled, editable, name) => `<button class="switch pan-enable-switch ${enabled ? 'on' : ''}" data-pan-enable="${esc(key)}" data-enabled="${enabled}" ${editable ? '' : 'disabled'} aria-label="${esc(enabled ? '关闭' : '开启')}${esc(name)}" aria-pressed="${enabled}"><span></span></button>`;
        const renderPanCard = (item, pansEditable, configEditable) => {
          const enabled = item.enabled !== false;
          return `<article id="pan-card-${esc(item.key)}" class="pan-card pan-workspace" data-pan-card="${esc(item.key)}" role="tabpanel" aria-labelledby="pan-tab-${esc(item.key)}">
            <div class="pan-object-browser" data-pan-browser="${esc(item.key)}">
-             <header class="pan-account-toolbar"><div class="pan-destination"><h2>${esc(item.name)}账号</h2><small>上传目录　${esc(item.directory || '未设置')}</small></div><div class="pan-account-toolbar-actions"><div class="pan-platform-switch"><span>${enabled ? '网盘已开启' : '网盘已关闭'}</span>${panSwitchHtml(item.key, enabled, pansEditable, item.name)}</div><button class="outline-button pan-add-account" type="button" data-pan-object-open="${esc(item.key)}" data-pan-object-type="add">添加账号</button></div></header>
+             <header class="pan-account-toolbar"><div class="pan-destination"><h2>${esc(item.name)}账号</h2><small title="${esc(item.directory || '未设置')}"><svg aria-hidden="true" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/></svg>上传目录 <span>${esc(item.directory || '未设置')}</span></small></div><div class="pan-account-toolbar-actions"><div class="pan-platform-switch"><span>${enabled ? '网盘已开启' : '网盘已关闭'}</span>${panSwitchHtml(item.key, enabled, pansEditable, item.name)}</div><button class="outline-button pan-add-account" type="button" data-pan-object-open="${esc(item.key)}" data-pan-object-type="add">添加账号</button></div></header>
              <div class="pan-object-grid">${panAccountRows(item, pansEditable)}</div>
            </div>
            <div class="pan-card-content">
@@ -9820,6 +9831,10 @@
         if (incoming.membership_revision < membership.membership_revision || incoming.membership_status !== membership.membership_status) return;
         const current = msgChatIndex.get(msgScopeKey('group', chatId, appid));
         syncMsgGroupRole(chatId, appid, membership, current);
+        const session = groupSettingsState.session;
+        if (groupSettingsCurrent(session) && session.target.chat_id === chatId && session.target.appid === appid) {
+          renderGroupSettingsProfile(session, {...membership, chat_id:chatId, appid}, true);
+        }
         if (msgMatchesCurrent('group', chatId, appid)) updateMsgHead({chat_name:current?.nickname || chatId, group_info:membership});
         scheduleMsgChatRender(msgScopeKey('group', chatId, appid));
       };

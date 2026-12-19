@@ -42,6 +42,28 @@ if not isinstance(_归档任务, set):
 _接收开启 = False
 _停止中 = False
 _已提示待配置 = False
+_过期来源数量 = globals().get("_过期来源数量", 0)
+_过期汇总定时器 = globals().get("_过期汇总定时器")
+
+
+def _输出过期汇总() -> None:
+    global _过期来源数量, _过期汇总定时器
+    if _过期汇总定时器 is not None:
+        _过期汇总定时器.cancel()
+        _过期汇总定时器 = None
+    if _过期来源数量:
+        logger.info("自建图床归档等待新来源：阶段=source_expired，QQ错误码=-5503007，附件数=%s", _过期来源数量)
+        _过期来源数量 = 0
+
+
+def _统计过期来源() -> None:
+    global _过期来源数量, _过期汇总定时器
+    _过期来源数量 += 1
+    循环 = asyncio.get_running_loop()
+    if _过期汇总定时器 is None or _过期汇总定时器.cancelled():
+        _过期汇总定时器 = 循环.call_later(30, _输出过期汇总)
+
+
 # 首次热升级时，旧定时器直接持有原函数，旧任务的完成回调则按全局名称查找它。
 _唤醒 = globals().get("_唤醒")
 if _唤醒 is not None:
@@ -463,6 +485,11 @@ def _安全缓存路径(值: Any) -> Path | None:
     return None
 
 
+def _原地址已过期(归档: Any, 项目: dict[str, Any]) -> bool:
+    return (isinstance(归档, dict) and 归档.get("error_stage") == "source_expired"
+            and 归档.get("source_fingerprint") == hashlib.sha256(_源地址(项目).encode()).hexdigest())
+
+
 def _可恢复过期来源(参数: dict[str, Any], 项目: dict[str, Any], 历史归档: Any) -> bool:
     """停机交接期间可能收到换签，只接管同一已过期来源的新地址。"""
     if (not 参数.get("terminal") or 参数.get("pending_state") or 参数.get("confirmed_result")
@@ -522,6 +549,12 @@ def 安排归档消息媒体(
                 and isinstance(原归档, dict) and 原归档.get("status") == "waiting_source"
                 and not _源地址(项目) and not any(原归档.get(k) for k in ("local_path", "local_complete", "progress", "url"))):
             # 数据库已经是等待来源状态。没有新来源时不重复登记、回写同一状态。
+            continue
+        if (参数 is None and 本地 is None and 已上传 is None and _原地址已过期(原归档, 项目)
+                and 原归档.get("status") == "failed" and not 原归档.get("progress")
+                and not 原归档.get("local_complete") and not 原归档.get("url")
+                and (not 原归档.get("local_path") or 原归档.get("local_complete") is False)):
+            # 上次已落库，原签名未变。换签后仍按同一附件索引进入登记。
             continue
         精简记录 = {字段: copy.deepcopy(记录[字段]) for 字段 in 保存字段 if 字段 in 记录}
         if 参数 is None:
@@ -976,9 +1009,8 @@ async def _执行归档(参数: dict[str, Any]) -> None:
     if _旧提交前拒绝仍需保护(归档) and not 参数.get("confirmed_result"):
         参数["terminal"] = True
         return
-    if (isinstance(归档, dict) and 归档.get("error_stage") == "source_expired"
-            and 归档.get("source_fingerprint") == hashlib.sha256(_源地址(参数["item"]).encode()).hexdigest()
-            and not 参数.get("confirmed_result") and not 参数.get("local")):
+    if (_原地址已过期(归档, 参数["item"]) and not 参数.get("confirmed_result")
+            and (not 参数.get("local") or 参数["local"].get("complete") is False) and not 归档.get("local_complete")):
         参数["terminal"] = True
         return
     if not 参数.get("confirmed_result"):
@@ -1095,6 +1127,14 @@ async def _处理任务(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
         if 已确认进度 is None and 阶段 not in {"state_unavailable", "state_conflict", "message_missing", "message_waiting"}:
             状态 = "unknown" if _提交未知(归档) else ("waiting_source" if 阶段 == "source_waiting" else "failed")
             参数["pending_state"] = _新状态(参数, 状态, error_stage=str(阶段))
+            本地 = 参数.get("local") or {}
+            if (阶段 == "source_expired" and 状态 == "failed" and 本地.get("remote") is True
+                    and 本地.get("complete") is False and 本地.get("owned") is True
+                    and 本地.get("path") == 参数["pending_state"].get("local_path")
+                    and not 参数["pending_state"].get("progress") and not 参数["pending_state"].get("local_complete")):
+                # QQ 明确拒绝下载，无已完成原件。释放本次远端下载占用的空文件。
+                参数["pending_state"].pop("local_path", None)
+                _释放本地描述(参数.pop("local"))
             try:
                 await _保存状态(参数, 参数["pending_state"])
                 参数.pop("pending_state", None)
@@ -1103,8 +1143,12 @@ async def _处理任务(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
         if not 参数.get("terminal"):
             参数["retry_at"] = asyncio.get_running_loop().time() + 30.0
         if 阶段 == "source_expired" and 参数.get("last_error") != 阶段 and not 参数.get("pending_state"):
-            logger.info("自建图床归档等待新来源：阶段=source_expired，QQ错误码=-5503007，媒体序号=%s", 参数["index"])
+            _统计过期来源()
             参数["last_error"] = 阶段
+            if (参数.get("terminal") and not 参数.get("local") and not 参数.get("confirmed_result")
+                    and _原地址已过期(参数.get("archive"), 参数["item"])
+                    and not 参数["archive"].get("progress") and not _提交未知(参数["archive"])):
+                _待归档.pop(键, None)
         elif 参数.get("last_error") != 阶段:
             详情 = _存储错误字段(异常)
             上传详情 = _上传错误字段(异常)
@@ -1169,9 +1213,8 @@ async def _登记单项(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
                 参数["terminal"] = True
                 参数["registered"] = True
                 return
-            if (isinstance(归档, dict) and 归档.get("error_stage") == "source_expired"
-                    and 归档.get("source_fingerprint") == hashlib.sha256(_源地址(参数["item"]).encode()).hexdigest()
-                    and not 参数.get("confirmed_result") and not (参数.get("local") or {}).get("complete")):
+            if (_原地址已过期(归档, 参数["item"]) and not 参数.get("confirmed_result")
+                    and (not 参数.get("local") or 参数["local"].get("complete") is False)):
                 参数["terminal"] = True
                 参数["registered"] = True
                 return
@@ -1370,3 +1413,4 @@ async def 停止媒体归档任务() -> None:
         await asyncio.gather(*任务列表, return_exceptions=True)
     _归档任务.clear()
     _登记任务.clear()
+    _输出过期汇总()

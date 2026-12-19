@@ -12,7 +12,13 @@ from typing import Any
 
 
 # 公共业务码来源：https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/api-call-guide.html
-_公共错误说明 = {'10001': '账号异常',
+_公共错误说明 = {
+ '40011027': '访问凭证无效或过期',
+ '40011028': '请求的资源不存在',
+ '40011036': '查询参数 user_id 无效',
+ '40034145': '单用户主动消息已达每日上限',
+ '40034146': '单群主动消息已达每日上限',
+ '10001': '账号异常',
  '10003': '子频道异常',
  '10004': '频道异常',
  '11281': '检查是否是管理员失败，系统错误，一般重试一次会好，最多只能重试一次',
@@ -659,6 +665,20 @@ def 获取QQ官方错误码(value: Any) -> str | None:
         return str(value) if -9999999999 <= value <= 9999999999 else None
     text = value.strip()
     return str(int(text)) if re.fullmatch(r"-?[0-9]{1,10}", text) else None
+
+
+def QQ官方重试策略(字段: dict[str, Any]) -> str:
+    """2026-12-18 调用指南。仅明确的 err_code 可触发恢复，不从提示文字或 HTTP 5xx 猜测。"""
+    if 获取QQ官方错误码(字段.get("http_status")) == "429":
+        return ""
+    if 获取QQ官方错误码(字段.get("code")) == "100016":
+        return ""
+    码 = 获取QQ官方错误码(字段.get("err_code"))
+    if 码 == "40011027":
+        return "refresh"
+    if 码 and 50000000 <= int(码) <= 59999999:
+        return "backoff"
+    return ""
 
 
 def 获取QQ官方错误说明(code: Any, stage: str = "") -> str:

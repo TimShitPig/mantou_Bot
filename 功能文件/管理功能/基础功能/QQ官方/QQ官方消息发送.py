@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import math
+import random
 import re
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
 
+from 功能文件.管理功能.基础功能.QQ官方 import QQ官方频率限制
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import (
-    获取QQ官方错误码, 获取QQ官方异常说明, 提取QQ官方错误字段,
+    QQ官方重试策略, 获取QQ官方错误码, 获取QQ官方异常说明, 提取QQ官方错误字段,
 )
 
 
@@ -22,6 +26,7 @@ _响应读取秒数 = 10.0
 def _数字(值: Any) -> int | None:
     结果 = 获取QQ官方错误码(值)
     return int(结果) if 结果 is not None else None
+
 
 class QQ消息发送错误(RuntimeError):
     def __init__(self, status: Any = None, code: Any = None, err_code: Any = None, *, reason: str = "http_error"):
@@ -43,6 +48,7 @@ def 提取QQ消息错误字段(异常: Any) -> dict[str, int | None]:
     return {键: int(值) if 值 is not None else None
             for 键, 值 in 提取QQ官方错误字段(异常).items()}
 
+
 def 主动消息权限被拒绝(异常: Any) -> bool:
     字段 = 提取QQ消息错误字段(异常)
     return 40034105 in (字段["code"], 字段["err_code"])
@@ -50,24 +56,13 @@ def 主动消息权限被拒绝(异常: Any) -> bool:
 
 def 被动回复已过期(异常: Any) -> bool:
     字段 = 提取QQ消息错误字段(异常)
-    if any(字段[键] not in (None, 0) for 键 in ("code", "err_code")):
-        return 40034005 in (字段["code"], 字段["err_code"])
-    # 兼容只保留 message 的旧 SDK，仅接受明确 msg_id 过期描述。
-    文本 = str(getattr(异常, "msgs", None) or 异常).strip().lower()
-    return len(文本) <= 1024 and any(字 in 文本 for 字 in ("过期", "expired")) and any(
-        字 in 文本 for 字 in ("msg_id", "msgid", "消息id", "消息 id")
-    )
+    return 40034005 in (字段["code"], 字段["err_code"])
 
 
 def 被动回复ID无效(异常: Any) -> bool:
     """仅识别 QQ 明确拒绝的无效被动 msg_id，不把未知发送结果当拒绝。"""
     字段 = 提取QQ消息错误字段(异常)
-    if any(字段[键] not in (None, 0) for 键 in ("code", "err_code")):
-        return 40034024 in (字段["code"], 字段["err_code"])
-    文本 = str(getattr(异常, "msgs", None) or 异常).strip().lower()
-    return len(文本) <= 1024 and any(字 in 文本 for 字 in ("msg_id", "msgid", "消息id", "消息 id")) and any(
-        字 in 文本 for 字 in ("无效", "越权", "invalid", "unauthorized")
-    )
+    return 40034024 in (字段["code"], 字段["err_code"])
 
 
 def QQ消息错误分类(异常: Any) -> str:
@@ -84,7 +79,9 @@ def QQ消息错误分类(异常: Any) -> str:
         (40034005, "reply_expired"), (40034006, "content_violation"),
         (40034024, "invalid_msg_id"), (40034025, "invalid_event_id"),
         (40034026, "event_expired"), (40034027, "unsupported_event"),
-        (40034128, "reply_limit"),
+        (40034128, "reply_limit"), (40034145, "daily_limit"), (40034146, "daily_limit"),
+        (40054013, "user_rejected"), (40054004, "not_friend"), (40034101, "bot_not_member"),
+        (40011027, "credential_invalid"), (40011028, "resource_unavailable"), (40011036, "invalid_user"),
     ):
         if 码 in 业务码:
             return 分类
@@ -119,8 +116,85 @@ def QQ发送结果未知(异常: Any) -> bool:
     return True
 
 
+def QQ调用时限(http: Any) -> float:
+    超时 = float(getattr(http, "timeout", 30))
+    return 超时 if math.isfinite(超时) and 超时 > 0 else 30.0
+
+
+def 获取QQ认证状态(http: Any) -> dict[str, Any]:
+    """同一 SDK 通道的读取和被动回复共用续期锁及代次。"""
+    状态 = getattr(http, "_mantou_group_auth_state", None)
+    if not isinstance(状态, dict) or 状态.get("token") is not http._token:
+        状态 = {"lock": asyncio.Lock(), "generation": 0, "failed_until": 0, "last_error": None, "token": http._token}
+        http._mantou_group_auth_state = 状态
+    return 状态
+
+
+async def QQ退避等待(次数: int) -> None:
+    await asyncio.sleep(2 ** 次数 + random.uniform(0, 0.4))
+
+
 async def 提交QQ消息(http: Any, route: Any, payload: dict[str, Any], appid: str) -> dict[str, Any]:
-    """复用 SDK 的认证与会话，仅提交一次固定官方群/私聊消息 POST。"""
+    """只对有去重键且收到官方明确错误的被动回复做有限恢复。"""
+    if (not isinstance(payload.get("msg_id"), str) or not payload["msg_id"].strip()
+            or payload.get("event_id") or type(payload.get("msg_seq")) is not int or payload["msg_seq"] <= 0):
+        return await _提交一次(http, route, payload, appid)
+    async with asyncio.timeout(QQ调用时限(http)):
+        return await _提交被动回复(http, route, copy.deepcopy(payload), appid)
+
+
+async def _提交被动回复(http: Any, route: Any, 消息: dict[str, Any], appid: str) -> dict[str, Any]:
+    句柄 = QQ官方频率限制.当前限流句柄()
+    令牌 = getattr(http, "_token", None)
+    if 令牌 is None or str(getattr(令牌, "app_id", "")) != appid:
+        raise QQ消息发送错误(reason="auth_mismatch")
+    沙盒 = bool(getattr(http, "is_sandbox", False))
+    route.is_sandbox = 沙盒
+    目标 = getattr(route, "url", None)
+    状态 = 获取QQ认证状态(http)
+    已续期 = False
+    退避次数 = 0
+    while True:
+        if (令牌 is not getattr(http, "_token", None) or bool(getattr(http, "is_sandbox", False)) != 沙盒
+                or getattr(route, "url", None) != 目标 or not QQ官方频率限制.限流句柄有效(句柄)):
+            raise QQ消息发送错误(reason="auth_mismatch")
+        旧值, 旧代次 = getattr(令牌, "access_token", None), 状态["generation"]
+        try:
+            return await _提交一次(http, route, 消息, appid, 绑定=(令牌, 目标, 沙盒, 句柄))
+        except QQ消息发送错误 as 异常:
+            if 异常.reason not in {"http_error", "business_error"}:
+                raise
+            策略 = QQ官方重试策略(提取QQ消息错误字段(异常))
+            if 策略 == "backoff" and 退避次数 < 2:
+                await QQ退避等待(退避次数)
+                退避次数 += 1
+                continue
+            if 策略 != "refresh" or 令牌 is not http._token:
+                raise
+            async with 状态["lock"]:
+                if (令牌 is not http._token or str(令牌.app_id) != appid
+                        or not QQ官方频率限制.限流句柄有效(句柄)
+                        or 状态["failed_until"] > time.monotonic()):
+                    raise
+                仍是原凭证 = 旧代次 == 状态["generation"] and 旧值 == 令牌.access_token
+                if 已续期:
+                    if 仍是原凭证:
+                        状态["failed_until"] = time.monotonic() + 60
+                    raise
+                已续期 = True
+                if 仍是原凭证:
+                    try:
+                        await 令牌.update_access_token()
+                        if 令牌 is not http._token or not QQ官方频率限制.限流句柄有效(句柄):
+                            raise QQ消息发送错误(reason="auth_mismatch")
+                        await http.check_session()
+                    except Exception:
+                        状态["failed_until"] = time.monotonic() + 60
+                        raise QQ消息发送错误(reason="auth_mismatch") from None
+                    状态["generation"] += 1
+
+
+async def _提交一次(http: Any, route: Any, payload: dict[str, Any], appid: str, *, 绑定: tuple | None = None) -> dict[str, Any]:
     if (getattr(route, "method", "") != "POST" or getattr(route, "path", "") not in {
         "/v2/groups/{group_openid}/messages", "/v2/users/{openid}/messages"
     }):
@@ -149,12 +223,14 @@ async def 提交QQ消息(http: Any, route: Any, payload: dict[str, Any], appid: 
         or 请求头.get("Authorization") != "QQBot " + 访问令牌
         or 会话 is None or getattr(会话, "closed", True)):
         raise QQ消息发送错误(reason="auth_mismatch")
-    超时 = float(getattr(http, "timeout", 30))
-    if not math.isfinite(超时) or 超时 <= 0:
-        超时 = 30.0
+    if 绑定 is not None:
+        原令牌, 目标, 沙盒, 句柄 = 绑定
+        if (原令牌 is not 令牌 or route.url != 目标 or bool(getattr(http, "is_sandbox", False)) != 沙盒
+                or not QQ官方频率限制.限流句柄有效(句柄)):
+            raise QQ消息发送错误(reason="auth_mismatch")
     async with 会话.request(
         method="POST", url=route.url, json=payload, headers=请求头,
-        timeout=aiohttp.ClientTimeout(total=超时), allow_redirects=False,
+        timeout=aiohttp.ClientTimeout(total=QQ调用时限(http)), allow_redirects=False,
     ) as 响应:
         状态 = 响应.status
 
@@ -179,13 +255,14 @@ async def 提交QQ消息(http: Any, route: Any, payload: dict[str, Any], appid: 
         if not isinstance(结果, dict):
             raise QQ消息发送错误(状态, reason="invalid_response")
         错误 = QQ消息发送错误(状态, 结果.get("code"), 结果.get("err_code"))
-        # 同时带有消息 ID、损坏字段或冲突业务码时，不能确认整条消息已被拒绝。
-        if 40054007 in (错误.code, 错误.err_code) and (
-            结果.get("id") or any(
-                值 is not None and _数字(值) not in (0, 40054007)
-                for 值 in (结果.get("code"), 结果.get("err_code"))
-            )
+        if (结果.get("id") and (错误.code or 错误.err_code)) or any(
+            原值 is not None and 原值 != "" and _数字(原值) is None
+            for 原值 in (结果.get("code"), 结果.get("err_code"))
         ):
+            raise QQ消息发送错误(状态, reason="invalid_response")
+        # 冲突的业务码不能触发分段、主动改发或凭证刷新。
+        if (错误.code and 错误.err_code and 错误.code != 错误.err_code
+                and (错误.code >= 10000000 or 40054007 in (错误.code, 错误.err_code))):
             raise QQ消息发送错误(状态, reason="invalid_response")
         if not 200 <= 状态 < 300:
             raise 错误

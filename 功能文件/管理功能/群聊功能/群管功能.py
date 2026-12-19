@@ -224,6 +224,11 @@ _踢人提及标记 = re.compile(
 )
 
 
+def _踢人文字(文本: str) -> str:
+    # QQ 客户端可在 @ 边界插入不可见分隔符，不能把正文中的两个词拼成命令。
+    return 文本.replace("\u200b", " ").replace("\ufeff", " ").replace("\u2060", " ").strip()
+
+
 def _踢人提及编号(对象: Any, 字段名: str) -> str:
     值 = 读取字段(对象, 字段名)
     return 规范化用户编号(值) if isinstance(值, str) else ""
@@ -241,8 +246,18 @@ def 解析群踢人参数(event: AstrMessageEvent, 命令文本: str) -> dict[st
                 break
         if 消息链 is not None:
             break
+    if 消息链 is None:
+        获取消息 = getattr(event, "get_messages", None)
+        if callable(获取消息) and not inspect.iscoroutinefunction(获取消息):
+            try:
+                候选 = 获取消息()
+            except Exception:
+                return None
+            if isinstance(候选, (list, tuple)) and 候选:
+                消息链 = 候选
     文本片段: list[str] = []
     目标: list[str] = []
+    显示名: set[str] = set()
     if 消息链 is not None:
         for 消息段 in 消息链:
             if isinstance(消息段, str):
@@ -252,11 +267,16 @@ def 解析群踢人参数(event: AstrMessageEvent, 命令文本: str) -> dict[st
             类型 = str(读取字段(类型值, "value") or 类型值 or "").lower()
             if 是否At类型值(类型值):
                 数据 = 读取字段(消息段, "data")
+                if any(读取字段(对象, "qq") == "all" or 读取字段(对象, "scope") == "all" for 对象 in (消息段, 数据)):
+                    return None
                 用户 = next((编号 for 字段 in ("member_openid", "qq", "user_id", "openid")
                              for 对象 in (消息段, 数据)
                              if (编号 := _踢人提及编号(对象, 字段))), "")
                 if 用户:
                     目标.append(用户)
+                    名称 = 读取字段(消息段, "name") or 读取字段(数据, "name")
+                    if isinstance(名称, str) and 0 < len(名称) <= 128:
+                        显示名.add(_踢人文字(名称))
             elif 类型 in {"plain", "text"} or 类型.endswith((".plain", ".text")):
                 数据 = 读取字段(消息段, "data")
                 文本 = (读取字段(消息段, "text") or 读取字段(消息段, "content")
@@ -272,9 +292,11 @@ def 解析群踢人参数(event: AstrMessageEvent, 命令文本: str) -> dict[st
                               读取字段(消息对象, "message_str"), 命令文本)
                    if isinstance(值, str) and 值), "")
 
-    # 普通聊天在这里结束，不读取管理员名单。
-    if _踢人提及标记.sub(" ", 文本).strip() not in {"踢", "踢了"}:
+    # 普通聊天不读取管理员名单。部分适配器保留了带空格的 @群名片，
+    # 只用本条消息的已验证提及消除显示文字，绝不通过昵称查人。
+    if "踢" not in 文本:
         return None
+    文本 = _踢人文字(文本)
     忽略用户 = 获取应忽略At用户(event)
     获取自身 = getattr(event, "get_self_id", None)
     if callable(获取自身):
@@ -291,26 +313,41 @@ def 解析群踢人参数(event: AstrMessageEvent, 命令文本: str) -> dict[st
     原数据 = 读取字段(原消息, "raw_data")
     if not isinstance(原数据, dict):
         原数据 = 原消息
-    if (
-        读取字段(原数据, "attachments") or 读取字段(原数据, "ark_data")
-        or 读取字段(原数据, "message_type") in (3, 101, 102, 103)
-    ):
+    for 来源字段, 本地字段 in (("id", "message_id"), ("group_openid", "group_id")):
+        来源 = 读取字段(原数据, 来源字段)
+        本地 = 读取字段(消息对象, 本地字段)
+        if isinstance(来源, str) and 来源 and isinstance(本地, str) and 本地 and 来源 != 本地:
+            return None
+    if (读取字段(原数据, "attachments") or 读取字段(原数据, "ark_data")
+            or 读取字段(原数据, "message_type") in (3, 101, 102, 103, "3", "101", "102", "103")
+            or 读取字段(读取字段(原数据, "message_reference"), "message_id")):
         return None
     提及列表 = 读取字段(原数据, "mentions")
     if not isinstance(提及列表, (list, tuple)):
         提及列表 = 读取字段(原消息, "mentions")
     已验证提及 = {用户: 用户 for 用户 in 目标}
     受保护提及 = set()
+    缺少成员标识 = False
     if isinstance(提及列表, (list, tuple)):
         for 提及 in 提及列表:
             if 读取字段(提及, "scope") == "all":
                 return None
             标签 = _踢人提及编号(提及, "id")
             用户 = _踢人提及编号(提及, "member_openid")
-            if 读取字段(提及, "is_you") is True:
+            自身提及 = 读取字段(提及, "is_you") is True
+            if not 自身提及 and not 用户:
+                # id 不是 member_openid，不能把未确认的成员 ID 交给移除接口。
+                if 标签 not in 目标:
+                    缺少成员标识 = True
+                    if 标签:
+                        忽略用户.add(标签)
+                用户 = 标签
+            for 字段 in ("member_nickname", "username"):
+                名称 = 读取字段(提及, 字段)
+                if isinstance(名称, str) and 0 < len(名称) <= 128 and 名称.strip():
+                    显示名.add(_踢人文字(名称))
+            if 自身提及 or not 用户:
                 忽略用户.update((用户, 标签))
-                continue
-            if not 用户:
                 continue
             if (读取字段(提及, "bot") is True or 读取字段(提及, "is_bot") is True
                     or 读取字段(提及, "member_role") in ("owner", "admin")):
@@ -327,8 +364,15 @@ def 解析群踢人参数(event: AstrMessageEvent, 命令文本: str) -> dict[st
         return 匹配.group()
 
     命令 = _踢人提及标记.sub(去除已验证提及, 文本).strip()
+    if 命令 not in {"踢", "踢了"} and 显示名 and len(显示名) <= 42:
+        可见提及 = "|".join(re.escape(名称) for 名称 in sorted(显示名, key=len, reverse=True) if 名称)
+        if 可见提及:
+            命令 = re.sub(rf"(?<!\S)[@＠](?:{可见提及})(?=\s|$)", " ", 命令).strip()
     if 命令 not in {"踢", "踢了"}:
         return None
+    if 缺少成员标识:
+        # 不能只移除能解析的部分成员，也不能把无法验证的 ID 当目标。
+        return {"command": 命令, "targets": [], "protected": False}
     成员列表 = 去重保序([
         已验证提及[用户] for 用户 in 目标
         if 用户 not in 忽略用户 and 已验证提及[用户] not in 忽略用户
@@ -341,13 +385,16 @@ async def 处理群踢人(event: AstrMessageEvent, 命令文本: str, 配置: An
     if not 是QQ官方机器人(event):
         return None
     参数 = 解析群踢人参数(event, 命令文本)
-    if 参数 is None or not 是群文件清理管理员(event, 配置):
+    if 参数 is None:
+        return None
+    if not 是群文件清理管理员(event, 配置):
+        logger.debug("QQ官方群踢人指令跳过：reason=not_plugin_admin")
         return None
     if not 获取群号(event):
         return "成员移除失败：只能在群聊中使用"
     目标 = 参数["targets"]
     if not 目标:
-        return "成员移除失败：请@要移除的成员"
+        return "成员移除失败：未取得群成员标识，请从 QQ 的 @ 列表选择成员后重试"
     if 参数.get("protected"):
         return "成员移除失败：不能移除群主、管理员或机器人"
     if len(目标) > 20:

@@ -1440,7 +1440,9 @@
     }
     #page-pans .pan-account-toolbar h2 { font-size:1.3125rem; }
     .pan-destination { display:grid; gap:5px; min-width:0; flex:1 1 240px; }
-    .pan-destination small { color:var(--muted); font-size:0.8125rem; overflow-wrap:anywhere; }
+    .pan-destination small { display:flex; align-items:center; gap:.4rem; color:var(--muted); font-size:.8125rem; min-width:0; white-space:nowrap; }
+    .pan-destination small span { overflow:hidden; text-overflow:ellipsis; }
+    .pan-destination small svg { flex:none; }
     #page-pans .pan-account-toolbar-actions { flex-wrap:wrap; gap:12px 23px; }
     #page-pans .pan-platform-switch { font-size:0.8125rem; gap:12px; }
     #page-pans .pan-add-account, #page-pans :is(.pan-directory,.pan-object-form) .outline-button {
@@ -1459,10 +1461,10 @@
       --cloud-card:linear-gradient(125deg,var(--cloud-tint),var(--panel) 68%);
     }
     #page-pans .pan-object-grid {
-      grid-template-columns:repeat(auto-fit,minmax(min(100%,18.35rem),1fr)); gap:1rem; padding:0; margin:0;
+      grid-template-columns:repeat(auto-fit,minmax(min(100%,16.6rem),1fr)); gap:.85rem; padding:0; margin:0;
     }
     #page-pans .pan-account-object {
-      position:relative; max-width:none; padding:1.05rem 1.15rem .7rem; border-radius:1rem; border:1px solid var(--edge);
+      position:relative; max-width:none; padding:1rem 1rem .65rem; border-radius:1rem; border:1px solid var(--edge);
       background:var(--cloud-card); box-shadow:var(--studio-shadow);
     }
     #page-pans .pan-account-object:has(.pan-account-default-tag) { border-color:color-mix(in srgb,var(--cloud) 68%,var(--line)); }
@@ -1471,16 +1473,22 @@
       display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:.9rem .7rem; align-items:center;
       width:100%; margin:0; padding:0 0 .95rem;
     }
-    #page-pans .pan-object-copy { gap:.15rem; }
-    #page-pans .pan-object-copy strong { font-size:1.12rem; font-weight:750; white-space:normal; overflow-wrap:anywhere; }
-    #page-pans .pan-object-copy small { font-size:.8rem; }
-    #page-pans .pan-object-arrow { color:var(--primary); font-size:.8rem; font-weight:700; white-space:nowrap; }
-    #page-pans .pan-object-arrow b { font-size:1.4em; vertical-align:-.08em; }
-    #page-pans .pan-account-meta {
-      display:flex; flex-wrap:wrap; grid-column:1/-1; align-items:center; justify-content:space-between; gap:.35rem;
-      font-size:.82rem; font-weight:450; color:var(--muted); line-height:1.5; white-space:normal;
+    #page-pans .pan-object-copy { gap:.14rem; grid-template-columns:minmax(0,1fr); }
+    #page-pans .pan-object-copy strong { font-size:1.06rem; line-height:1.55; font-weight:750; }
+    #page-pans .pan-object-copy small { font-size:.8rem; line-height:1.55; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    #page-pans .pan-object-arrow {
+      display:grid; place-items:center; width:1.7rem; height:1.7rem; color:var(--primary);
+      background:color-mix(in srgb,var(--primary) 10%,transparent); border-radius:50%;
     }
-    #page-pans .pan-account-meta b { color:var(--ink); font-variant-numeric:tabular-nums; }
+    #page-pans .pan-account-object-main:is(:hover,:focus-visible) .pan-object-arrow { color:white; background:var(--accent-fill); }
+    #page-pans .pan-account-meta {
+      display:flex; flex-wrap:wrap; grid-column:1/-1; align-items:center; justify-content:space-between; gap:.44rem .25rem;
+      font-size:.8rem; font-weight:500; color:var(--muted); line-height:1.5; font-variant-numeric:tabular-nums;
+    }
+    #page-pans .pan-volume { margin-left:auto; }
+    #page-pans .pan-account-meta b { color:var(--ink); font-size:.87rem; }
+    #page-pans .pan-account-meta:not(:has(progress)) { padding-bottom:.84rem; }
+    #page-pans .pan-account-meta .pan-usage { height:.4rem; }
     .pan-usage {
       display:block; flex:none; appearance:none; width:100%; height:.5rem; border-radius:99px; overflow:hidden;
       border:none; margin:0; background:var(--edge); color:var(--primary);
@@ -1489,11 +1497,28 @@
     .pan-usage::-webkit-progress-value { border-radius:99px; background:linear-gradient(95deg,#36c9b0,#367bfe); }
     .pan-usage::-moz-progress-bar { border-radius:99px; background:linear-gradient(95deg,#36c9b0,#367bfe); }
     #page-pans .pan-account-avatar {
-      width:3.4rem; height:3.4rem; background:var(--panel); border:2px solid var(--glass-edge);
+      width:3rem; height:3rem; background:color-mix(in srgb,var(--cloud) 15%,var(--panel)); border:2px solid var(--glass-edge);
       border-radius:50%; color:var(--primary); font-size:1.47rem; box-shadow:0 2px 10px #1d376d18;
     }
     #page-pans .pan-account-object.is-disabled { background:var(--raised); }
-    #page-pans .pan-account-card-actions { grid-template-columns:1fr auto 1fr; padding-top:.7rem; border-top:1px dashed var(--edge); }
+    #page-pans .pan-account-card-actions {
+      grid-template-columns:minmax(0,1fr) auto auto; column-gap:.6rem;
+      padding:.65rem 0 0; border-top:1px solid var(--edge);
+    }
+    #page-pans .pan-account-card-actions > :is(.pan-account-default,.pan-account-default-tag) {
+      grid-column:1; justify-self:start; min-height:44px; box-sizing:border-box; white-space:nowrap; padding-inline:.65rem;
+    }
+    #page-pans .pan-account-card-actions > .pan-account-default-tag {
+      background:color-mix(in srgb,#f5ad21 15%,transparent); color:#925309;
+    }
+    :root[data-theme="dark"] #page-pans .pan-account-card-actions > .pan-account-default-tag { color:#ffd478; }
+    #page-pans .pan-account-card-actions > .tag:is(.off,.ok) {
+      grid-column:2; background:transparent; padding:0; color:var(--muted); gap:.38rem; font-weight:500;
+    }
+    #page-pans .pan-account-card-actions > .tag::before {
+      content:""; width:.42rem; height:.42rem; border-radius:50%; background:currentColor;
+    }
+    #page-pans .pan-account-card-actions > .tag.ok::before { background:#21bf96; }
     #page-pans :is(.pan-account-card-actions,.pan-permissions) :is(.tag,.pan-account-default,.pan-account-default-tag) {
       display:inline-flex; align-items:center; gap:.23rem; font-size:.8rem; width:auto; padding:.35rem .52rem;
       border-radius:.5rem; line-height:1.3; font-weight:650;

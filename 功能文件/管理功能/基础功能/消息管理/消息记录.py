@@ -50,11 +50,12 @@ except Exception as 导入异常:
     logger.warning("消息记录存储模块加载失败：错误类型=%s", type(导入异常).__name__)
 
 from 功能文件.管理功能.基础功能.消息管理.消息工具 import 是本地系统消息
-from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明, 提取QQ官方错误字段
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import QQ官方重试策略, 获取QQ官方异常说明, 提取QQ官方错误字段
+from 功能文件.管理功能.基础功能.QQ官方 import QQ官方频率限制
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方频率限制 import QQ官方限流错误
 
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方消息发送 import (
-    主动消息权限被拒绝, 被动回复已过期, 被动回复ID无效,
+    主动消息权限被拒绝, 被动回复已过期, 被动回复ID无效, 获取QQ认证状态, QQ退避等待, QQ调用时限,
     提交QQ消息, QQ消息错误分类, QQ发送结果未知,
 )
 
@@ -2380,7 +2381,10 @@ def _群成员状态版本(时间: Any) -> int:
 
 
 def _群成员状态上下文() -> tuple[Any, str]:
-    if _消息存储 is None:
+    from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 已配置运行状态数据库
+
+    # 模块可导入不代表配置了 MySQL。操作前后直接比较最新配置，不能复用短时缓存跨库。
+    if _消息存储 is None or not 已配置运行状态数据库(当前插件配置):
         return None, ""
     快照 = _消息存储.获取数据库配置快照(当前插件配置)
     return 快照, _消息存储.获取数据库初始化键(快照)
@@ -7128,6 +7132,8 @@ async def 处理群机器人变更事件(客户端: Any, 事件名: str, 数据:
             or not 目标 or not _群资料标识(数据.get("op_member_openid"))
             or type(时间) is not int or not 0 < 时间 <= time.time() + 60):
         return False
+    if 事件名 == "group_bot_recv_scope_change" and 数据.get("recv_msg_setting") not in _群接收范围:
+        return False
     if _消息数据库已配置() and not await 等待消息记录恢复():
         return False
     if not 群资料通道可用(appid, http) or not 群会话允许查询资料(群号, appid):
@@ -7173,8 +7179,7 @@ async def 处理群机器人变更事件(客户端: Any, 事件名: str, 数据:
     if 事件名 in ("group_bot_proactive_msg_change", "group_bot_recv_scope_change"):
         字段 = "allow_proactive_msg" if 事件名 == "group_bot_proactive_msg_change" else "recv_msg_setting"
         值 = 数据.get(字段)
-        if ((字段 == "allow_proactive_msg" and type(值) is not bool)
-                or (字段 == "recv_msg_setting" and 值 not in _群接收范围)):
+        if 字段 == "allow_proactive_msg" and type(值) is not bool:
             return False
         if 时间 <= 变更时间.get(字段, 0):
             if 时间 == 变更时间[字段] and 值 != 记录[字段]:
@@ -7746,9 +7751,12 @@ def _群信息认证失败(异常: Exception) -> bool:
     字段 = _提取群资料错误字段(异常)
     if "100016" in (字段["code"], 字段["err_code"]):
         return False
-    if type(异常).__name__ == "AuthenticationFailedError":
-        return True
-    return 字段["http_status"] == "401" or "11243" in (字段["code"], 字段["err_code"])
+    if 字段["http_status"] == "429":
+        return False
+    if 字段["err_code"] not in ("", "0", "11243"):
+        return QQ官方重试策略(字段) == "refresh"
+    return ("11243" in (字段["code"], 字段["err_code"])
+            or (字段["code"] in ("", "0") and 字段["http_status"] == "401"))
 
 
 class _群资料请求错误(RuntimeError):
@@ -7993,14 +8001,40 @@ async def _执行群资料认证GET(http: Any, route: Any, *, 请求实现: Any 
     if str(getattr(route, "method", "")).upper() != "GET":
         raise ValueError("群资料认证重试仅接受 GET")
 
+    超时 = QQ调用时限(http)
+    if getattr(route, "path", "") == _用户资料端点:
+        超时 = min(10.0, 超时)
+    async with asyncio.timeout(超时):
+        return await _读取认证资料(http, route, 请求实现, 群资料AppID)
+
+
+async def _读取认证资料(http: Any, route: Any, 请求实现: Any, 群资料AppID: str) -> Any:
+    句柄 = QQ官方频率限制.当前限流句柄()
+    状态 = 获取QQ认证状态(http)
+    沙盒 = bool(getattr(http, "is_sandbox", False))
+
     def 核验通道() -> None:
-        if 群资料AppID and not 群资料通道可用(群资料AppID, http):
+        if (not QQ官方频率限制.限流句柄有效(句柄) or http._token is not 状态["token"]
+                or bool(getattr(http, "is_sandbox", False)) != 沙盒
+                or (群资料AppID and not 群资料通道可用(群资料AppID, http))):
             raise _群资料通道已变更("群资料通道已停止或变更") from None
 
-    状态 = getattr(http, "_mantou_group_auth_state", None)
-    if not isinstance(状态, dict) or 状态.get("token") is not http._token:
-        状态 = {"lock": asyncio.Lock(), "generation": 0, "failed_until": 0, "last_error": None, "token": http._token}
-        http._mantou_group_auth_state = 状态
+    退避次数 = 0
+
+    async def 读取() -> Any:
+        nonlocal 退避次数
+        while True:
+            核验通道()
+            if 状态["failed_until"] > time.monotonic():
+                raise _群资料认证冷却中("群资料认证失败冷却中", 冷却至=状态["failed_until"]) from None
+            try:
+                return await 请求实现() if 请求实现 is not None else await _读取群资料官方响应(http, route)
+            except Exception as 异常:
+                if 退避次数 >= 2 or QQ官方重试策略(_提取群资料错误字段(异常)) != "backoff":
+                    raise
+                await QQ退避等待(退避次数)
+                退避次数 += 1
+
     async with 状态["lock"]:
         核验通道()
         if 状态["failed_until"] > time.monotonic():
@@ -8018,7 +8052,7 @@ async def _执行群资料认证GET(http: Any, route: Any, *, 请求实现: Any 
         旧令牌 = token.access_token
         旧代次 = 状态["generation"]
     try:
-        return await 请求实现() if 请求实现 is not None else await _读取群资料官方响应(http, route)
+        return await 读取()
     except Exception as 异常:
         核验通道()
         if _群信息凭据无效(异常):
@@ -8048,7 +8082,7 @@ async def _执行群资料认证GET(http: Any, route: Any, *, 请求实现: Any 
             重试代次 = 状态["generation"]
         核验通道()
         try:
-            return await 请求实现() if 请求实现 is not None else await _读取群资料官方响应(http, route)
+            return await 读取()
         except Exception as 重试异常:
             核验通道()
             if _群信息凭据无效(重试异常) or _群信息认证失败(重试异常):
