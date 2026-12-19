@@ -80,7 +80,7 @@ def _导航项(页面: str, 简称: str, 名称: str) -> str:
       <section id="bot-picker" class="bot-picker studio-picker" aria-labelledby="bot-picker-title" tabindex="-1">
         <header class="studio-picker-banner">
           <div>
-            <span class="studio-kicker" lang="en">MANTOU CONSOLE</span>
+            <span class="studio-kicker">账号与设置共用 · 消息独立</span>
             <h1 id="bot-picker-title" tabindex="-1">选择机器人""" + 星光图标 + """</h1>
           </div>
           <div class="studio-picker-actions">

@@ -6,7 +6,7 @@ import re
 import threading
 import time
 from typing import Any
-from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取机器人配置, 机器人作用域缓存键
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取机器人配置, 共享业务缓存键
 
 try:
     from astrbot.api import logger
@@ -66,13 +66,10 @@ def _读取数据库白名单状态(配置: Any) -> tuple[bool, str, str]:
 
         if not 运行状态数据库.已配置运行状态数据库(配置):
             return False, "", ""
-        当前值 = 运行状态数据库.读取运行状态值(
-            配置, 管理员白名单命名空间, 管理员白名单状态键, ""
-        )
-        快照值 = 运行状态数据库.读取运行状态值(
-            配置, 管理员白名单命名空间, 管理员白名单配置快照键, ""
-        )
-        return True, str(当前值 or ""), str(快照值 or "")
+        当前键 = (管理员白名单命名空间, 管理员白名单状态键)
+        快照键 = (管理员白名单命名空间, 管理员白名单配置快照键)
+        状态 = 运行状态数据库.批量读取运行状态值(配置, (当前键, 快照键))
+        return True, 状态.get(当前键, ""), 状态.get(快照键, "")
     except Exception as 异常:
         logger.debug(
             "管理员白名单数据库读取失败：错误类型=%s",
@@ -88,23 +85,10 @@ def _写入数据库白名单状态(配置: Any, 白名单: list[str]) -> bool:
         if not 运行状态数据库.已配置运行状态数据库(配置):
             return False
         值 = json.dumps(白名单, ensure_ascii=False, separators=(",", ":"))
-        批量写入 = getattr(运行状态数据库, "批量写入运行状态值", None)
-        if callable(批量写入):
-            批量写入(
-                配置,
-                管理员白名单命名空间,
-                {
-                    管理员白名单状态键: 值,
-                    管理员白名单配置快照键: 值,
-                },
-            )
-        else:
-            运行状态数据库.写入运行状态值(
-                配置, 管理员白名单命名空间, 管理员白名单状态键, 值
-            )
-            运行状态数据库.写入运行状态值(
-                配置, 管理员白名单命名空间, 管理员白名单配置快照键, 值
-            )
+        运行状态数据库.批量写入运行状态值(
+            配置, 管理员白名单命名空间,
+            {管理员白名单状态键: 值, 管理员白名单配置快照键: 值},
+        )
         return True
     except Exception as 异常:
         logger.debug(
@@ -115,6 +99,10 @@ def _写入数据库白名单状态(配置: Any, 白名单: list[str]) -> bool:
 
 
 def _写入AstrBot配置白名单(配置: Any, 白名单: list[str]) -> bool:
+    设置字段 = getattr(配置, "设置配置字段", None)
+    if callable(设置字段):
+        设置字段("basic_settings", 管理员白名单状态键, list(白名单))
+        return True
     数据 = 获取配置字典(配置)
     if isinstance(数据, dict):
         for 分类名 in ("basic_settings", "基础配置"):
@@ -149,7 +137,7 @@ def _持久化AstrBot配置(配置: Any) -> None:
         )
 
 
-def 同步管理员白名单(配置: Any, 强制: bool = False) -> list[str]:
+def 同步管理员白名单(配置: Any, 强制: bool = False, *, 配置优先: bool = False) -> list[str]:
     """在 AstrBot 配置与 MySQL 之间双向同步管理员白名单。
 
     ``config_snapshot`` 记录上次同步的配置值，用于区分“配置刚被修改”与
@@ -158,20 +146,26 @@ def 同步管理员白名单(配置: Any, 强制: bool = False) -> list[str]:
     """
     if not 配置:
         return []
-    配置 = 获取机器人配置(配置)
-    配置键 = 机器人作用域缓存键(配置)
-    现在 = time.monotonic()
     with _管理员白名单同步锁:
+        配置 = 获取机器人配置(配置)
+        配置键 = 共享业务缓存键(配置)
+        现在 = time.monotonic()
         缓存 = _管理员白名单缓存.get(配置键)
         if (
-            not 强制
+            not 强制 and not 配置优先
             and 缓存 is not None
             and 现在 - 缓存[0] < 管理员白名单同步间隔秒
         ):
             return list(缓存[1])
 
-        配置白名单 = _读取管理员配置白名单(配置)
         数据库已配置, 数据库文本, 快照文本 = _读取数据库白名单状态(配置)
+        # 读库期间其他机器人可能已提交配置，不得按过期视图回写。
+        配置白名单 = _读取管理员配置白名单(获取机器人配置(配置))
+        if 配置键 != 共享业务缓存键(配置):
+            return 配置白名单
+        # 下载任务携带的只读快照可能早于一次撤权，不允许它写回数据库或刷新全局缓存。
+        if isinstance(配置, dict) and 配置.get("__mantou_bot_appid__") and getattr(配置, "基础配置", None) is None:
+            return _规范化管理员白名单(数据库文本) if 数据库已配置 else 配置白名单
         if not 数据库已配置:
             _管理员白名单缓存[配置键] = (现在, list(配置白名单))
             return 配置白名单
@@ -181,7 +175,7 @@ def 同步管理员白名单(配置: Any, 强制: bool = False) -> list[str]:
         数据库白名单 = _规范化管理员白名单(数据库文本) if 数据库有值 else []
         上次配置白名单 = _规范化管理员白名单(快照文本) if 快照有值 else []
 
-        if 快照有值 and 配置白名单 != 上次配置白名单:
+        if 配置优先 or (快照有值 and 配置白名单 != 上次配置白名单):
             # AstrBot 配置在上次同步后发生变化，配置值作为本次更新源。
             最终白名单 = 配置白名单
         elif 数据库有值:

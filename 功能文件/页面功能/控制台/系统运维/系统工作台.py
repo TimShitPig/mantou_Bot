@@ -75,7 +75,7 @@
               <header><span class="studio-item-art art-bot" aria-hidden="true"></span><h2>菜单与开关</h2></header>
               <dl class="commands">
                 <div><dt><code>帮助</code> <code>状态</code> <code>小说</code></dt><dd>打开帮助、查看运行状态或小说菜单</dd></div>
-                <div><dt><code>开小说</code> <code>关小说</code></dt><dd>调整当前机器人的小说总开关</dd></div>
+                <div><dt><code>开小说</code> <code>关小说</code></dt><dd>调整所有机器人的小说总开关</dd></div>
                 <div><dt><code>开测试</code> <code>关测试</code></dt><dd>切换管理员测试模式</dd></div>
               </dl>
             </article>
@@ -83,7 +83,7 @@
               <header><span class="studio-item-art art-pans" aria-hidden="true"></span><h2>网盘与登录</h2><a href="?view=pans" data-view="pans">网盘配置 <span aria-hidden="true">↗</span></a></header>
               <dl class="commands">
                 <div><dt><code>网盘状态</code></dt><dd>查看网盘配置摘要</dd></div>
-                <div><dt><code>换UC</code> <code>换夸克</code> <code>换百度</code></dt><dd>切换主分享网盘</dd></div>
+                <div><dt><code>换UC</code> <code>换夸克</code> <code>换百度</code></dt><dd>切换所有机器人的默认网盘</dd></div>
                 <div><dt><code>夸克登录</code></dt><dd>开启夸克网盘登录流程</dd></div>
               </dl>
             </article>
@@ -96,7 +96,7 @@
               <span class="treasure db" aria-hidden="true"></span>
               <div>
                 <h2>MySQL 数据库</h2>
-                <p>所有机器人共用此连接，分别保存聊天记录、账号、网盘配置和功能开关。</p>
+                <p>所有机器人共用数据库、账号和设置，聊天记录按机器人分开保存。</p>
               </div>
               <div class="studio-db-status">已保存的连接 <strong id="settings-db-status">读取中</strong></div>
             </header>

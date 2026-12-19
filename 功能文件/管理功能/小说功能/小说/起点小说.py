@@ -53,11 +53,10 @@ from 功能文件.管理功能.小说功能.功能.文本处理 import 提取小
 from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
     安全整数,
     已配置运行状态数据库,
-    获取数据库配置,
     读取运行状态值,
     比较并更新运行状态值,
 )
-from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取当前机器人AppID
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 共享业务缓存键
 
 FkzsError = 疯狂追书小说.FkzsError
 提取疯狂追书书籍编号 = 疯狂追书小说.提取疯狂追书书籍编号
@@ -1772,7 +1771,7 @@ async def _跟随跳转取书号(链接: str, 最大跳转: int = 5) -> str | No
 起点登录态命名空间 = "qidian_auth"
 起点登录态状态键 = "account"
 # 保存/删除后递增，让资料缓存失效，同时避免每条消息都读一次数据库。
-_起点账号代次: dict[tuple[str, str], int] = globals().get("_起点账号代次", {})
+_起点账号代次: dict[tuple[int, str], int] = globals().get("_起点账号代次", {})
 
 
 def _整理起点账号(uid: Any, token: Any = "", yw_guid: Any = "",
@@ -1847,7 +1846,7 @@ def _读取起点状态(配置: Any) -> tuple[str | None, dict[str, Any]]:
 
 def _起点记录版本(配置: Any, 记录: Mapping[str, Any]) -> str:
     # 旧记录没有随机版本，兼容其已保存的 UID 和时间。版本不依赖 Cookie 或设备信息。
-    公开字段 = [获取当前机器人AppID(配置), 记录.get("uid"), 记录.get("updated_at"), 记录.get("revision")]
+    公开字段 = [共享业务缓存键(配置), 记录.get("uid"), 记录.get("updated_at"), 记录.get("revision")]
     return hashlib.sha256(json.dumps(公开字段).encode()).hexdigest()
 
 
@@ -1943,7 +1942,7 @@ def 读取起点账号摘要(配置: Any) -> dict[str, Any]:
     }
 
 
-# 指纹已包含数据库、AppID 和账号代次，UID 相同的不同机器人也不共用资料。
+# 同一数据库共用账号资料，更换或删除账号后所有机器人同时失效。
 _资料缓存: dict[tuple[str, str], dict[str, Any]] = {}
 _资料缓存秒数 = 600
 _资料缓存上限 = 128
@@ -2317,21 +2316,13 @@ def 从配置构造设备(配置: Any) -> 起点设备 | None:
     )
 
 
-def _起点作用域(配置: Any) -> tuple[str, str]:
-    appid = 获取当前机器人AppID(配置)
-    if not 已配置运行状态数据库(配置):
-        return f"local:{id(配置)}", appid
-    数据库 = json.dumps(获取数据库配置(配置), sort_keys=True, default=str)
-    return hashlib.sha256(数据库.encode()).hexdigest(), appid
-
-
 def _配置指纹(配置: Any) -> str:
-    数据库, appid = _起点作用域(配置)
-    return f"{数据库}|{appid}|{_起点账号代次.get((数据库, appid), 0)}"
+    作用域 = 共享业务缓存键(配置)
+    return f"{作用域[0]}|{作用域[1]}|{_起点账号代次.get(作用域, 0)}"
 
 
 def _更新起点账号代次(配置: Any) -> None:
-    作用域 = _起点作用域(配置)
+    作用域 = 共享业务缓存键(配置)
     _起点账号代次[作用域] = _起点账号代次.get(作用域, 0) + 1
 
 
@@ -2397,7 +2388,7 @@ async def _交付起点小说(event: Any, 配置: Any, 书籍编号: str, 信息
 
 
 _起点限流原因 = ("rate_limited", "http_429")
-# 同一 UID 只共享排队和冷却。正文的复用还要逐项匹配数据库、机器人和登录身份。
+# 同一 UID 共享排队和冷却。正文复用须匹配数据库、账号代次及登录身份，交付仍绑定原事件。
 _起点冷却截止: dict[str, float] = globals().get("_起点冷却截止", {})
 _起点下载锁 = globals().get("_起点下载锁", WeakValueDictionary())
 

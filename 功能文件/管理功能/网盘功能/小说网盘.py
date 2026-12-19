@@ -105,24 +105,12 @@ async def 停止恢复待续传上传任务() -> None:
 async def 清理网盘过期小说文件(
     配置: Any, 当前日期: date | None = None
 ) -> dict[str, int]:
-    """遍历各机器人的独立账号；共用同一账号/目录时只检查一次。"""
-    配置列表 = ([配置] if 机器人作用域.获取当前机器人AppID(配置)
-              else 机器人作用域.枚举机器人配置(配置))
+    """共用目录和账号只检查一次。仅清理 UC/百度过期 TXT 及空日期目录。"""
+    if 机器人作用域.获取当前机器人AppID(配置):
+        配置 = 机器人作用域.获取机器人配置(配置)
+    else:
+        配置 = 机器人作用域.获取共用后台配置(配置) or 配置
     已检查账号: set[tuple[str, str, str]] = set()
-    合计: dict[str, int] = {}
-    for 当前配置 in 配置列表 or [配置]:
-        with 机器人作用域.绑定机器人作用域(机器人作用域.获取当前机器人AppID(当前配置)):
-            统计 = await _清理当前机器人网盘过期小说(当前配置, 当前日期, 已检查账号)
-        for 平台, 数量 in 统计.items():
-            合计[平台] = 合计.get(平台, 0) + 数量
-    return 合计
-
-
-async def _清理当前机器人网盘过期小说(
-    配置: Any, 当前日期: date | None,
-    已检查账号: set[tuple[str, str, str]],
-) -> dict[str, int]:
-    """仅清理 UC/百度过期 TXT 及空日期目录；夸克文件保留。"""
     日期 = 当前日期 or datetime.now().astimezone().date()
     客户端映射 = {
         "UC": (UC网盘.UC网盘客户端, UC网盘.读取UC上传目录),

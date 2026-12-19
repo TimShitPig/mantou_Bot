@@ -115,10 +115,10 @@
       applyTheme(readThemePreference(), false);
       $('theme-toggle')?.addEventListener('click', () => { window.__MANTOU_THEME_OVERRIDE__ = true; applyTheme(requestedTheme === 'dark' ? 'light' : 'dark'); });
       const views = {
-        dashboard: ['工作台总览', '查看当前机器人的业务和服务器状态'],
-        bot: ['机器人与账号', '阅读账号由所有机器人共用，聊天记录分开保存'],
-        novels: ['小说服务', '管理当前机器人的找书、下载和翻页功能'],
-        pans: ['网盘与分享', '所有机器人共用网盘账号，上传目录可分别设置'],
+        dashboard: ['工作台总览', '查看共用的业务设置和服务器状态'],
+        bot: ['机器人与账号', '所有机器人共用账号和设置，聊天记录分开保存'],
+        novels: ['小说服务', '小说总开关、平台开关和测试模式对所有机器人生效'],
+        pans: ['网盘与分享', '所有机器人共用网盘开关、账号、默认网盘和上传目录'],
         runtime: ['运行状态', '查看最近一次采集的服务器资源与服务状态'],
         help: ['帮助指令', '查询找书、下载、群聊和管理指令'],
          settings: ['系统设置', '查看 MySQL 状态并编辑连接参数'],
@@ -426,7 +426,7 @@
         const next = views[view] ? view : 'dashboard';
         if (groupSettingsState.mutating && next !== activeView) return toast('正在更新本群设置，请稍候');
         if (next !== 'messages' && activeView === 'messages') { hideMsgCtx(); msgModalIds.forEach((id) => setMsgModal(id, false, false)); closeMsgLightbox(); closeComposerMentionPicker(); closeGroupSettings(true); closeGroupRail(); stopMsgGroupSnapshots(); }
-        closeMobileMenu($('studio-more').contains(document.activeElement));
+        if (push || next !== activeView) closeMobileMenu($('studio-more').contains(document.activeElement));
         const previousView = activeView;
         if (next !== previousView) { closeMsgHeadMenu(); clearSavedCredential(); }
         setMessagesWorkspace(next === 'messages');
@@ -809,7 +809,7 @@
         if (!groups.length) { node.innerHTML = '<div class="empty">暂无可编辑配置</div>'; return; }
         const renderField = (field) => {
           const inputId = `cfg-${field.key}`;
-          const label = esc(field.label || field.key) + (field.scope ? `<span class="config-scope-label">${field.scope === 'shared' ? '服务共用' : '当前机器人'}</span>` : '');
+          const label = esc(field.label || field.key) + (field.scope ? `<span class="config-scope-label">所有机器人共用</span>` : '');
           const hint = field.secret ? (field.configured ? '已配置，留空表示不修改' : (field.hint || '敏感值只写入，不在页面回显')) : String(field.hint || '');
           if (field.key === 'shaoniandream_session') return `<details class="shaoniandream-import"><summary>高级选项 · 导入已有会话 JSON</summary><p>使用手机号登录时无需导入。</p><div class="config-field"><label for="${inputId}">${label}</label><input id="${inputId}" type="password" data-config-field="shaoniandream_session" data-config-secret autocomplete="off" spellcheck="false" ${editable ? '' : 'disabled'} value="" placeholder="粘贴包含 id 和 logintoken 的 JSON"><small>留空保留原会话，导入后请点击“保存导入会话”。</small></div></details>`;
           if (field.kind === 'admin_list') return renderAdminListField(field, editable);
@@ -995,7 +995,9 @@
           if (editor.id === 'qq-reader-api-config-editor') closeReaderApiDialog();
           const focusTarget = editor.id === 'robot-settings-dialog' ? editor.closest('#basic-config-editor')?.querySelector('[data-settings-open][aria-expanded="true"]')?.dataset.settingsOpen : '';
           await load();
-          if (focusTarget && appid === consoleAppid && generation === consoleGeneration && activeView === 'bot') {
+          // 保存时已关掉弹窗并移到别处的用户，应保留当前焦点和已打开的菜单。
+          if (focusTarget && appid === consoleAppid && generation === consoleGeneration && activeView === 'bot'
+              && document.activeElement === document.body && menuButton.getAttribute('aria-expanded') !== 'true') {
             document.querySelector(`[data-settings-open="${focusTarget}"]`)?.focus({preventScroll:true});
           }
         }
@@ -1126,7 +1128,7 @@
                  <input id="pan-dir-${esc(item.key)}" type="text" data-pan-dir="${esc(item.key)}" data-pan-dir-field="${esc(directoryField)}" value="${esc(item.directory || '')}" placeholder="/小说机器人" ${configEditable ? '' : 'disabled'} aria-label="${esc(item.name)}上传目录">
                  <button class="outline-button" type="button" data-pan-dir-save="${esc(item.key)}" ${configEditable ? '' : 'disabled'}>保存目录</button>
                </div>
-               <small>当前机器人在此网盘的账号共用该目录，上传时按日期建立子目录。</small>
+               <small>所有机器人在此网盘共用上传目录，按日期建立子目录。</small>
              </section>
            </div>`;
          }
@@ -1333,7 +1335,7 @@
         $('console-version').textContent = data.version ? `v${data.version}` : '';
         $('console-version').hidden = !data.version; $('metric-version-meta').textContent = '当前加载版本';
         renderServerSnapshot(server, data.updated_at);
-        [['global-switch', '__global__', novels.global_enabled, '切换本机器人的小说功能'], ['test-switch', '__test__', novels.test_mode, '切换管理员测试模式']].forEach(([id, key, enabled, label]) => { const node = $(id); node.className = `switch ${enabled ? 'on' : ''}`; node.dataset.switch = key; node.dataset.enabled = String(Boolean(enabled)); node.disabled = !novels.editable; node.setAttribute('aria-label', label); node.setAttribute('aria-pressed', String(Boolean(enabled))); });
+        [['global-switch', '__global__', novels.global_enabled, '切换所有机器人的小说功能'], ['test-switch', '__test__', novels.test_mode, '切换所有机器人的管理员测试模式']].forEach(([id, key, enabled, label]) => { const node = $(id); node.className = `switch ${enabled ? 'on' : ''}`; node.dataset.switch = key; node.dataset.enabled = String(Boolean(enabled)); node.disabled = !novels.editable; node.setAttribute('aria-label', label); node.setAttribute('aria-pressed', String(Boolean(enabled))); });
         const platforms = novels.platforms || [];
         const enabledCount = platforms.filter((item) => item.enabled).length;
         const totalCount = platforms.length;
@@ -1559,7 +1561,7 @@
         let body='';
         if (kind === 'registration') {
           node.id = 'zlibrary-registration-dialog';
-          body = '<div class="library-setup-note"><strong>当前机器人</strong>只在注册新账号时使用，导入已有账号无需设置。</div><div id="zlibrary-registration-config-editor" class="config-editor"></div>';
+          body = '<div class="library-setup-note"><strong>所有机器人共用</strong>只在注册新账号时使用，导入已有账号无需设置。</div><div id="zlibrary-registration-config-editor" class="config-editor"></div>';
         }
         if (kind === 'detail' && a) {
           const info = [
@@ -3170,7 +3172,7 @@
         event.preventDefault(); closeAdminPopover();
         adminChip?.focus({preventScroll:true});
       });
-      const changeNovel = async (node) => { if (!snapshot || !snapshot.novels.editable) return toast('数据库未配置，开关不能保存'); const enabled = node.dataset.enabled !== 'true'; node.disabled = true; try { await api('novel-switch', {method:'POST', body:JSON.stringify({key:node.dataset.switch, enabled})}); toast('小说开关已更新'); await load(); } catch (error) { node.disabled = false; if (error.status === 401) showAuthError(error); else toast(error.message); } };
+      const changeNovel = async (node) => { if (!snapshot || !snapshot.novels.editable) return toast('数据库未配置，开关不能保存'); const enabled = node.dataset.enabled !== 'true'; node.disabled = true; try { await api('novel-switch', {method:'POST', body:JSON.stringify({key:node.dataset.switch, enabled})}); toast('小说开关已更新，对所有机器人生效'); await load(); } catch (error) { node.disabled = false; if (error.status === 401) showAuthError(error); else toast(error.message); } };
        const changePanEnabled = async (key, node) => { if (!snapshot || !snapshot.pans.editable) return toast('数据库未配置，网盘开关不能保存'); const enabled = node.dataset.enabled !== 'true'; node.disabled = true; try { const result = await api('pan-enable', {method:'POST', body:JSON.stringify({key, enabled})}); toast(result.message || `网盘${enabled ? '已开启' : '已关闭'}`); await load(); } catch (error) { node.disabled = false; if (error.status === 401) showAuthError(error); else toast(error.message); } };
       const load = async () => { if (!consoleAppid) return loadBotProfile(); try { render(await api('dashboard')); void loadBotProfile(); if ($('popover-logout')) $('popover-logout').hidden = false; setView(viewFromUrl(), false); } catch (error) { showAuthError(error); } };
       $('popover-logout').addEventListener('click', async () => { clearShaoniandreamLogin(); leaveQQReader(); leaveJinjiang(); leaveSTV(); try { await api('logout', {method:'POST'}); } finally { location.reload(); } });
@@ -6472,7 +6474,7 @@
         }
         select.value = selectedValue || '__default__';
         select.disabled = !data.editable || msgState.panSelectionSaving;
-        select.title = data.editable ? '只影响当前群；可关闭网盘直接发送文件，或跟随本机器人默认网盘' : '数据库未配置，群网盘选择不能保存';
+        select.title = data.editable ? '本群可选直发文件、指定账号或跟随共用默认网盘' : '数据库未配置，群网盘选择不能保存';
       };
       const isMsgPanSelectionCurrent = (request, chatId, appid) => request === msgState.panSelectionRequest
         && msgState.chatId === chatId && msgState.chatType === 'group'
@@ -8332,7 +8334,7 @@
           const type = String(item.type || item.media_type || '文件');
           const contentType = String(item.content_type || item.mime_type || '').toLowerCase();
            const directSrc = msgImgbedUrl(item.imgbed_url) || item.src || item.url || item.download_url;
-           const saveLabel = ({queued:'保存中', downloading:'保存中', downloaded:'保存中', uploading:'保存中', submitting:'保存中', unknown:'保存结果待确认', failed:'保存失败', waiting_source:'等待附件地址', source_expired:'QQ 附件地址已过期，等待新地址', waiting_token:'待配置图床'})[String(item.imgbed_status || '')] || '';
+           const saveLabel = ({queued:'保存中', downloading:'保存中', downloaded:'保存中', uploading:'保存中', submitting:'保存中', unknown:'保存结果待确认', failed:'保存失败', waiting_source:'等待附件地址', source_expired:'QQ 附件地址已过期，等待新地址', waiting_token:'待配置图床 Token'})[String(item.imgbed_status || '')] || '';
            const saveBadge = saveLabel ? `<small class="msg-media-save-status">${esc(saveLabel)}</small>` : '';
            const inlineSrc = String(item.optimistic_data || '').match(/^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/i) && String(item.optimistic_data).length <= 12000000 ? String(item.optimistic_data) : '';
            const src = safeMediaUrl(directSrc) || inlineSrc;
@@ -11322,7 +11324,7 @@
           if (groupSettingsCurrent(session)) groupSettingsControls();
         }
       };
-      // 本地广告开关按当前机器人读取，不依赖 QQ 在线群管权限。
+      // 同一群标识共用广告开关，实际撤回仍校验当前机器人的权限。
       const loadGroupSettingsAd = async (session) => {
         session.adLoading = true;
         const input = $('msg-group-ad-enabled');
@@ -11332,7 +11334,7 @@
           if (!groupSettingsCurrent(session)) return;
           session.ad = data;
           input.checked = data.enabled === true;
-          input.title = data.editable ? '只影响当前群' : '数据库未配置，无法保存广告拦截设置';
+          input.title = data.editable ? '所有机器人共用本群的广告开关' : '数据库未配置，无法保存广告拦截设置';
         } catch (error) {
           if (!groupSettingsCurrent(session)) return;
           input.title = '广告拦截设置读取失败，请重新打开群聊设置';

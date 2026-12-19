@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any
-from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 机器人作用域缓存键
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 共享业务缓存键
 
 try:
     from astrbot.api import logger
@@ -188,6 +188,7 @@ from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 i
 小说功能状态缓存秒数 = 2.0
 _小说功能状态缓存: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
 _小说功能状态缓存锁 = threading.RLock()
+_小说功能状态代次 = 0
 _小说功能状态执行器: ThreadPoolExecutor | None = globals().get("_小说功能状态执行器")
 _小说功能状态执行器锁 = threading.RLock()
 
@@ -201,11 +202,13 @@ def _复制小说功能状态(状态: dict[str, Any]) -> dict[str, Any]:
 
 
 def _清除小说功能状态缓存(配置: Any = None) -> None:
+    global _小说功能状态代次
     with _小说功能状态缓存锁:
+        _小说功能状态代次 += 1
         if 配置 is None:
             _小说功能状态缓存.clear()
         else:
-            _小说功能状态缓存.pop(机器人作用域缓存键(配置), None)
+            _小说功能状态缓存.pop(共享业务缓存键(配置), None)
 
 
 def _获取小说功能状态执行器() -> ThreadPoolExecutor:
@@ -274,8 +277,7 @@ def 处理小说功能开关指令(event: Any, 命令文本: str, 配置: Any) -
     if 文本 in 小说总开关命令配置:
         是否开启 = 小说总开关命令配置[文本]
         try:
-            写入布尔运行状态值(配置, 状态命名空间, 小说总开关状态键, 是否开启)
-            _清除小说功能状态缓存(配置)
+            写入小说功能状态(配置, 小说总开关状态键, 是否开启)
         except Exception as exc:
             logger.warning(
                 f"全局小说功能开关写入数据库失败：是否开启={是否开启}, 错误={type(exc).__name__}"
@@ -286,8 +288,7 @@ def 处理小说功能开关指令(event: Any, 命令文本: str, 配置: Any) -
     if 文本 in 测试模式命令配置:
         是否开启 = 测试模式命令配置[文本]
         try:
-            写入布尔运行状态值(配置, 状态命名空间, 管理员测试模式状态键, 是否开启)
-            _清除小说功能状态缓存(配置)
+            写入小说功能状态(配置, 管理员测试模式状态键, 是否开启)
         except Exception as exc:
             logger.warning(
                 f"管理员测试模式写入数据库失败：是否开启={是否开启}, 错误={type(exc).__name__}"
@@ -402,7 +403,7 @@ def 格式化小说功能状态(状态: dict[str, bool], 总开关是否开启: 
 
 
 def 写入小说功能状态(配置: Any, 功能名: str, 是否开启: bool) -> None:
-    if 功能名 not in 默认状态:
+    if 功能名 not in 默认状态 and 功能名 not in (小说总开关状态键, 管理员测试模式状态键):
         raise RuntimeError(f"未知小说功能：{功能名}")
     写入布尔运行状态值(配置, 状态命名空间, 功能名, bool(是否开启))
     _清除小说功能状态缓存(配置)
@@ -426,9 +427,10 @@ def 读取小说功能控制台状态(配置: Any = None) -> dict[str, Any]:
     }
     if 配置 is None:
         return 结果
-    配置键 = 机器人作用域缓存键(配置)
+    配置键 = 共享业务缓存键(配置)
     当前时间 = time.monotonic()
     with _小说功能状态缓存锁:
+        代次 = _小说功能状态代次
         缓存 = _小说功能状态缓存.get(配置键)
         if 缓存 is not None and 当前时间 - 缓存[0] < 小说功能状态缓存秒数:
             return _复制小说功能状态(缓存[1])
@@ -438,13 +440,9 @@ def 读取小说功能控制台状态(配置: Any = None) -> dict[str, Any]:
         logger.warning(
             f"小说功能开关批量读取数据库失败：错误={type(exc).__name__}"
         )
-        with _小说功能状态缓存锁:
-            _小说功能状态缓存[配置键] = (time.monotonic(), _复制小说功能状态(结果))
         return _复制小说功能状态(结果)
     if not isinstance(状态, dict):
         logger.warning("小说功能开关批量读取数据库返回格式异常：错误类型=TypeError")
-        with _小说功能状态缓存锁:
-            _小说功能状态缓存[配置键] = (time.monotonic(), _复制小说功能状态(结果))
         return _复制小说功能状态(结果)
     结果["global_enabled"] = _运行状态转布尔(
         状态.get(小说总开关状态键), True
@@ -456,7 +454,9 @@ def 读取小说功能控制台状态(配置: Any = None) -> dict[str, Any]:
     for 功能名, 默认值 in 默认状态.items():
         平台状态[功能名] = _运行状态转布尔(状态.get(功能名), 默认值)
     with _小说功能状态缓存锁:
-        _小说功能状态缓存[配置键] = (time.monotonic(), _复制小说功能状态(结果))
+        # 写开关前已开始的慢查询不能重新填回旧状态。
+        if 代次 == _小说功能状态代次:
+            _小说功能状态缓存[配置键] = (time.monotonic(), _复制小说功能状态(结果))
     return _复制小说功能状态(结果)
 
 

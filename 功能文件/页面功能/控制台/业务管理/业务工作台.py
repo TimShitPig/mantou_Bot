@@ -148,20 +148,20 @@ from ..起点账号页面 import 起点账号页签, 起点账号分区
             <header class="novel-masthead">
               <div class="novel-inscription">
                 <span class="novel-symbol symbol-b col-3 row-2" aria-hidden="true"></span>
-                <div><h2>小说书架</h2><strong id="novel-enabled-count">正在读取平台状态</strong></div>
+                <div><h2>所有机器人共用</h2><strong id="novel-enabled-count">正在读取平台状态</strong></div>
               </div>
               <div class="studio-novel-control">
                 <div><h3>小说总开关</h3><p id="novel-master-label">读取中</p></div>
-                <button id="global-switch" class="switch" type="button" aria-label="切换本机器人的小说功能" aria-describedby="novel-master-label novel-enabled-count" disabled><span></span></button>
+                <button id="global-switch" class="switch" type="button" aria-label="切换所有机器人的小说功能" aria-describedby="novel-master-label novel-enabled-count" disabled><span></span></button>
               </div>
               <div class="studio-novel-control novel-test">
                 <div><h3>管理员测试模式</h3><p id="novel-test-label">读取中</p></div>
-                <button id="test-switch" class="switch" type="button" aria-label="切换管理员测试模式" aria-describedby="novel-test-label" disabled><span></span></button>
+                <button id="test-switch" class="switch" type="button" aria-label="切换所有机器人的管理员测试模式" aria-describedby="novel-test-label" disabled><span></span></button>
               </div>
             </header>
             <section class="novel-album" aria-label="小说平台">
               <div id="novel-grid" class="novel-grid"><div class="empty">正在读取小说平台…</div></div>
-              <footer><span>点按平台切换链接识别和下载</span><span>书耽开关同时控制找书</span></footer>
+              <footer><span>平台开关对所有机器人生效</span><span>书耽开关同时控制找书</span></footer>
             </section>
           </div>
         </section>

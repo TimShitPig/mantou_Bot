@@ -250,7 +250,7 @@ class 知乎账号后台:
         state = backend._晋江操作上下文(request)
         if not state['appid'] or str(request.get('机器人AppID') or '') != state['appid']:
             raise ValueError('appid_required')
-        state['owner'] = hashlib.sha256(state['session'].encode('utf-8')).hexdigest()
+        state['owner'] = hashlib.sha256((state['session'] + "\x1f" + state['appid']).encode('utf-8')).hexdigest()
         def valid():
             return not self.stopped and backend._晋江操作仍有效(state)
         return state, valid

@@ -13,7 +13,7 @@
       "group_file_cleanup_admin_qq": {
         "description": "插件管理员 QQ 白名单",
         "type": "list",
-        "hint": "插件管理员标识，QQ 官方群填写成员 OpenID；不等于群管理员。可在插件后台维护，与 MySQL 双向同步。",
+        "hint": "所有机器人共用这份插件管理员名单。QQ 官方群填写成员 OpenID，群管理员权限仍由 QQ 校验。可在插件后台维护，与 MySQL 双向同步。",
         "default": []
       }
     }
@@ -213,7 +213,7 @@
       "shaoniandream_session": {
         "description": "少年梦登录会话 JSON",
         "type": "string",
-        "hint": "在登录保护的插件后台用手机号密码登录，密码仅本次使用、不保存；也可粘贴已有登录结果或会话 JSON。仅保存用户 ID 和 logintoken，按机器人隔离，只写入、不回显，留空保留。已有草稿作品 ID 由接口自动获取。",
+        "hint": "在登录保护的插件后台用手机号密码登录，密码仅本次使用、不保存；也可粘贴已有登录结果或会话 JSON。仅保存用户 ID 和 logintoken，所有机器人共用，只写入、不回显，留空保留。已有草稿作品 ID 由接口自动获取。",
         "default": "",
         "invisible": true
       }
@@ -284,16 +284,16 @@
     }
   },
   "bot_profiles": {
-    "description": "各机器人独立业务配置",
+    "description": "共用业务配置与旧机器人配置",
     "type": "dict",
-    "hint": "由插件控制台按认证 AppID 保存各机器人的管理员白名单、图床上传密码、网盘 Cookie 与上传目录、教程图片宽度及账号创建配置。请选择机器人后在其页面编辑；数据库连接、网页监听与登录账号仍为共用基础设施。小说开关、网盘账号与其他运行状态按 AppID 独立保存在 MySQL。首次使用各自继承旧业务设置一次，此后互不覆盖。",
+    "hint": "所有机器人共用插件设置和账号。此隐藏映射保留旧版配置及共用图床凭据，升级后通过插件控制台编辑。聊天记录按实际机器人、聊天类型与会话分开保存。",
     "default": {},
     "invisible": true
   },
   "qidian_account_settings": {
     "description": "起点账号（历史兼容项，仅用于升级迁移；请在馒头控制台「起点」页签维护）",
     "type": "object",
-    "hint": "新版把起点 Cookie 存在 MySQL 运行状态并按机器人隔离，由控制台「机器人配置 → 起点」页签管理。此分组只为升级时自动迁移旧值，不再出现在 AstrBot 配置页，也不再写入。",
+    "hint": "起点账号保存在 MySQL 运行状态中，所有机器人共用，由控制台「机器人配置 → 起点」页签管理。此分组只为升级时自动迁移旧值，不再出现在 AstrBot 配置页，也不再写入。",
     "items": {
       "qidian_cookie": {
         "description": "起点完整 Cookie（历史值，升级后自动迁移）",

@@ -41,6 +41,7 @@ if not isinstance(_归档任务, set):
     _归档任务 = set()
 _接收开启 = False
 _停止中 = False
+_已提示待配置 = False
 # 首次热升级时，旧定时器直接持有原函数，旧任务的完成回调则按全局名称查找它。
 _唤醒 = globals().get("_唤醒")
 if _唤醒 is not None:
@@ -333,7 +334,8 @@ def _配置令牌(参数: dict[str, Any]) -> str:
     from 功能文件.管理功能.基础功能.插件运行 import 机器人作用域
     配置 = 机器人作用域.获取机器人配置(参数["config_source"], 参数["appid"])
     基础 = 配置.get("basic_settings", {}) if isinstance(配置, dict) else {}
-    return 基础.get("image_host_token", "") if isinstance(基础, dict) else ""
+    值 = 基础.get("image_host_token") if isinstance(基础, dict) else None
+    return 值 if isinstance(值, str) else ""
 
 
 def _任务键(记录: dict[str, Any], 数据库键: str, 索引: int) -> tuple[Any, ...] | None:
@@ -353,6 +355,32 @@ def _任务键(记录: dict[str, Any], 数据库键: str, 索引: int) -> tuple[
     else:
         return None
     return 数据库键, appid, 类型, 会话, *身份, 索引
+
+
+def 通知图床令牌已保存(配置: Any) -> int:
+    """只恢复当前数据库等待共用 Token 的附件，保留原消息身份、索引和已确认进度。"""
+    global _已提示待配置
+    _已提示待配置 = False
+    if not _接收开启 or _停止中 or not _待归档:
+        return 0
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录存储
+    基础 = getattr(配置, "基础配置", None)
+    来源 = 配置 if 基础 is None else 基础
+    数据库键 = _数据库快照键(消息记录存储.获取数据库配置快照(来源))
+    数量 = 0
+    for 键, 参数 in list(_待归档.items()):
+        if (参数.get("last_error") != "not_configured" or 参数.get("database_key") != 数据库键
+                or 参数.get("done") or 参数.get("gone") or 参数.get("appid") != 键[1]
+                or 键 != _任务键(参数["record"], 数据库键, 参数["index"])
+                or _提交未知(参数.get("archive")) or _提交未知(参数.get("pending_state"))):
+            continue
+        参数["config_source"] = 来源
+        参数.pop("terminal", None)
+        参数.pop("last_error", None)
+        参数["retry_at"] = 0.0
+        _调度单项(键, 参数)
+        数量 += 1
+    return 数量
 
 
 def 通知消息已持久化(记录列表: Any, 数据库快照: Any) -> int:
@@ -897,6 +925,25 @@ async def _准备本地文件(参数: dict[str, Any]) -> Path:
     return 路径
 
 
+async def _等待图床令牌(参数: dict[str, Any], **字段: Any) -> None:
+    """缺配置时只登记一次。保存令牌或重载时恢复，不为每个附件反复读写数据库。"""
+    global _已提示待配置
+    等待 = _新状态(参数, "waiting_token", error_stage="not_configured", **字段)
+    if 参数.get("archive") != 等待:
+        await _保存状态(参数, 等待)
+    参数["registered"] = True
+    # 保存配置的通知可能早于上面这次写库完成，登记后复查，避免漏掉唤醒。
+    if 参数.get("confirmed_result") or _配置令牌(参数):
+        参数.pop("terminal", None)
+        参数["retry_at"] = 0.0
+        return
+    参数["terminal"] = True
+    参数["last_error"] = "not_configured"
+    if not _已提示待配置:
+        _已提示待配置 = True
+        logger.info("自建图床待配置，媒体已登记。请在「机器人 → 图床与教程」保存共用 API Token")
+
+
 async def _执行归档(参数: dict[str, Any]) -> None:
     from 功能文件.管理功能.基础功能.媒体归档 import 自建图床
     已存 = await _读取状态(参数)
@@ -936,8 +983,9 @@ async def _执行归档(参数: dict[str, Any]) -> None:
         return
     if not 参数.get("confirmed_result"):
         Token = _配置令牌(参数)
-        if not isinstance(Token, str) or not Token:
-            raise 图床归档错误("not_configured")
+        if not Token:
+            await _等待图床令牌(参数)
+            return
         路径 = await _准备本地文件(参数)
         本地 = 参数.get("local") or {}
         项目 = 参数["item"]
@@ -1042,10 +1090,10 @@ async def _处理任务(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
         elif str(阶段).startswith("source_"):
             参数["source_failures"] = int(参数.get("source_failures", 0)) + 1
             参数["terminal"] = 参数["source_failures"] >= 3
-        elif 阶段 not in {"state_unavailable", "state_conflict", "message_missing", "message_waiting", "not_configured"}:
+        elif 阶段 not in {"state_unavailable", "state_conflict", "message_missing", "message_waiting"}:
             参数["terminal"] = True
         if 已确认进度 is None and 阶段 not in {"state_unavailable", "state_conflict", "message_missing", "message_waiting"}:
-            状态 = "unknown" if _提交未知(归档) else ("waiting_token" if 阶段 == "not_configured" else "waiting_source" if 阶段 == "source_waiting" else "failed")
+            状态 = "unknown" if _提交未知(归档) else ("waiting_source" if 阶段 == "source_waiting" else "failed")
             参数["pending_state"] = _新状态(参数, 状态, error_stage=str(阶段))
             try:
                 await _保存状态(参数, 参数["pending_state"])
@@ -1133,6 +1181,9 @@ async def _登记单项(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
                 路径 = await _准备本地文件(参数)
                 字段.update(local_path=str(路径), local_complete=True)
             状态 = "queued" if _源地址(参数["item"]).startswith("https://") or 参数.get("local") or 参数.get("confirmed_result") else "waiting_source"
+            if 状态 == "queued" and not 参数.get("confirmed_result") and not _配置令牌(参数):
+                await _等待图床令牌(参数, **字段)
+                return
             await _保存状态(参数, _新状态(参数, 状态, **字段))
             参数["registered"] = True
             if 状态 == "waiting_source":

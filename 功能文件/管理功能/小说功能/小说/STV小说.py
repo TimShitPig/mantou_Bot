@@ -1975,7 +1975,7 @@ def _parse_cultivation_profile(html, user_id):
             "breakthrough_available": available}
 
 
-# 小说下载、机器人隔离账号与后台任务。
+# 小说下载、共用账号与后台任务。
 
 import copy
 import math

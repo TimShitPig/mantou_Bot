@@ -7213,7 +7213,7 @@ parse = _知乎_parser_parse
 
 # ===== 账号、会员资格与生命周期 =====
 
-"""按机器人与数据库隔离的知乎 App 账号，会员核验只接受官方自账号结果。"""
+"""同一数据库共用的知乎 App 账号，会员核验只接受官方自账号结果。"""
 
 import asyncio
 import hashlib
@@ -7342,12 +7342,16 @@ def _作用域(配置: Any) -> dict[str, Any]:
              "password": "database_password", "database": "database_name", "ssl_mode": "database_ssl_mode",
              "ssl_ca": "database_ssl_ca", "connect_timeout": "database_connect_timeout"}
     fixed = {"__mantou_bot_appid__": appid, "database_settings": {names[k]: v for k, v in db.items() if k in names}}
-    return {"appid": appid, "database_key": fingerprint, "key": (fingerprint, appid), "config": fixed}
+    if isinstance(配置, dict):
+        fixed["__mantou_legacy_appids__"] = 配置.get("__mantou_legacy_appids__", ())
+    # 登录态、账号锁、资料缓存和停用代次都按数据库共用。请求和临时登录票据仍核对 AppID。
+    return {"appid": appid, "database_key": fingerprint, "key": (fingerprint, "shared"), "config": fixed}
 
 
 def _同作用域(配置: Any, 绑定: dict) -> bool:
     try:
-        return _作用域(配置)["key"] == 绑定["key"]
+        当前 = _作用域(配置)
+        return 当前["key"] == 绑定["key"] and 当前["appid"] == 绑定["appid"]
     except Exception:
         return False
 
@@ -7706,7 +7710,8 @@ def _登录图片(payload: Any) -> str:
 def _取登录短会话(bound: dict, owner: str, attempt_id: str, raw: str | None) -> dict:
     _清短会话(bound, attempt="__no_match__")
     item = _短会话.get(attempt_id) if isinstance(attempt_id, str) and len(attempt_id) <= 128 else None
-    if not item or item.get("scope") != bound["key"] or item.get("owner") != owner:
+    if (not item or item.get("scope") != bound["key"] or item.get("appid") != bound["appid"]
+            or item.get("owner") != owner):
         raise 知乎账号错误("attempt_expired")
     if item.get("raw") != raw or item.get("epoch", _服务代次) is not _服务代次:
         _短会话.pop(attempt_id, None)
@@ -7731,7 +7736,7 @@ def _保存登录短会话(bound: dict, owner: str, raw: str | None, client, *, 
         attempt_id = uuid.uuid4().hex
         if len(_短会话) >= 128:
             _短会话.pop(next(iter(_短会话)))
-        item = {"scope": bound["key"], "owner": owner, "raw": raw, "client": client,
+        item = {"scope": bound["key"], "appid": bound["appid"], "owner": owner, "raw": raw, "client": client,
                 "expires": time.monotonic() + 300, "epoch": _服务代次,
                 "relogin_uid": relogin_uid}
         _短会话[attempt_id] = item
@@ -7976,7 +7981,7 @@ def _会员仍有效(绑定: dict, raw: str | None, client) -> bool:
         return False
 
 def _知乎账号版本(绑定: dict, state: dict) -> str:
-    # 将确认操作绑定到数据库、机器人和登录代次，不向页面返回登录凭据。
+    # 确认操作绑定共用账号所在数据库和登录代次，不向页面返回登录凭据。
     account = state.get("account")
     if not account:
         return ""
@@ -8373,10 +8378,10 @@ def _保存会员失败(bound: dict, item: dict, diagnostic: dict) -> None:
     }
 
 
-def _生成会员快照(config, bound: dict, item: dict, state: dict, lease: dict) -> dict:
+def _生成会员快照(config, bound: dict, item: dict, lease: dict) -> dict:
     client, raw = item["client"], item["raw"]
     is_vip = lease["is_vip"]
-    identity = (bound["database_key"], bound["appid"], lease["uid"], lease["user_id"], state["generation"])
+    identity = (bound["database_key"], bound["appid"], lease["uid"], lease["user_id"], lease["generation"])
 
     def is_identity_current():
         return _会员身份仍有效(config, bound, item)
@@ -8384,14 +8389,14 @@ def _生成会员快照(config, bound: dict, item: dict, state: dict, lease: dic
     def is_current():
         current = _会员缓存.get(bound["key"])
         return bool(is_identity_current() and current and current["is_vip"] is is_vip
-                    and current["generation"] == state["generation"]
+                    and current["generation"] == lease["generation"]
                     and current["account_fingerprint"] == item["fingerprint"]
                     and _会员仍有效(bound, raw, client))
 
     return {"client": client, "identity": identity, "is_vip": is_vip,
             "is_identity_current": is_identity_current, "is_current": is_current,
             "appid": bound["appid"], "database_key": bound["database_key"], "uid": lease["uid"],
-            "user_id": lease["user_id"], "account_generation": state["generation"],
+            "user_id": lease["user_id"], "account_generation": lease["generation"],
             "account_fingerprint": item["fingerprint"]}
 
 
@@ -8443,7 +8448,7 @@ async def _执行会员核验(config, bound: dict, item: dict) -> dict:
             if _会员仍有效(bound, raw, client):
                 lease = _会员缓存[bound["key"]]
                 if type(lease["is_vip"]) is bool:
-                    return {"snapshot": _生成会员快照(config, bound, item, state, lease)}
+                    return {"lease": lease}
 
         info = None
         diagnostic = None
@@ -8486,7 +8491,7 @@ async def _执行会员核验(config, bound: dict, item: dict) -> dict:
             if not 0 <= time.monotonic() - checked_at < 60:
                 return _会员失败结果("authorization_expired")
             lease = _缓存会员(bound, raw, state, client, info, checked_at=checked_at)
-            return {"snapshot": _生成会员快照(config, bound, item, state, lease)}
+            return {"lease": lease}
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -8550,7 +8555,9 @@ async def 获取知乎VIP登录态(配置: Any, *, _严格: bool = False, _预�
             if _严格:
                 raise 知乎小说错误(**diagnostic) from None
             return None
-        snapshot = result.get("snapshot")
+        # 共用一次账号核验，每位等待者的下载守卫仍绑定发起请求的配置和 AppID。
+        lease = result.get("lease")
+        snapshot = _生成会员快照(配置, bound, item, lease) if lease else None
         # 默认调用仍只提供 VIP 授权；仅正文分流显式接收已核验的非会员快照。
         if snapshot is not None and snapshot.get("is_vip") is not True:
             if not (_允许非VIP is True and snapshot.get("is_vip") is False):
@@ -8565,7 +8572,7 @@ async def 获取知乎VIP登录态(配置: Any, *, _严格: bool = False, _预�
                 binding = result.get("no_account")
                 if not isinstance(binding, dict):
                     raise 知乎小说错误("vip_check", "account_session_required")
-                _无账号绑定.update(binding)
+                _无账号绑定.update(binding, bound=bound)
         if isinstance(_预期快照, dict):
             if snapshot is None:
                 raise 知乎小说错误("vip_check", "vip_required")

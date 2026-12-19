@@ -40,7 +40,7 @@ except Exception:
 from 功能文件.管理功能.基础功能.数据存储 import 文件缓存 as 文件缓存工具
 from 功能文件.管理功能.基础功能.插件运行 import 权限工具
 from 功能文件.管理功能.基础功能.数据存储 import 运行状态数据库
-from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取当前机器人AppID
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取当前机器人AppID, 枚举机器人AppID
 
 
 ZLibrary允许域名 = {
@@ -546,7 +546,7 @@ async def _等待ZLibrary状态写入(函数, *参数):
 async def _清理ZLibrary未完成记录(配置: Any) -> None:
     """仅清理已结束的 pending/registered；成功账号与在途任务不动。"""
     作用域, 快照 = _ZLibrary注册配置快照(配置)
-    状态 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 快照, ZLibrary账号命名空间)
+    状态 = await _平台同步调用(_读取ZLibrary账号状态, 快照)
     for 标识, 账号 in _解析ZLibrary账号记录(状态):
         if 账号.get("status") not in {"pending", "registered"} or (作用域, 标识) in ZLibrary活动注册记录:
             continue
@@ -584,7 +584,7 @@ async def _注册并保存ZLibrary账号(配置: Any) -> dict[str, str] | None:
     finally:
         try:
             if 本次记录:
-                当前 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 配置, ZLibrary账号命名空间)
+                当前 = await _平台同步调用(_读取ZLibrary账号状态, 配置)
                 for 标识, 原始 in 本次记录.items():
                     原账号 = json.loads(原始)
                     try:
@@ -608,11 +608,7 @@ async def 获取ZLibrary搜索账号(配置: Any, *, 自动注册: bool = True, 
         return None
     try:
         await _清理ZLibrary未完成记录(配置)
-        状态列表 = await _平台同步调用(
-            运行状态数据库.读取运行状态命名空间,
-            配置,
-            ZLibrary账号命名空间,
-        )
+        状态列表 = await _平台同步调用(_读取ZLibrary账号状态, 配置)
     except Exception as exc:
         logger.warning("ZLibrary搜索账号读取失败：错误类型=%s", type(exc).__name__)
         return None
@@ -646,7 +642,7 @@ async def 获取ZLibrary搜索账号(配置: Any, *, 自动注册: bool = True, 
         if 结果.get("profile", {}).get("available") is True and isinstance(剩余, int) and not isinstance(剩余, bool) and 剩余 > 0:
             候选.append((标识, 账号))
     if 候选:
-        最新 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 配置, ZLibrary账号命名空间)
+        最新 = await _平台同步调用(_读取ZLibrary账号状态, 配置)
         最新记录 = dict(_解析ZLibrary账号记录(最新))
         最新管理 = _解析ZLibrary管理状态(最新)
         最新额度 = _解析ZLibrary额度状态(最新)
@@ -745,14 +741,14 @@ def _ZLibrary额度写入(键: str, 资料: dict[str, Any]) -> dict[str, str]:
 async def 获取ZLibrary下载账号(配置: Any) -> dict[str, str]:
     # 每次下载前取得官方额度，不以本地日期推断已经恢复。
     作用域, 快照 = _ZLibrary注册配置快照(配置)
-    初始状态 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 快照, ZLibrary账号命名空间)
+    初始状态 = await _平台同步调用(_读取ZLibrary账号状态, 快照)
     检查上限 = min(3, max(1, sum(账号.get("status") == "logged_in" for _, 账号 in _解析ZLibrary账号记录(初始状态))))
     已检查: set[str] = set()
     for _ in range(检查上限):
         账号 = await 获取ZLibrary搜索账号(快照, 排除账号=已检查)
         if not 账号:
             raise _ZLibrary站点错误("账号额度暂不可用", 诊断原因="quota_paused")
-        状态 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 快照, ZLibrary账号命名空间)
+        状态 = await _平台同步调用(_读取ZLibrary账号状态, 快照)
         项 = next((项 for 项 in _解析ZLibrary账号记录(状态) if 项[1].get("status") == "logged_in"
                   and 项[1]["email"] == 账号["email"] and 项[1]["password"] == 账号["password"]), None)
         if 项 is None:
@@ -775,7 +771,7 @@ async def 获取ZLibrary下载账号(配置: Any) -> dict[str, str]:
 async def _刷新ZLibrary下载后额度(配置: Any, 账号: dict[str, str]) -> None:
     try:
         作用域, 快照 = _ZLibrary注册配置快照(配置)
-        状态 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 快照, ZLibrary账号命名空间)
+        状态 = await _平台同步调用(_读取ZLibrary账号状态, 快照)
         项 = next((项 for 项 in _解析ZLibrary账号记录(状态) if 项[1].get("email") == 账号["email"] and 项[1].get("password") == 账号["password"]), None)
         if 项:
             await 获取ZLibrary账号摘要(快照, 刷新=True, 账号标识=_ZLibrary账号资料键(作用域, *项))
@@ -835,12 +831,12 @@ def _ZLibrary账号安全摘要(作用域: str, 标识: str, 账号: dict[str, A
 
 
 async def 获取ZLibrary账号列表(配置: Any) -> dict[str, Any]:
-    """读取本机器人账号表；额度独立按行补查，列表不等待远端。"""
+    """读取共用账号表；额度独立按行补查，列表不等待远端。"""
     作用域, 快照 = _ZLibrary注册配置快照(配置)
     if await _平台同步调用(运行状态数据库.检查运行状态数据库, 快照) != "正常":
         return {"accounts": [], "message": "数据库未连接，无法读取账号"}
     await _清理ZLibrary未完成记录(快照)
-    状态 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 快照, ZLibrary账号命名空间)
+    状态 = await _平台同步调用(_读取ZLibrary账号状态, 快照)
     记录 = [项 for 项 in _解析ZLibrary账号记录(状态) if 项[1].get("status") == "logged_in"]
     额度状态 = _解析ZLibrary额度状态(状态)
     管理状态 = _解析ZLibrary管理状态(状态)
@@ -886,11 +882,11 @@ async def _读取ZLibrary账号资料(账号: dict[str, Any]) -> dict[str, Any]:
 
 
 async def 获取ZLibrary账号摘要(配置: Any, *, 刷新: bool = False, 账号标识: str = "") -> dict[str, Any]:
-    """仅查询当前机器人已有账号，绝不触发注册；只返回白名单资料。"""
+    """仅查询共用账号池的已有账号，绝不触发注册；只返回白名单资料。"""
     作用域, 快照 = _ZLibrary注册配置快照(配置)
     if await _平台同步调用(运行状态数据库.检查运行状态数据库, 快照) != "正常":
         return {"configured": False, "message": "数据库未连接，无法读取账号"}
-    状态列表 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 快照, ZLibrary账号命名空间)
+    状态列表 = await _平台同步调用(_读取ZLibrary账号状态, 快照)
     记录 = _解析ZLibrary账号记录(状态列表)
     额度状态 = _解析ZLibrary额度状态(状态列表)
     管理状态 = _解析ZLibrary管理状态(状态列表)
@@ -971,7 +967,7 @@ async def 获取ZLibrary账号摘要(配置: Any, *, 刷新: bool = False, 账�
     if 资料 is None:
         return {"configured": False, "message": "账号或额度已变化，请刷新"}
     # 查询期间若新注册、更换或删除当前账号，旧资料不得拼到新账号上。
-    新状态 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 快照, ZLibrary账号命名空间)
+    新状态 = await _平台同步调用(_读取ZLibrary账号状态, 快照)
     新记录 = _解析ZLibrary账号记录(新状态)
     仍有效 = next((项 for 项 in 新记录 if 项[0] == 标识), None) == 当前 if 账号标识 else _选取ZLibrary资料账号(新记录, 作用域, 额度状态, _解析ZLibrary管理状态(新状态)) == 当前
     if not 仍有效:
@@ -984,7 +980,7 @@ async def 获取ZLibrary账号摘要(配置: Any, *, 刷新: bool = False, 账�
 
 
 async def 管理ZLibrary账号(配置: Any, 数据: dict[str, Any], 授权检查=lambda: True) -> dict[str, Any]:
-    """仅操作本机器人已有账号；原值比较防止迟到请求覆盖新凭据。"""
+    """仅操作共用账号表中的已有账号；原值比较防止迟到请求覆盖新凭据。"""
     作用域, 快照 = _ZLibrary注册配置快照(配置)
     操作 = 数据.get("action")
     编号 = 数据.get("ids")
@@ -999,7 +995,7 @@ async def 管理ZLibrary账号(配置: Any, 数据: dict[str, Any], 授权检查
     if not isinstance(分组, str) or len(分组) > 40 or not isinstance(备注, str) or len(备注) > 200:
         raise ValueError("分组或备注过长")
     async with ZLibrary账号管理锁.setdefault(作用域, asyncio.Lock()):
-        状态 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 快照, ZLibrary账号命名空间)
+        状态 = await _平台同步调用(_读取ZLibrary账号状态, 快照)
         记录 = {_ZLibrary账号资料键(作用域, *项): 项 for 项 in _解析ZLibrary账号记录(状态)}
         if any(x not in 记录 or 记录[x][1].get("status") != "logged_in" for x in 编号):
             raise ValueError("账号已变化或尚未完成注册，请刷新")
@@ -1054,7 +1050,7 @@ async def 导入ZLibrary账号(配置: Any, 数据: dict[str, Any], 授权检查
         账号集.append({"email": 邮箱, "password": 密码})
     结果 = []
     async with ZLibrary账号管理锁.setdefault(作用域, asyncio.Lock()):
-        初始 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 快照, ZLibrary账号命名空间)
+        初始 = await _平台同步调用(_读取ZLibrary账号状态, 快照)
         async def 验证(账号):
             try:
                 async with asyncio.timeout(45), ZLibrary账号资料并发:
@@ -1075,7 +1071,7 @@ async def 导入ZLibrary账号(配置: Any, 数据: dict[str, Any], 授权检查
             if 资料 is None:
                 结果.append({**行结果, "message": "登录或资料验证失败"}); continue
             if not 授权检查(): raise PermissionError("登录已失效")
-            当前 = await _平台同步调用(运行状态数据库.读取运行状态命名空间, 快照, ZLibrary账号命名空间)
+            当前 = await _平台同步调用(_读取ZLibrary账号状态, 快照)
             旧 = [x for x in _解析ZLibrary账号记录(初始) if x[1]["email"].casefold() == 账号["email"]]
             新 = [x for x in _解析ZLibrary账号记录(当前) if x[1]["email"].casefold() == 账号["email"]]
             if len(旧) > 1 or 新 != 旧 or (旧 and 旧[0][1].get("status") != "logged_in"):
@@ -1108,6 +1104,35 @@ async def 导入ZLibrary账号(配置: Any, 数据: dict[str, Any], 授权检查
     return {"results": 结果, "message": f"导入成功 {sum(x['success'] for x in 结果)} / {len(结果)}", **await 获取ZLibrary账号列表(快照)}
 
 
+def _ZLibrary账号作用域(数据库: dict, appid: str = "shared") -> str:
+    return hashlib.sha256(json.dumps({"database": 数据库, "appid": appid}, sort_keys=True).encode()).hexdigest()
+
+
+def _读取ZLibrary账号状态(配置: Any) -> dict[str, str]:
+    状态 = 运行状态数据库.读取运行状态命名空间(配置, ZLibrary账号命名空间)
+    标记 = "__shared_metadata_v1__"
+    if 标记 in 状态 or not any(键.startswith(("__meta_", "__quota_")) for 键 in 状态):
+        return 状态
+    # 旧备注、停用和额度键包含 AppID。只在账号记录和凭据都吻合时迁移，保留旧行。
+    共用, 快照 = _ZLibrary注册配置快照(配置)
+    旧域 = [_ZLibrary账号作用域(快照["database_settings"], appid)
+          for appid in 枚举机器人AppID(配置) | {快照["__mantou_bot_appid__"]}]
+
+    def 生成映射(当前: dict[str, str]) -> dict[str, str]:
+        映射 = {}
+        for 项 in _解析ZLibrary账号记录(当前):
+            新键 = _ZLibrary账号资料键(共用, *项)
+            for 域 in 旧域:
+                旧键 = _ZLibrary账号资料键(域, *项)
+                for 前缀 in ("__meta_", "__quota_"):
+                    if 前缀 + 旧键 in 当前 and 前缀 + 新键 not in 当前:
+                        映射[前缀 + 旧键] = 前缀 + 新键
+        return 映射
+
+    运行状态数据库.迁移运行状态键(快照, ZLibrary账号命名空间, 标记, 生成映射)
+    return 运行状态数据库.读取运行状态命名空间(快照, ZLibrary账号命名空间)
+
+
 def _ZLibrary注册配置快照(配置: Any) -> tuple[str, dict[str, Any]]:
     数据库 = 运行状态数据库.获取数据库配置(配置)
     分类 = 运行状态数据库.读取配置字段(配置, "zlibrary_account_settings") or 配置
@@ -1124,7 +1149,9 @@ def _ZLibrary注册配置快照(配置: Any) -> tuple[str, dict[str, Any]]:
     }
     if not 快照["__mantou_bot_appid__"]:
         raise _ZLibrary注册错误("account", "app_scope")
-    作用域 = hashlib.sha256(json.dumps({"database": 快照["database_settings"], "appid": 快照["__mantou_bot_appid__"]}, sort_keys=True).encode()).hexdigest()
+    if isinstance(配置, dict):
+        快照["__mantou_legacy_appids__"] = 配置.get("__mantou_legacy_appids__", ())
+    作用域 = _ZLibrary账号作用域(快照["database_settings"])
     return 作用域, 快照
 
 
@@ -1138,9 +1165,7 @@ async def _准备ZLibrary自动账号(
         已有 = await 获取ZLibrary搜索账号(配置, 自动注册=False)
         if 已有:
             return 已有
-        状态列表 = await _平台同步调用(
-            运行状态数据库.读取运行状态命名空间, 配置, ZLibrary账号命名空间,
-        )
+        状态列表 = await _平台同步调用(_读取ZLibrary账号状态, 配置)
         if any(账号.get("status") == "logged_in" for _, 账号 in _解析ZLibrary账号记录(状态列表)):
             return None
         return await _注册并保存ZLibrary账号(配置)
@@ -1155,7 +1180,7 @@ async def _确保ZLibrary自动账号(配置: Any, *, 手动测试: bool = False
         logger.warning("ZLibrary账号配置未就绪：错误类型=%s", type(exc).__name__)
         return None
     if 手动测试:
-        # 每次明确指令独立注册；自动任务仍按机器人/数据库合并及冷却。
+        # 每次明确指令独立注册；自动任务仍按数据库合并及冷却。
         作用域 += ":test:" + uuid.uuid4().hex
     任务 = ZLibrary自动注册任务.get(作用域)
     if 任务 is None or 任务.done():

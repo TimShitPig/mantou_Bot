@@ -147,7 +147,7 @@ async def _后台恢复(句柄: dict[str, Any]) -> None:
         logger.warning("插件后台恢复失败：stage=cache_resume, error_type=%s", type(异常).__name__)
 
 
-async def _同步当前机器人账号状态(配置: Any) -> None:
+async def _同步共用账号状态(配置: Any) -> None:
     async def _白名单() -> None:
         try:
             await asyncio.to_thread(权限工具.同步管理员白名单, 配置, 强制=True)
@@ -170,13 +170,7 @@ async def _同步当前机器人账号状态(配置: Any) -> None:
     await asyncio.gather(_白名单(), _阅读(), _起点())
 
 
-async def _同步账号状态(配置: Any, 上下文: Any = None) -> None:
-    for 当前配置 in 机器人作用域.枚举机器人配置(配置, 上下文) or [配置]:
-        with 机器人作用域.绑定机器人作用域(机器人作用域.获取当前机器人AppID(当前配置)):
-            await _同步当前机器人账号状态(当前配置)
-
-
-async def 同步STV后台任务(句柄: dict[str, Any] | None) -> None:
+async def 同步账号后台任务(句柄: dict[str, Any] | None) -> None:
     # 平台可能在插件初始化之后才加载；补启动只接受仍存活的当前代句柄。
     if not 句柄 or 句柄 is not _当前句柄 or 句柄.get("stopped"):
         return
@@ -197,8 +191,14 @@ async def 同步STV后台任务(句柄: dict[str, Any] | None) -> None:
                 logger.warning("插件后台状态同步失败：stage=stv, appid=%s, error_type=%s, category=%s",
                                appid, type(异常).__name__, 分类)
 
-    配置列表 = 机器人作用域.枚举机器人配置(句柄["config"], 句柄["context"])
-    tasks = [asyncio.create_task(_同步(配置)) for 配置 in 配置列表]
+    配置 = 机器人作用域.获取共用后台配置(句柄["config"], 句柄["context"])
+    if 配置 is None or 句柄 is not _当前句柄 or 句柄.get("stopped"):
+        return
+    tasks = [asyncio.create_task(_同步(配置))]
+    # 首次启动没有加载平台时，留到平台就绪再同步。避免空配置抢先覆盖旧账号或白名单。
+    if not 句柄.get("accounts_started"):
+        句柄["accounts_started"] = True
+        tasks.append(asyncio.create_task(_同步共用账号状态(配置), name="插件账号状态同步"))
     # on_platform_loaded 触发的补启动也纳入句柄，停止期间回收并等待。
     句柄["background"].extend(tasks)
     try:
@@ -257,8 +257,7 @@ async def 启动插件(
         网页就绪.set()
         句柄["background"] = [
             asyncio.create_task(_后台恢复(句柄), name="插件后台恢复"),
-            asyncio.create_task(_同步账号状态(配置, 上下文), name="插件账号状态同步"),
-            asyncio.create_task(同步STV后台任务(句柄), name="插件STV任务恢复"),
+            asyncio.create_task(同步账号后台任务(句柄), name="插件账号任务恢复"),
         ]
     except BaseException:
         await 停止插件(句柄)

@@ -26,7 +26,7 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import (
     获取机器人配置, 获取当前机器人AppID, 绑定机器人作用域,
-    规范化机器人AppID, 机器人独立配置分类, 机器人独立帮助字段,
+    规范化机器人AppID,
 )
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, TCPConnector, web
@@ -553,7 +553,7 @@ async def _刷新消息列表(键: _列表键, 版本: int) -> _列表快照:
         "label": "少年梦登录会话 JSON",
         "kind": "secret",
         "secret": True,
-        "hint": "可用手机号和密码登录；也兼容粘贴已有登录结果或会话 JSON。只保存用户 ID 和 logintoken，密码不保存；按机器人隔离，只写入、不回显，留空保留，自动获取已有草稿作品 ID。",
+        "hint": "可用手机号和密码登录；也兼容粘贴已有登录结果或会话 JSON。只保存用户 ID 和 logintoken，密码不保存。所有机器人共用，只写入、不回显，留空保留，自动获取已有草稿作品 ID。",
     },
     "uc_pan_upload_dir": {
         "category": "uc_pan_settings",
@@ -822,7 +822,7 @@ def _读取插件配置摘要() -> dict[str, Any]:
             "kind": 定义["kind"],
             "secret": bool(定义.get("secret")),
             "configured": bool(原值),
-            "scope": "bot" if (定义["category"] in 机器人独立配置分类 or (定义["category"] == "help_web_settings" and 字段名 in 机器人独立帮助字段)) else "shared",
+            "scope": "shared",
         }
         if 定义.get("hint"):
             项目["hint"] = str(定义["hint"])
@@ -1204,12 +1204,14 @@ def 获取控制台会话配置快照(配置: Any = None) -> dict[str, Any]:
         "help_web_settings": {"help_web_admin_username": 用户名, "help_web_admin_password": 密码},
         "database_settings": 数据库配置,
         "__mantou_bot_appid__": 获取当前机器人AppID(来源),
+        "__mantou_legacy_appids__": 来源.get("__mantou_legacy_appids__", ()) if isinstance(来源, dict) else (),
     }
 
 
 def 获取控制台认证指纹(配置: Any) -> str:
     快照 = 获取控制台会话配置快照(配置)
     快照.pop("__mantou_bot_appid__", None)
+    快照.pop("__mantou_legacy_appids__", None)
     文本 = json.dumps(快照, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(文本.encode("utf-8")).hexdigest()
 
@@ -2400,14 +2402,13 @@ async def _处理消息布局(request: web.Request) -> web.Response:
     def _写入布局() -> dict[str, Any]:
         from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 批量写入运行状态值
 
-        当前布局 = _读取消息布局()
-        合并布局 = _规范化消息布局({**当前布局, **更新})
+        规范值 = _规范化消息布局(更新)
         批量写入运行状态值(
             _当前作用域配置(),
             消息布局命名空间,
-            {键: 合并布局[键] for 键 in 允许字段},
+            {键: 规范值[键] for 键 in 更新},
         )
-        return 合并布局
+        return _读取消息布局()
 
     try:
         布局 = await _控制台线程执行(_写入布局)
@@ -2488,27 +2489,15 @@ async def _处理小说开关(request: web.Request) -> web.Response:
     enabled = bool(数据["enabled"])
 
     def _写入() -> None:
-        from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 写入布尔运行状态值
         from 功能文件.管理功能.小说功能.功能 import 小说功能开关
 
-        if 功能名 == "__global__":
-            写入布尔运行状态值(
-                _当前作用域配置(),
-                小说功能开关.状态命名空间,
-                小说功能开关.小说总开关状态键,
-                enabled,
-            )
-        elif 功能名 == "__test__":
-            写入布尔运行状态值(
-                _当前作用域配置(),
-                小说功能开关.状态命名空间,
-                小说功能开关.管理员测试模式状态键,
-                enabled,
-            )
-        elif 功能名 in 小说功能开关.默认状态:
-            小说功能开关.写入小说功能状态(_当前作用域配置(), 功能名, enabled)
-        else:
+        公共开关 = {
+            "__global__": 小说功能开关.小说总开关状态键,
+            "__test__": 小说功能开关.管理员测试模式状态键,
+        }
+        if 功能名 not in 公共开关 and 功能名 not in 小说功能开关.默认状态:
             raise ValueError("unknown feature")
+        小说功能开关.写入小说功能状态(_当前作用域配置(), 公共开关.get(功能名, 功能名), enabled)
 
     try:
         await _控制台线程执行(_写入)
@@ -2587,7 +2576,7 @@ async def _处理网盘开关(request: web.Request) -> web.Response:
             启用,
         )
         return web.json_response(
-            {"ok": True, "enabled": 启用, "message": "网盘开关已更新"}
+            {"ok": True, "enabled": 启用, "message": "网盘开关已更新，对所有机器人生效"}
         )
     except Exception as exc:
         logger.warning("帮助控制台网盘开关写入失败：平台=%s，错误类型=%s", 网盘名, type(exc).__name__)
@@ -2605,15 +2594,15 @@ async def _处理插件配置数据(request: web.Request) -> web.Response:
     if not _请求已授权(request):
         return _控制台错误(401, "请先登录控制台")
     return web.json_response(
-        {"ok": True, **_读取插件配置摘要()},
+        {"ok": True, **await _控制台线程执行(_读取插件配置摘要)},
         headers={"Cache-Control": "no-store"},
     )
 
 
 async def _串行写入插件配置(request: web.Request, 处理函数: Any) -> web.Response:
     配置 = _当前作用域配置()
-    # API Keys 为服务共用；所有控制台配置写入共享同一锁，跨机器人也不能丢更新。
-    键 = (id(getattr(配置, "基础配置", 配置)), "shared_config")
+    # 普通保存、手机号登录和 API Key 管理共同串行，切换机器人不改变写入目标。
+    键 = _共用配置键(配置)
     项 = _机器人配置请求锁.setdefault(键, {"lock": asyncio.Lock(), "users": 0})
     项["users"] += 1
     try:
@@ -2631,9 +2620,9 @@ async def _处理插件配置写入(request: web.Request) -> web.Response:
     return await _串行写入插件配置(request, _处理当前机器人配置写入)
 
 
-def _少年梦账号作用域键(配置: Any) -> tuple[int, str]:
+def _共用配置键(配置: Any) -> tuple[int, str]:
     基础 = getattr(配置, "基础配置", None)
-    return id(配置 if 基础 is None else 基础), 获取当前机器人AppID(配置)
+    return id(配置 if 基础 is None else 基础), "shared_config"
 
 
 def _少年梦登录JSON(数据: dict[str, Any], 状态码: int = 200) -> web.Response:
@@ -2672,7 +2661,7 @@ async def _处理少年梦账号登录(request: web.Request) -> web.Response:
     if not _请求已授权(request):
         return _少年梦登录JSON({"ok": False, "error": "登录状态已更新，请重新登录控制台"}, 401)
     会话值, 认证 = _取得请求会话(request), 控制台会话认证指纹
-    键, 代次 = _少年梦账号作用域键(配置), object()
+    键, 代次 = _共用配置键(配置), object()
     _少年梦登录请求代次[键] = 代次
     原会话 = _读取插件配置值(配置, "shaoniandream_settings", "shaoniandream_session", "")
 
@@ -2714,6 +2703,8 @@ async def _处理少年梦账号登录(request: web.Request) -> web.Response:
             if callable(清除):
                 清除()
             if _插件配置可持久化(配置):
+                # 已经保存、但授权失效或调用方取消时，也要把共用字段写回原值。
+                _设置插件配置值(配置, "shaoniandream_settings", "shaoniandream_session", 原会话)
                 回滚任务 = asyncio.create_task(_持久化插件配置(配置))
                 try:
                     await _等待少年梦配置保存(回滚任务)
@@ -2779,7 +2770,7 @@ async def _修改QQ阅读API密钥(request: web.Request) -> web.Response:
         _设置插件配置值(配置, 分类名, "qq_reader_api_keys", keys)
         _设置插件配置值(配置, 分类名, "qq_reader_api_key", "")
         if _插件配置可持久化(配置):
-            await _持久化插件配置()
+            await _持久化插件配置(配置)
         elif not isinstance(配置, dict):
             raise RuntimeError("插件配置不可保存")
     except BaseException as exc:
@@ -2808,14 +2799,15 @@ async def _处理当前机器人配置写入(request: web.Request) -> web.Respon
     字段数据 = (数据 or {}).get("fields")
     if not isinstance(字段数据, dict) or not 字段数据:
         return _控制台错误(400, "配置参数无效")
-    if _当前作用域配置() is None:
+    配置 = _当前作用域配置()
+    if 配置 is None:
         return _控制台错误(503, "插件配置不可用")
     配置字典: dict[str, Any] | None = None
     原配置快照: dict[str, Any] | None = None
     阶段 = "读取配置"
     try:
-        配置字典 = _读取插件配置字典(_当前作用域配置())
-        原认证指纹 = 获取控制台认证指纹(_当前作用域配置())
+        配置字典 = _读取插件配置字典(配置)
+        原认证指纹 = 获取控制台认证指纹(配置)
         阶段 = "创建配置快照"
         原配置快照 = (
             _复制插件配置值(配置字典)
@@ -2829,7 +2821,7 @@ async def _处理当前机器人配置写入(request: web.Request) -> web.Respon
             定义 = 插件配置字段定义.get(字段名)
             if not 定义:
                 raise ValueError("配置字段不支持")
-            if 字段名 == "shaoniandream_session" and not 获取当前机器人AppID(_当前作用域配置()):
+            if 字段名 == "shaoniandream_session" and not 获取当前机器人AppID(配置):
                 raise ValueError("请先选择机器人")
             if 定义.get("secret") and (
                 原值 is None or isinstance(原值, str) and (
@@ -2844,40 +2836,49 @@ async def _处理当前机器人配置写入(request: web.Request) -> web.Respon
         # 先完整校验，再一次性写入，避免同一请求中后续字段失败时留下半套配置。
         for 字段名, 定义, 值 in 待更新:
             if 字段名 == "shaoniandream_session":
-                _少年梦登录请求代次.pop(_少年梦账号作用域键(_当前作用域配置()), None)
+                _少年梦登录请求代次.pop(_共用配置键(配置), None)
             _设置插件配置值(
-                _当前作用域配置(),
+                配置,
                 str(定义["category"]),
                 字段名,
                 值,
             )
             if 字段名 == "qq_reader_api_keys":
-                _设置插件配置值(_当前作用域配置(), "qq_reader_api_settings", "qq_reader_api_key", "")
+                _设置插件配置值(配置, "qq_reader_api_settings", "qq_reader_api_key", "")
             已更新.append(字段名)
         阶段 = "持久化配置"
-        if 已更新 and _插件配置可持久化(_当前作用域配置()):
-            await _持久化插件配置()
-        elif 已更新 and not isinstance(_当前作用域配置(), dict):
+        if 已更新 and _插件配置可持久化(配置):
+            await _持久化插件配置(配置)
+        elif 已更新 and not isinstance(配置, dict):
             raise RuntimeError("插件配置没有持久化接口")
+        if "image_host_token" in 已更新:
+            try:
+                from 功能文件.管理功能.基础功能.媒体归档 import 图床媒体归档
+
+                图床媒体归档.通知图床令牌已保存(配置)
+            except Exception as exc:
+                logger.warning("共用图床配置已保存，待保存附件唤醒失败：错误类型=%s", type(exc).__name__)
         if "group_file_cleanup_admin_qq" in 已更新:
             阶段 = "同步管理员白名单"
             from 功能文件.管理功能.基础功能.插件运行 import 权限工具
 
-            权限工具.同步管理员白名单(_当前作用域配置(), 强制=True)
+            await _控制台线程执行(权限工具.同步管理员白名单, 配置, 强制=True, 配置优先=True)
+        需要重载 = any(
+            键.startswith("database_") or 键 in {
+                "help_web_host", "help_web_port", "help_web_admin_username", "help_web_admin_password"
+            }
+            for 键 in 已更新
+        )
         return web.json_response(
             {
                 "ok": True,
                 "updated": 已更新,
-                "restart_required": any(
-                    插件配置字段定义[键]["category"] not in 机器人独立配置分类
-                    and not (插件配置字段定义[键]["category"] == "help_web_settings" and 键 in 机器人独立帮助字段)
-                    for 键 in 已更新
-                ),
+                "restart_required": 需要重载,
                 "auth_changed": not hmac.compare_digest(
                     原认证指纹,
-                    获取控制台认证指纹(_当前作用域配置()),
+                    获取控制台认证指纹(配置),
                 ),
-                "message": "配置已保存；共用数据库连接、监听地址和登录账号等变更需重载插件生效",
+                "message": "共用配置已保存，重载插件后生效" if 需要重载 else "配置已保存，所有机器人共用",
             }
         )
     except ValueError:

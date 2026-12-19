@@ -17,7 +17,7 @@
       const port = fieldValue('help_web_port');
       const endpoint = [host.includes(':') && !host.startsWith('[') ? `[${host}]` : host, port].filter(Boolean).join(':');
       const specs = [
-        ['admins','管理员名单','treasure crown', ['group_file_cleanup_admin_qq'], `${Array.isArray(admins) ? admins.length : 0} 位管理员`, '添加或移除当前机器人的管理员。'],
+        ['admins','管理员名单','treasure crown', ['group_file_cleanup_admin_qq'], `${Array.isArray(admins) ? admins.length : 0} 位管理员`, '添加或移除管理员，所有机器人共用这份名单。'],
         ['media','图床与教程','treasure photo', ['image_host_token','welcome_tutorial_image_width'], [token ? '已配置' : '未配置', width && width + ' px'].filter(Boolean).join(' · '), '设置图片上传凭据与使用教程的图片宽度。'],
         ['dream','少年梦','shelf-icon shelf-dream', ['shaoniandream_session'], pending.get('shaoniandream_session')?.configured ? '已保存会话' : '未保存会话', '使用手机号登录或导入已有会话。'],
         ['api','网页与 API','treasure globe', ['help_web_domain','help_web_host','help_web_port'], endpoint || '未设置监听地址', '设置资源访问地址和服务监听端口，所有机器人共用。'],
@@ -44,7 +44,6 @@
         const trigger = node.querySelector(`[data-settings-open="${id}"]`);
         trigger.addEventListener('click', () => {
           if (!node.isConnected || node.querySelector('dialog[open]')) return;
-          const scope = items.every((item) => item.scope === 'shared') ? '服务共用' : '当前机器人';
           const dialog = document.createElement('dialog');
           dialog.id = 'robot-settings-dialog';
           dialog.className = `qq-reader-modal settings-dialog form-${id}`;
@@ -59,7 +58,7 @@
           dialog.innerHTML = `
             <header class="settings-dialog-head">
               <span class="${icon}" aria-hidden="true"></span>
-              <div><small>${id === 'other' ? '基础设置' : scope}</small><h3 id="robot-settings-title">${title}</h3></div>
+              <div><small>所有机器人共用</small><h3 id="robot-settings-title">${title}</h3></div>
               <button type="button" class="qq-reader-modal-close" aria-label="关闭设置" data-settings-close>×</button>
             </header>
             <div class="qq-reader-modal-body">

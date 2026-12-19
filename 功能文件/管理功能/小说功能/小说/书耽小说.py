@@ -22,7 +22,7 @@ except ImportError:
 
 from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
 from 功能文件.管理功能.基础功能.消息管理.消息工具 import 读取字段
-from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取当前机器人AppID
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 共享业务缓存键
 from 功能文件.管理功能.小说功能.功能.文本处理 import 格式化小说字数
 from 功能文件.管理功能.小说功能.功能.平台隔离执行 import (
     创建平台同步调用, 创建平台缓存调用, 运行原脚本, 关闭平台原脚本,
@@ -603,8 +603,8 @@ async def 关闭书耽资源() -> None:
     await 关闭平台原脚本("书耽")
 
 
-def 书耽搜索账号标识(配置: Any = None) -> tuple[str, bytes]:
-    return 获取当前机器人AppID(配置), hashlib.sha256(_书耽源指纹 + b"up-status-0-1").digest()
+def 书耽搜索账号标识(配置: Any = None) -> tuple[tuple[int, str], bytes]:
+    return 共享业务缓存键(配置), hashlib.sha256(_书耽源指纹 + b"up-status-0-1").digest()
 
 
 async def _下载原脚本章节(目录: list[dict[str, Any]], *, 书籍编号: str = "") -> list[dict[str, Any]]:
