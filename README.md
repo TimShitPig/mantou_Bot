@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，控制台集成在 AstrBot 工作台插件页中，并提供 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.742-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.743-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.742 |
+| 版本 | v6.1.743 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -457,6 +457,10 @@ http://服务器IP:8090/openapi/qq-reader/v1/chapters?key=你的Key&book_id=书�
 ## 排错与维护
 
 聊天成员资料按最近写入保留最多 200 个会话，每会话最多 2,000 人，合计最多 20,000 人。淘汰只影响内存中的昵称、头像等资料，不会清除 MySQL 聊天历史。群成员活动单独保留身份摘要和最新版本，用于防止旧退群事件覆盖新活动。小说任务结束后只保留最近 512 个去重标识。
+
+成员状态和未读数分别在内存中保留最近使用的 16,384 项和 4,096 项。超出时后台分批转存，写入完成前仍可使用内存中的值。旧会话再次收到消息会沿用原未读数，重新入群后也会保留最新活动版本。
+
+转存仅在超过上述数量时使用 Python 自带的 SQLite，文件位于 `功能文件/文件缓存/消息记录缓存/`，仅含身份摘要和数字，不写入聊天正文、原始用户标识或凭据。不需安装新服务或修改 MySQL。临时文件同进程热重载复用，正常退出时删除，重启仍从 MySQL 恢复。请勿在运行中删除这些文件。目录不可写时保留未转存的数据并暂停转存，内存可能继续增长。
 
 排查内存增长时，可在相同消息量、下载和上传任务都结束后，对比 AstrBot 进程的驻留内存（RSS）。下载高峰、MySQL 写入积压和未完成的本地上传都会增加占用。Python 释放对象后，进程占用可能不会立即下降。
 

@@ -26,6 +26,8 @@ from typing import Any
 from urllib.parse import quote as _网址编码
 from urllib.parse import urlsplit as _解析网址
 
+from 功能文件.管理功能.基础功能.消息管理.消息状态缓存 import 接管状态表
+
 try:
     import aiohttp
     from aiohttp import ClientSession, ClientTimeout
@@ -81,15 +83,15 @@ def _群成员状态键(数据库键: str, 应用: str, 群: str, 成员: str) -
     return hashlib.sha256(身份.encode()).digest()
 
 
-def _压缩群成员状态(旧表: dict) -> dict[bytes, int | dict[str, Any]]:
+def _压缩群成员状态(旧表: Any) -> Any:
     # 热升级一次性接管旧四元键，保留每个身份的版本，迟到的退群快照不能覆盖新活动。
-    if not 旧表 or isinstance(next(iter(旧表)), bytes):
+    if not isinstance(旧表, dict) or not 旧表 or isinstance(next(iter(旧表)), bytes):
         return 旧表
     return {_群成员状态键(*键): 状态 if 状态["member_removed"] else 状态["member_state_version"]
             for 键, 状态 in 旧表.items()}
 
 
-_群成员移除状态缓存 = _压缩群成员状态(globals().get("_群成员移除状态缓存", {}))
+_群成员移除状态缓存 = 接管状态表(_压缩群成员状态(globals().get("_群成员移除状态缓存", {})), 16384)
 _按类型撤回待同步: dict[str, dict[tuple[str, str, str, str], float]] = globals().get("_按类型撤回待同步") or {
     "group": globals().get("_群消息撤回待同步") or {}, "user": {},
 }
@@ -141,7 +143,7 @@ _消息记录执行器: ThreadPoolExecutor | None = globals().get("_消息记录
 _消息记录执行器锁 = threading.Lock()
 _图床数据库执行器: ThreadPoolExecutor | None = globals().get("_图床数据库执行器")
 _图床数据库执行器锁 = globals().get("_图床数据库执行器锁") or threading.Lock()
-_未读待写: dict[str, int] = globals().get("_未读待写") or {}
+_未读待写 = 接管状态表(globals().get("_未读待写"), 4096, globals().get("_消息数据库恢复键", ""))
 _消息持久化队列上限 = 50000
 _消息持久化项目类型 = ("message", "user_profile", "member_link", "unread", "friend_state", "group_member_state")
 _消息持久化批量大小 = 200
@@ -1726,7 +1728,7 @@ def _执行消息持久化批次(项目列表: list[tuple[str, Any]], 配置: An
             成员状态列表.append(数据)
         elif 类型 == "unread" and isinstance(数据, tuple) and len(数据) == 2:
             会话标识, 未读数 = 数据
-            未读表[str(会话标识)] = max(0, int(_未读待写.get(str(会话标识), 未读数) or 0))
+            未读表[str(会话标识)] = max(0, int(_未读待写.get(str(会话标识), 未读数, 数据库键=数据库键) or 0))
 
     成功 = True
     if 消息列表:
@@ -2133,6 +2135,8 @@ async def 停止消息记录(超时: float = 15.0) -> bool:
         await asyncio.gather(任务, return_exceptions=True)
     if _消息持久化任务 is 任务:
         _消息持久化任务 = None
+    for 表 in (_群成员移除状态缓存, _未读待写):
+        await 表.等待转存(截止时间 - asyncio.get_running_loop().time())
     关闭消息记录执行器()
     return 已冲刷
 
@@ -2272,6 +2276,8 @@ async def 执行清理聊天记录(准备结果: dict[str, Any]) -> dict[str, An
         _机器人消息统计缓存.clear()
         预览内存 = {(项["chat_type"], 项["chat_id"]): 项 for 项 in 准备结果.get("_memory_before") or []}
         剩余数据库 = {(项["chat_type"], 项["chat_id"]): 项["count"] for 项 in 数据库结果.get("conversations") or []}
+        # 先失效冷状态，再按清理边界回写活跃会话，避免并发转存将新未读误标成旧代次。
+        _未读待写.清除历史未读(边界, 作用域消息缓存)
         删除内存数, 剩余内存数 = 0, 0
         for 标识, 会话 in _遍历作用域会话缓存():
             应用, 类型 = str(会话.get("appid") or ""), str(会话.get("chat_type") or "group")
@@ -2313,16 +2319,6 @@ async def 执行清理聊天记录(准备结果: dict[str, Any]) -> dict[str, An
                             "_last_history_key": None, "_last_preview_identity": {}})
                 if 新消息:
                     _更新会话摘要(旧会话, max(新消息, key=_历史消息排序键))
-        # 历史被热点淘汰的会话也清除旧的排队未读值，不创建新会话或删除备注。
-        for 原键 in list(_未读待写):
-            try:
-                键 = json.loads(原键)
-            except (TypeError, ValueError):
-                continue
-            if (isinstance(键, list) and len(键) == 3 and
-                    _清理作用域匹配(边界, str(键[0]), str(键[1]), str(键[2])) and
-                    (str(键[0]), str(键[1]), str(键[2])) not in 作用域消息缓存):
-                _未读待写[原键] = 0
         _消息缓存总数缓存 = sum(len(项.get("messages") or []) for _, 项 in _遍历作用域会话缓存())
         结果 = {"ok": True, **{键: 边界[键] for 键 in ("appid", "scope", "chat_type", "chat_id", "cutoff_id", "origin", "cutoff_order")},
               "database_deleted_count": int(数据库结果["database_deleted_count"]),
@@ -2344,10 +2340,11 @@ def _持久化未读数(会话标识: str, 未读数: int) -> None:
         return
     会话标识 = str(会话标识)
     try:
-        _未读待写[会话标识] = max(0, int(未读数))
+        值 = max(0, int(未读数))
     except (TypeError, ValueError):
-        _未读待写[会话标识] = 0
-    _排队消息持久化("unread", (会话标识, _未读待写[会话标识]))
+        值 = 0
+    _未读待写[会话标识] = 值
+    _排队消息持久化("unread", (会话标识, 值))
 
 
 def 订阅消息事件() -> asyncio.Queue[Any] | None:
@@ -2443,9 +2440,10 @@ def _撤回标记有效(类型: str, 键: tuple[str, str, str, str]) -> bool:
 
 
 def _展开群成员状态(值: Any, 应用: str, 群: str, 成员: str) -> dict[str, Any]:
-    if type(值) is int:
-        return {"appid": 应用, "group_id": 群, "member_id": 成员, "member_removed": False,
-                "member_removed_at": 0, "member_state_version": 值}
+    if isinstance(值, (int, tuple)):
+        移除 = isinstance(值, tuple)
+        return {"appid": 应用, "group_id": 群, "member_id": 成员, "member_removed": 移除,
+                "member_removed_at": 值[1] if 移除 else 0, "member_state_version": 值[0] if 移除 else 值}
     return 值 or {}
 
 
@@ -2497,14 +2495,15 @@ def _记录群成员新活动(会话标识: str, 成员标识: str, appid: str, 
     if not 会话标识:
         return
     键 = _群成员状态键(数据库键, appid, 会话标识, 成员标识)
-    原状态 = _群成员移除状态缓存.get(键)
-    if not 数据库键 and 原状态 is None:
+    原值 = _群成员移除状态缓存.get(键)
+    if not 数据库键 and 原值 is None:
         return
-    原版本 = 原状态.get("member_state_version", 0) if isinstance(原状态, dict) else 原状态 or 0
+    原状态 = _展开群成员状态(原值, appid, 会话标识, 成员标识)
+    原版本 = 原状态.get("member_state_version", 0)
     if 版本 <= 原版本:
         return
     _群成员移除状态缓存[键] = 版本
-    if isinstance(原状态, dict) and 原状态.get("member_removed"):
+    if 原状态.get("member_removed"):
         状态 = _展开群成员状态(版本, appid, 会话标识, 成员标识)
         _推送群成员状态(数据库键, 会话标识, 成员标识, appid)
         if 数据库键 and isinstance(快照, dict):
@@ -12311,6 +12310,10 @@ def 安装消息记录(上下文: Any = None, 配置: Any = None) -> bool:
     try:
         if _消息存储 is not None:
             _消息存储.设置数据库配置(当前插件配置)
+        if not _消息数据库已配置():
+            _未读待写.数据库键 = ""
+        _群成员移除状态缓存.安排转存()
+        _未读待写.安排转存()
         _裁剪成员资料缓存()
         _清理过期消息标识()
         _修补botpy昵称()
@@ -12384,6 +12387,7 @@ def _启动消息数据库恢复任务() -> asyncio.Task[Any] | None:
     if not _消息数据库恢复接收启动 or not _消息数据库已配置():
         return None
     键 = _消息存储.获取数据库初始化键(当前插件配置)
+    _未读待写.数据库键 = 键
     if 键 != _消息数据库恢复键:
         if _消息数据库恢复任务 is not None and not _消息数据库恢复任务.done():
             _消息数据库恢复任务.cancel()
@@ -12582,16 +12586,21 @@ def _从数据库恢复(快照: dict[str, Any], 基线: dict[str, Any]) -> None:
         if _恢复快照作用域已清理(应用, 类型, 标识, 基线):
             return
         键 = _会话作用域键(标识, 类型, 应用)
-        if 键 in _未读待写:
-            会话["unread"] = max(0, int(_未读待写[键] or 0))
+        当前未读 = _未读待写.get(键)
+        if 当前未读 is not None:
+            会话["unread"] = max(0, int(当前未读))
             return
         if 键 in 已更新会话:
             return
         旧键可复用 = _旧会话元数据可复用(标识, 类型, 应用) and 快照作用域.get(标识, {(应用, 类型)}) == {(应用, 类型)}
-        if 旧键可复用 and 标识 in _未读待写:
-            会话["unread"] = max(0, int(_未读待写[标识] or 0))
+        旧未读 = _未读待写.get(标识) if 旧键可复用 else None
+        if 旧未读 is not None:
+            会话["unread"] = max(0, int(旧未读))
         elif 键 in 持久化未读表:
             会话["unread"] = max(int(会话.get("unread") or 0), max(0, int(持久化未读表[键] or 0)))
+            # 摘要仅保留 200 个会话。单独记住已核对作用域的基数，不触发重复写库。
+            if 会话["unread"] > 0:
+                _未读待写[键] = 会话["unread"]
         elif 旧键可复用 and 标识 in 持久化未读表:
             会话["unread"] = max(int(会话.get("unread") or 0), max(0, int(持久化未读表[标识] or 0)))
 

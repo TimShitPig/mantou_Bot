@@ -205,3 +205,6 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# 进程内聊天状态的临时缓存
+/功能文件/文件缓存/消息记录缓存/session-*.sqlite3*
