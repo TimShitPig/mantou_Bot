@@ -81,6 +81,9 @@ if not isinstance(_登记任务, set):
 globals().pop("_登记额度", None)
 globals().pop("最大并发数", None)
 _恢复任务 = globals().get("_恢复任务")
+# 每个库只记一次需要补扫，不为每条已持久化的远端附件保留任务、配置和来源。
+_令牌待恢复库: set[str] = globals().get("_令牌待恢复库", set())
+_令牌恢复任务: dict[str, asyncio.Task[Any]] = globals().get("_令牌恢复任务", {})
 _存储操作白名单 = frozenset({"read", "update", "restore", "readiness"})
 _存储阶段白名单 = frozenset({"config", "connect", "query", "decode", "state_unavailable"})
 _存储分类白名单 = frozenset({
@@ -383,12 +386,17 @@ def 通知图床令牌已保存(配置: Any) -> int:
     """只恢复当前数据库等待共用 Token 的附件，保留原消息身份、索引和已确认进度。"""
     global _已提示待配置
     _已提示待配置 = False
-    if not _接收开启 or _停止中 or not _待归档:
+    if not _接收开启 or _停止中 or not (_待归档 or _令牌待恢复库):
         return 0
     from 功能文件.管理功能.基础功能.消息管理 import 消息记录存储
     基础 = getattr(配置, "基础配置", None)
     来源 = 配置 if 基础 is None else 基础
-    数据库键 = _数据库快照键(消息记录存储.获取数据库配置快照(来源))
+    快照 = 消息记录存储.获取数据库配置快照(来源)
+    数据库键 = _数据库快照键(快照)
+    if 数据库键 in _令牌待恢复库 and 数据库键 not in _令牌恢复任务:
+        _令牌恢复任务[数据库键] = asyncio.create_task(
+            _恢复等待令牌附件(来源, 快照, 数据库键), name="自建图床令牌保存后恢复"
+        )
     数量 = 0
     for 键, 参数 in list(_待归档.items()):
         if (参数.get("last_error") != "not_configured" or 参数.get("database_key") != 数据库键
@@ -509,8 +517,13 @@ def _可恢复过期来源(参数: dict[str, Any], 项目: dict[str, Any], 历�
     return 身份 is not None and 身份 == 消息记录._QQ附件换签身份(新地址)
 
 
+def _仅远端等待(归档: Any) -> bool:
+    return (isinstance(归档, dict) and 归档.get("status") in {"waiting_token", "waiting_source"}
+            and not any(归档.get(k) for k in ("local_path", "local_complete", "progress", "url")))
+
+
 def 安排归档消息媒体(
-    配置: Any, 记录: Any, 本地来源: Any = None, 已上传结果: Any = None, *, 恢复数据库键: str | None = None,
+    配置: Any, 记录: Any, 本地来源: Any = None, 已上传结果: Any = None, *, 恢复数据库键: str | None = None, 仅等待令牌: bool = False,
 ) -> bool:
     """同步入口只接管元数据和已准备好的缓存副本，不复制或读取媒体正文。"""
     if _停止中 or not isinstance(记录, dict):
@@ -535,6 +548,8 @@ def 安排归档消息媒体(
         if 键 is None:
             continue
         原归档 = 原归档列表.get(str(索引)) if isinstance(原归档列表, dict) else None
+        if 仅等待令牌 and (not _仅远端等待(原归档) or 原归档["status"] != "waiting_token"):
+            continue
         参数 = _待归档.get(键)
         # 恢复只补缺项或确认过期的换签，不能回退实时来源、进度或重试时间。
         if 恢复数据库键 is not None and 参数 is not None and not _可恢复过期来源(参数, 项目, 原归档):
@@ -546,10 +561,12 @@ def 安排归档消息媒体(
             接受 = True
             continue
         if (恢复数据库键 is not None and 参数 is None and 本地 is None and 已上传 is None
-                and isinstance(原归档, dict) and 原归档.get("status") == "waiting_source"
-                and not _源地址(项目) and not any(原归档.get(k) for k in ("local_path", "local_complete", "progress", "url"))):
-            # 数据库已经是等待来源状态。没有新来源时不重复登记、回写同一状态。
-            continue
+                and _仅远端等待(原归档)):
+            if 原归档["status"] == "waiting_source" and not _源地址(项目).startswith("https://"):
+                continue
+            if 原归档["status"] == "waiting_token" and not _配置令牌({"config_source": 配置, "appid": 记录["appid"]}):
+                _令牌待恢复库.add(数据库键)
+                continue
         if (参数 is None and 本地 is None and 已上传 is None and _原地址已过期(原归档, 项目)
                 and 原归档.get("status") == "failed" and not 原归档.get("progress")
                 and not 原归档.get("local_complete") and not 原归档.get("url")
@@ -958,11 +975,11 @@ async def _准备本地文件(参数: dict[str, Any]) -> Path:
     return 路径
 
 
-async def _等待图床令牌(参数: dict[str, Any], **字段: Any) -> None:
+async def _等待图床令牌(参数: dict[str, Any], 已存: Any, **字段: Any) -> None:
     """缺配置时只登记一次。保存令牌或重载时恢复，不为每个附件反复读写数据库。"""
     global _已提示待配置
     等待 = _新状态(参数, "waiting_token", error_stage="not_configured", **字段)
-    if 参数.get("archive") != 等待:
+    if 已存 != 等待:
         await _保存状态(参数, 等待)
     参数["registered"] = True
     # 保存配置的通知可能早于上面这次写库完成，登记后复查，避免漏掉唤醒。
@@ -1016,7 +1033,7 @@ async def _执行归档(参数: dict[str, Any]) -> None:
     if not 参数.get("confirmed_result"):
         Token = _配置令牌(参数)
         if not Token:
-            await _等待图床令牌(参数)
+            await _等待图床令牌(参数, 已存)
             return
         路径 = await _准备本地文件(参数)
         本地 = 参数.get("local") or {}
@@ -1225,7 +1242,7 @@ async def _登记单项(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
                 字段.update(local_path=str(路径), local_complete=True)
             状态 = "queued" if _源地址(参数["item"]).startswith("https://") or 参数.get("local") or 参数.get("confirmed_result") else "waiting_source"
             if 状态 == "queued" and not 参数.get("confirmed_result") and not _配置令牌(参数):
-                await _等待图床令牌(参数, **字段)
+                await _等待图床令牌(参数, 已有, **字段)
                 return
             await _保存状态(参数, _新状态(参数, 状态, **字段))
             参数["registered"] = True
@@ -1282,6 +1299,14 @@ def _调度单项(键: tuple[Any, ...], 参数: dict[str, Any]) -> None:
             # 兼容旧版在开始执行前就取消、未清理句柄的任务。
             参数.pop(字段)
     if 参数.get("terminal") and not 参数.get("pending_state"):
+        归档 = 参数.get("archive")
+        if (参数.get("registered") and not 参数.get("local") and not 参数.get("confirmed_result")
+                and _仅远端等待(归档)):
+            if 归档["status"] == "waiting_token" and 参数.get("last_error") == "not_configured":
+                _令牌待恢复库.add(参数["database_key"])
+                _待归档.pop(键, None)
+            elif 归档["status"] == "waiting_source" and not _源地址(参数["item"]).startswith("https://"):
+                _待归档.pop(键, None)
         return
     循环 = asyncio.get_running_loop()
     截止 = float(参数.get("retry_at") or 0)
@@ -1364,9 +1389,31 @@ async def _恢复待处理任务(配置: Any, 网页就绪: asyncio.Event | None
                     已扫描[id(记录)] = 记录
                     安排归档消息媒体(配置, 记录, 恢复数据库键=数据库键)
     del 已扫描
+    await _分页恢复附件(配置, 快照, 数据库键)
+
+
+async def _恢复等待令牌附件(配置: Any, 快照: dict[str, Any], 数据库键: str) -> None:
+    try:
+        _令牌待恢复库.discard(数据库键)
+        await _分页恢复附件(配置, 快照, 数据库键, 仅等待令牌=True)
+    except asyncio.CancelledError:
+        _令牌待恢复库.add(数据库键)
+        raise
+    finally:
+        _令牌恢复任务.pop(数据库键, None)
+
+
+async def _分页恢复附件(配置: Any, 快照: dict[str, Any], 数据库键: str, *, 仅等待令牌: bool = False) -> None:
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+
     游标 = 0
     while _接收开启 and not _停止中:
         try:
+            if 仅等待令牌:
+                from 功能文件.管理功能.基础功能.消息管理 import 消息记录存储
+                if _数据库快照键(消息记录存储.获取数据库配置快照(配置)) != 数据库键:
+                    _令牌待恢复库.add(数据库键)
+                    return
             批次 = await 消息记录.列出待处理图床消息(after_id=游标, limit=200, 数据库快照=快照)
             if not isinstance(批次, dict):
                 raise 图床归档错误("state_unavailable")
@@ -1376,7 +1423,7 @@ async def _恢复待处理任务(配置: Any, 网页就绪: asyncio.Event | None
                 if not _接收开启 or _停止中:
                     return
                 if isinstance(记录, dict):
-                    安排归档消息媒体(配置, 记录, 恢复数据库键=数据库键)
+                    安排归档消息媒体(配置, 记录, 恢复数据库键=数据库键, 仅等待令牌=仅等待令牌)
             if not 批次.get("has_more"):
                 return
             下一个 = 批次.get("next_id")
@@ -1404,13 +1451,14 @@ async def 停止媒体归档任务() -> None:
     for 定时器 in _重试定时器.values():
         定时器.cancel()
     _重试定时器.clear()
-    任务列表 = list(_归档任务 | _登记任务)
+    任务列表 = list(_归档任务 | _登记任务 | set(_令牌恢复任务.values()))
     if isinstance(_恢复任务, asyncio.Task) and not _恢复任务.done():
         任务列表.append(_恢复任务)
     for 任务 in 任务列表:
         任务.cancel()
     if 任务列表:
         await asyncio.gather(*任务列表, return_exceptions=True)
+    _令牌恢复任务.clear()
     _归档任务.clear()
     _登记任务.clear()
     _输出过期汇总()

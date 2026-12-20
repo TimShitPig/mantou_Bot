@@ -20,11 +20,18 @@ from 功能文件.管理功能.小说功能.功能.文本处理 import 小说分
 # reload 复用模块字典：保留输入和状态，不把关闭的生成器当作可续传任务。
 _运行中的小说任务: set[asyncio.Task[Any]] = globals().get("_运行中的小说任务", set())
 _小说任务记录: dict[tuple[Any, ...], dict[str, Any]] = globals().get("_小说任务记录", {})
-_已结束小说任务: dict[tuple[Any, ...], asyncio.Task[Any]] = globals().get("_已结束小说任务", {})
+# 完成后仅凭键去重。旧版 Task 可能持有上下文、事件或异常栈，热升级时也释放。
+_已结束小说任务 = dict.fromkeys(globals().get("_已结束小说任务", {}))
 _当前小说任务: ContextVar[Any] = globals().get(
     "_当前小说任务", ContextVar("mantou_novel_task", default=None)
 )
 _接受小说任务 = True
+
+
+def _记录已结束任务(键: tuple[Any, ...]) -> None:
+    _已结束小说任务[键] = None
+    while len(_已结束小说任务) > 512:
+        _已结束小说任务.pop(next(iter(_已结束小说任务)))
 
 
 def _捕获回复流工厂(回复流: Any) -> dict[str, Any] | None:
@@ -376,11 +383,7 @@ async def _消费小说回复流(
         if 记录.get("state") != "suspended":
             if _小说任务记录.get(记录["key"]) is 记录:
                 _小说任务记录.pop(记录["key"], None)
-            当前任务 = asyncio.current_task()
-            if 当前任务 is not None:
-                _已结束小说任务[记录["key"]] = 当前任务
-                while len(_已结束小说任务) > 512:
-                    _已结束小说任务.pop(next(iter(_已结束小说任务)))
+            _记录已结束任务(记录["key"])
 
 
 async def _消费小说回复流内部(
@@ -461,7 +464,8 @@ def _启动记录任务(
         _消费小说回复流(记录["event"], 回复流, 帮助功能, 权限工具, 记录),
         name="小说下载恢复" if 回复流 is None else "小说下载",
     )
-    记录["task"] = 记录["last_task"] = task
+    记录.pop("last_task", None)  # 释放热升级前保留的已取消任务
+    记录["task"] = task
     _运行中的小说任务.add(task)
     task.add_done_callback(_任务完成)
     return task
@@ -474,10 +478,8 @@ def 启动小说回复流任务(
     """立即启动独立下载，同一消息重复分发时复用现有任务。"""
     工厂 = _捕获回复流工厂(回复流)
     键 = _获取任务键(event, 工厂)
-    已结束任务 = _已结束小说任务.get(键)
-    if 已结束任务 is not None:
-        asyncio.create_task(_关闭回复流(回复流))
-        return 已结束任务
+    if 键 in _已结束小说任务:
+        return asyncio.create_task(_关闭回复流(回复流))
     旧记录 = _小说任务记录.get(键)
     if 旧记录 is not None and 旧记录.get("task") is not None:
         asyncio.create_task(_关闭回复流(回复流))
@@ -561,11 +563,7 @@ def 恢复中断小说任务(帮助功能: Any, 权限工具: Any, 配置: Any =
             if 记录.get("upload"):
                 文件缓存.删除小说缓存文件(记录["upload"]["path"])
             _小说任务记录.pop(记录["key"], None)
-            最后任务 = 记录.get("last_task")
-            if 最后任务 is not None:
-                _已结束小说任务[记录["key"]] = 最后任务
-                while len(_已结束小说任务) > 512:
-                    _已结束小说任务.pop(next(iter(_已结束小说任务)))
+            _记录已结束任务(记录["key"])
             continue
         if 配置 is not None:
             from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取事件配置

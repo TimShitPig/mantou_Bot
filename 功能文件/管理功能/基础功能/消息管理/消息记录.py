@@ -74,7 +74,22 @@ from 功能文件.管理功能.基础功能.QQ官方.QQ官方消息发送 import
 群信息人工最短间隔秒 = 60
 群信息轮询检查间隔秒 = 60.0
 群机器人状态命名空间 = "qq_group_membership"
-_群成员移除状态缓存: dict[tuple[str, str, str, str], dict[str, Any]] = globals().get("_群成员移除状态缓存") or {}
+
+
+def _群成员状态键(数据库键: str, 应用: str, 群: str, 成员: str) -> bytes:
+    身份 = json.dumps((数据库键, 应用, 群, 成员), separators=(",", ":"))
+    return hashlib.sha256(身份.encode()).digest()
+
+
+def _压缩群成员状态(旧表: dict) -> dict[bytes, int | dict[str, Any]]:
+    # 热升级一次性接管旧四元键，保留每个身份的版本，迟到的退群快照不能覆盖新活动。
+    if not 旧表 or isinstance(next(iter(旧表)), bytes):
+        return 旧表
+    return {_群成员状态键(*键): 状态 if 状态["member_removed"] else 状态["member_state_version"]
+            for 键, 状态 in 旧表.items()}
+
+
+_群成员移除状态缓存 = _压缩群成员状态(globals().get("_群成员移除状态缓存", {}))
 _按类型撤回待同步: dict[str, dict[tuple[str, str, str, str], float]] = globals().get("_按类型撤回待同步") or {
     "group": globals().get("_群消息撤回待同步") or {}, "user": {},
 }
@@ -181,6 +196,7 @@ _消息事件订阅: dict[asyncio.Queue[Any], asyncio.AbstractEventLoop] = globa
 _消息事件队列上限 = 512
 成员资料缓存: dict[str, dict[str, dict[str, Any]]] = globals().get("成员资料缓存") or {}
 成员资料每会话上限 = 2000
+成员资料总上限 = 20000
 发送序号 = globals().get("发送序号") or 0
 _聊天记录接收来源 = globals().get("_聊天记录接收来源") or secrets.token_hex(16)
 _聊天记录接收序号 = int(globals().get("_聊天记录接收序号") or 0)
@@ -467,11 +483,36 @@ def _主动消息权限键(
     return appid, 类型, 会话标识
 
 
+_下次消息标识清理 = 0.0
+
+
+def _清理过期消息标识() -> None:
+    """所有发送路径共用清理时钟，不依赖同一会话再次访问。"""
+    global _下次消息标识清理
+    当前 = time.monotonic()
+    if 当前 < _下次消息标识清理:
+        return
+    _下次消息标识清理 = 当前 + 60
+    现在 = time.time()
+    for 键, 时间 in list(自己发送消息ID.items()):
+        if 现在 - 时间 > 300 and 自己发送消息ID.get(键) == 时间:
+            自己发送消息ID.pop(键, None)
+    for 键, 项 in list(主动消息权限缓存.items()):
+        if 现在 - 项[1] >= 主动消息权限缓存有效期秒 and 主动消息权限缓存.get(键) == 项:
+            主动消息权限缓存.pop(键, None)
+
+
+def _记录自己发送消息(会话标识: str, 类型: str, appid: str, 消息ID: str) -> None:
+    _清理过期消息标识()
+    自己发送消息ID[(_会话作用域键(会话标识, 类型, appid), str(消息ID))] = time.time()
+
+
 def 记录主动消息权限(会话标识: str, 会话类型: str, 允许: bool, appid: str = "") -> None:
     """按认证 AppID 记录主动消息结果，不复用其他机器人的权限。"""
     键 = _主动消息权限键(会话标识, 会话类型, appid)
     if 键 is None:
         return
+    _清理过期消息标识()
     主动消息权限缓存[键] = ("allowed" if 允许 else "denied", time.time())
 
 
@@ -2401,6 +2442,13 @@ def _撤回标记有效(类型: str, 键: tuple[str, str, str, str]) -> bool:
     return False
 
 
+def _展开群成员状态(值: Any, 应用: str, 群: str, 成员: str) -> dict[str, Any]:
+    if type(值) is int:
+        return {"appid": 应用, "group_id": 群, "member_id": 成员, "member_removed": False,
+                "member_removed_at": 0, "member_state_version": 值}
+    return 值 or {}
+
+
 def _接受群成员移除状态(数据库键: str, 状态: Any) -> dict[str, Any]:
     if not isinstance(状态, dict):
         return {}
@@ -2409,18 +2457,19 @@ def _接受群成员移除状态(数据库键: str, 状态: Any) -> dict[str, An
     if (not re.fullmatch(r"[0-9]{4,32}", 应用) or not 群 or not 成员
             or type(版本) is not int or not 0 < 版本 < 2**53 or type(状态.get("member_removed")) is not bool):
         return {}
-    键 = 数据库键, 应用, 群, 成员
-    现有 = _群成员移除状态缓存.get(键) or {}
+    键 = _群成员状态键(数据库键, 应用, 群, 成员)
+    现有 = _展开群成员状态(_群成员移除状态缓存.get(键), 应用, 群, 成员)
     原版本 = int(现有.get("member_state_version") or 0)
     if 版本 > 原版本 or (版本 == 原版本 and 状态["member_removed"] and not 现有.get("member_removed")):
         现有 = {字段: 状态[字段] for 字段 in ("appid", "group_id", "member_id", "member_removed", "member_removed_at", "member_state_version")}
-        _群成员移除状态缓存[键] = 现有
+        _群成员移除状态缓存[键] = 现有 if 现有["member_removed"] else 版本
     return copy.deepcopy(现有)
 
 
 def _群成员状态资料(数据库键: str, 会话标识: str, 成员标识: str, appid: str) -> dict[str, Any]:
-    状态 = _群成员移除状态缓存.get((数据库键, appid, 会话标识, 成员标识))
-    return {字段: 值 for 字段, 值 in (状态 or {}).items() if 字段 != "member_id"}
+    键 = _群成员状态键(数据库键, appid, 会话标识, 成员标识)
+    状态 = _展开群成员状态(_群成员移除状态缓存.get(键), appid, 会话标识, 成员标识)
+    return {字段: 值 for 字段, 值 in 状态.items() if 字段 != "member_id"}
 
 
 def _推送群成员状态(数据库键: str, 会话标识: str, 成员标识: str, appid: str) -> None:
@@ -2445,14 +2494,18 @@ def _记录群成员新活动(会话标识: str, 成员标识: str, appid: str, 
     if not 版本 or not re.fullmatch(r"[0-9]{4,32}", str(appid or "")) or not 成员标识:
         return
     快照, 数据库键 = _群成员状态上下文()
-    原状态 = _群成员移除状态缓存.get((数据库键, appid, 会话标识, 成员标识)) or {}
-    if not 数据库键 and not 原状态:
+    if not 会话标识:
         return
-    if 版本 <= int(原状态.get("member_state_version") or 0):
+    键 = _群成员状态键(数据库键, appid, 会话标识, 成员标识)
+    原状态 = _群成员移除状态缓存.get(键)
+    if not 数据库键 and 原状态 is None:
         return
-    状态 = _接受群成员移除状态(数据库键, {"appid": appid, "group_id": 会话标识, "member_id": 成员标识,
-        "member_removed": False, "member_removed_at": 0, "member_state_version": 版本})
-    if 原状态.get("member_removed"):
+    原版本 = 原状态.get("member_state_version", 0) if isinstance(原状态, dict) else 原状态 or 0
+    if 版本 <= 原版本:
+        return
+    _群成员移除状态缓存[键] = 版本
+    if isinstance(原状态, dict) and 原状态.get("member_removed"):
+        状态 = _展开群成员状态(版本, appid, 会话标识, 成员标识)
         _推送群成员状态(数据库键, 会话标识, 成员标识, appid)
         if 数据库键 and isinstance(快照, dict):
             _排队消息持久化("group_member_state", {"database_snapshot": 快照, "state": 状态})
@@ -3177,7 +3230,7 @@ def _更新消息提及资料(
         and bool(re.fullmatch(r"[0-9]{4,32}", appid))
         and _消息数据库已配置()
     )
-    会话资料 = 成员资料缓存.setdefault(会话标识, {})
+    会话资料 = _取得成员资料表(会话标识)
     for 索引, (成员标识, 昵称) in enumerate(资料.items()):
         if 索引 >= 64:
             break
@@ -3202,6 +3255,8 @@ def _更新消息提及资料(
                 "user_profile",
                 {"appid": appid, "user_id": 成员标识, "nickname": 昵称, "union_openid": ""},
             )
+
+    _限制成员资料总量()
 
 
 def _替换消息提及名称(文本: Any, 记录: dict[str, Any], 会话标识: str) -> str:
@@ -4182,7 +4237,7 @@ def _记录成员资料(
         return
     昵称 = _有效用户昵称(昵称, 成员标识)
     appid = str(appid or "").strip()
-    会话资料 = 成员资料缓存.setdefault(会话标识, {})
+    会话资料 = _取得成员资料表(会话标识)
     旧资料 = 会话资料.get(成员标识)
     原昵称 = _有效用户昵称(旧资料.get("nickname"), 成员标识) if 回填系统消息 and isinstance(旧资料, dict) else ""
     if appid and 成员标识 in 会话资料 and (
@@ -4214,6 +4269,8 @@ def _记录成员资料(
             会话资料[成员标识]["avatar"] = str(头像).strip()
         if appid:
             会话资料[成员标识]["appid"] = appid
+    if 旧资料 is None:
+        _限制成员资料总量()
     if 回填系统消息 and 昵称 and not 是机器人 and 昵称 != 原昵称:
         _回填群成员系统昵称(会话标识, 成员标识, 昵称)
 
@@ -4324,16 +4381,38 @@ def _补齐群成员系统消息昵称(消息列表: list[dict[str, Any]]) -> in
     return 补齐数
 
 
+def _取得成员资料表(会话标识: str) -> dict[str, dict[str, Any]]:
+    # 按最近写入顺序保留活跃会话，避免私聊用户离开消息窗口后长期累积。
+    表 = 成员资料缓存.pop(会话标识, {})
+    成员资料缓存[会话标识] = 表
+    return 表
+
+
+def _限制成员资料总量() -> None:
+    if len(成员资料缓存) <= 缓存最大会话数 and len(成员资料缓存) * 成员资料每会话上限 <= 成员资料总上限:
+        return
+    总数 = sum(map(len, 成员资料缓存.values()))
+    while 成员资料缓存 and (len(成员资料缓存) > 缓存最大会话数 or 总数 > 成员资料总上限):
+        总数 -= len(成员资料缓存.pop(next(iter(成员资料缓存))))
+
+
 def _裁剪成员资料缓存() -> None:
     """热重载后也限制旧模块遗留的成员资料数量。"""
-    for 资料表 in 成员资料缓存.values():
-        if not isinstance(资料表, dict):
+    # 一次重建旧表，避免对大量已删除槽位反复从头扫描。
+    保留 = {}
+    剩余 = 成员资料总上限
+    for 标识 in reversed(成员资料缓存):
+        资料表 = 成员资料缓存[标识]
+        if not isinstance(资料表, dict) or not 资料表:
             continue
-        while len(资料表) > 成员资料每会话上限:
-            try:
-                资料表.pop(next(iter(资料表)))
-            except (StopIteration, RuntimeError):
-                break
+        if len(资料表) > 成员资料每会话上限:
+            资料表 = dict(list(资料表.items())[-成员资料每会话上限:])
+        if len(资料表) > 剩余 or len(保留) >= 缓存最大会话数:
+            break
+        保留[标识] = 资料表
+        剩余 -= len(资料表)
+    成员资料缓存.clear()
+    成员资料缓存.update(reversed(保留.items()))
 
 
 def _私聊兜底昵称(会话标识: str) -> str:
@@ -4594,6 +4673,7 @@ def 记录收到消息(
             成员标识 = _提取成员标识(消息, "group")
         if not 会话标识:
             return None
+        _清理过期消息标识()
         回显自己 = bool(消息ID) and (_会话作用域键(会话标识, 类型, appid), 消息ID) in 自己发送消息ID
         is_self = bool(is_self) or 回显自己
         群用户标识 = ""
@@ -4663,7 +4743,7 @@ def 记录收到消息(
                 if 消息ID and not _规范消息ID(回显记录.get("message_id")):
                     回显记录["message_id"] = 消息ID
                 if 消息ID:
-                    自己发送消息ID[(_会话作用域键(会话标识, 类型, appid), 消息ID)] = time.time()
+                    _记录自己发送消息(会话标识, 类型, appid, 消息ID)
         if is_self:
             是机器人 = True
         else:
@@ -5803,7 +5883,7 @@ def 记录发送消息(
             _更新会话摘要(会话, 重复发送记录)
             _推送消息事件(重复发送记录, 会话)
             if 消息ID:
-                自己发送消息ID[(_会话作用域键(会话标识, 类型, appid), 消息ID)] = time.time()
+                _记录自己发送消息(会话标识, 类型, appid, 消息ID)
             _安排图床消息归档(重复发送记录)
             return 重复发送记录
         if 消息ID:
@@ -5837,7 +5917,7 @@ def 记录发送消息(
                     _排队消息持久化("message", dict(已有记录))
                 _更新会话摘要(会话, 已有记录)
                 _推送消息事件(已有记录, 会话)
-                自己发送消息ID[(_会话作用域键(会话标识, 类型, appid), str(消息ID))] = time.time()
+                _记录自己发送消息(会话标识, 类型, appid, 消息ID)
                 _安排图床消息归档(已有记录)
                 return 已有记录
         发送序号 += 1
@@ -5882,13 +5962,7 @@ def 记录发送消息(
                 len(str(内容 or "")),
             )
         if 消息ID:
-            自己发送消息ID[(_会话作用域键(会话标识, 类型, appid), str(消息ID))] = time.time()
-            try:
-                if len(自己发送消息ID) > 500:
-                    for 键 in [k for k, v in 自己发送消息ID.items() if time.time() - v > 300]:
-                        自己发送消息ID.pop(键, None)
-            except Exception:
-                pass
+            _记录自己发送消息(会话标识, 类型, appid, 消息ID)
         if _消息数据库已配置():
             try:
                 _排队消息持久化("message", dict(记录))
@@ -12238,6 +12312,7 @@ def 安装消息记录(上下文: Any = None, 配置: Any = None) -> bool:
         if _消息存储 is not None:
             _消息存储.设置数据库配置(当前插件配置)
         _裁剪成员资料缓存()
+        _清理过期消息标识()
         _修补botpy昵称()
         _安装消息事件挂钩()
         _安装消息发送挂钩()
