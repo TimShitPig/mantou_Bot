@@ -119,7 +119,7 @@
         bot: ['机器人与账号', '所有机器人共用账号和设置，聊天记录分开保存'],
         novels: ['小说服务', '小说总开关、平台开关和测试模式对所有机器人生效'],
         pans: ['网盘与分享', '所有机器人共用网盘开关、账号、默认网盘和上传目录'],
-        runtime: ['运行状态', '查看最近一次采集的服务器资源与服务状态'],
+        runtime: ['运行状态', '服务器资源每秒刷新，数据库与网盘状态每 30 秒刷新'],
         help: ['帮助指令', '查询找书、下载、群聊和管理指令'],
          settings: ['系统设置', '查看 MySQL 状态并编辑连接参数'],
         messages: ['消息记录', '查看群聊和私聊消息，回复、发送和撤回消息'],
@@ -155,7 +155,8 @@
       const msgClearState = {generation:0, previewAbort:null, token:'', target:null, expiresAt:0, expiryTimer:null, previewing:false};
       const msgClearInFlight = new Set();
       const msgHistoryClearBoundaries = new Map();
-      const msgModalIds = ['msg-raw-modal', 'msg-remark-modal', 'msg-mute-modal', 'msg-clear-modal', 'msg-kick-modal', 'msg-group-announces', 'msg-lightbox'];
+      let msgLinkGeneration = 0;
+      const msgModalIds = ['msg-link-modal', 'msg-raw-modal', 'msg-remark-modal', 'msg-mute-modal', 'msg-clear-modal', 'msg-kick-modal', 'msg-group-announces', 'msg-lightbox'];
       let resolveMsgKick = null;
       const msgModalFocus = new Map();
       let msgModalOverflow = null;
@@ -247,6 +248,13 @@
             resolveMsgKick = null;
             $('msg-kick-question').textContent = '';
             $('msg-kick-blacklist').hidden = true;
+          }
+          if (id === 'msg-link-modal') {
+            ++msgLinkGeneration;
+            $('msg-link-url').value = '';
+            $('msg-link-host').textContent = '';
+            $('msg-link-status').textContent = '';
+            $('msg-link-copy').disabled = false;
           }
           if (id === 'msg-lightbox') $('msg-lightbox-img').removeAttribute('src');
           if (id === 'msg-group-announces') {
@@ -438,6 +446,7 @@
         const meta = views[next];
         $('page-title').textContent = meta[0]; $('page-subtitle').textContent = meta[1];
         document.querySelectorAll('[data-page]').forEach((node) => { node.hidden = node.dataset.page !== next; });
+        syncRuntimePolling();
         document.querySelectorAll('.studio-nav [data-view]').forEach((node) => { const active = node.dataset.view === next; node.classList.toggle('active', active); node.setAttribute('aria-current', active ? 'page' : 'false'); });
         $('page-eyebrow').textContent = `${window.msgBotProfile?.username || '机器人'} / ${next === 'dashboard' ? '管理台' : '功能页面'}`;
         if (next !== 'messages' && previousView === 'messages') setMsgMobileChatOpen(false);
@@ -1296,18 +1305,35 @@
         const mb = (size, unit) => Number(size) * (unit === 'G' ? 1024 : 1);
         return 100 * mb(pair[1], pair[2]) / mb(pair[3], pair[4]);
       };
-      const renderServerSnapshot = (server, timestamp) => {
-        $('dashboard-cpu').textContent = server.cpu || '--';
-        $('dashboard-memory').textContent = server.memory || '--';
-        $('dashboard-runtime').textContent = server.runtime || '--';
+      const renderResourceMeters = (page, server) => {
+        $(page + '-cpu').textContent = server.cpu || '--';
+        $(page + '-memory').textContent = server.memory || '--';
+        $(page + '-runtime').textContent = server.runtime || '--';
         const cpu = /^(\d+(?:\.\d+)?)%$/.exec(server.cpu);
-        const cpuPercent = cpu && Number(cpu[1]);
-        const memoryPercent = capacityPercent(server.memory);
-        for (const page of ['dashboard', 'runtime']) {
-          renderUsage(page + '-cpu-usage', cpuPercent);
-          renderUsage(page + '-memory-usage', memoryPercent);
-        }
+        renderUsage(page + '-cpu-usage', cpu && Number(cpu[1]));
+        renderUsage(page + '-memory-usage', capacityPercent(server.memory));
+      };
+      const renderRuntimeResources = ({server = {}, version, updated_at:timestamp}) => {
+        renderResourceMeters('runtime', server);
+        $('runtime-disk').textContent = server.disk || '--';
         renderUsage('runtime-disk-usage', capacityPercent(server.disk));
+        $('runtime-os').textContent = server.os || '--';
+        $('runtime-version').textContent = version ? 'v' + version : '--';
+        const date = new Date(timestamp * 1000);
+        const status = $('runtime-sampled');
+        status.dataset.lastSample = Number.isSafeInteger(timestamp) && timestamp > 0 && Number.isFinite(date.getTime())
+          ? '更新于 ' + date.toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false})
+          : '采样时间未知';
+        status.textContent = status.dataset.lastSample;
+      };
+      const renderRuntimeServices = (database, available, preferred) => {
+        $('runtime-db').textContent = database || '暂时不可用';
+        $('runtime-pan').textContent = Array.isArray(available) ? available.join('、') || '暂无可用网盘' : '暂时不可用';
+        $('runtime-pan-preference-row').hidden = !preferred;
+        $('runtime-pan-preference').textContent = preferred || '';
+      };
+      const renderServerSnapshot = (server, timestamp) => {
+        renderResourceMeters('dashboard', server);
         const date = new Date(timestamp * 1000);
         const valid = Number.isSafeInteger(timestamp) && timestamp > 0 && Number.isFinite(date.getTime());
         $('dashboard-date').textContent = valid
@@ -1316,9 +1342,70 @@
         $('updated').textContent = valid
           ? '更新于 ' + date.toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit', hour12:false})
           : '刚刚更新';
-        $('runtime-sampled').textContent = $('updated').textContent;
         if ($('archive-time')) $('archive-time').textContent = $('updated').textContent;
       };
+      // 两组请求各自串行。数据库变慢时资源表盘仍可刷新，也不重绘账号和编辑表单。
+      let runtimeSession = null;
+      const runtimeVisible = () => activeView === 'runtime' && consoleAppid && !consoleEntering
+        && !document.hidden && !$('page-runtime').hidden && !$('console-workspace').hidden;
+      const stopRuntimePolling = () => {
+        runtimeSession?.abort();
+        runtimeSession = null;
+      };
+      const syncRuntimePolling = () => {
+        if (!runtimeVisible()) return stopRuntimePolling();
+        if (runtimeSession) return;
+        const session = runtimeSession = new AbortController();
+        const generation = consoleGeneration;
+        const current = () => runtimeSession === session && generation === consoleGeneration && runtimeVisible();
+        const start = (services, interval) => {
+          let timer, request, failures = 0;
+          session.signal.addEventListener('abort', () => {
+            clearTimeout(timer);
+            request?.abort();
+          }, {once:true});
+          const refresh = async () => {
+            if (!current()) return;
+            const started = performance.now();
+            request = new AbortController();
+            const timeout = setTimeout(() => request.abort(), services ? 20000 : 5000);
+            try {
+              const data = await api(services ? 'runtime?services=1' : 'runtime', {signal:request.signal});
+              if (!current()) return;
+              if (services) renderRuntimeServices(data.database, data.pans?.available, data.pans?.preferred);
+              else renderRuntimeResources(data);
+              failures = 0;
+            } catch (error) {
+              if (!current()) return;
+              if (error.status === 401 || error.status === 409) {
+                stopRuntimePolling();
+                if (error.status === 401) showAuthError(error);
+                else exitBotConsole();
+                return;
+              }
+              failures = Math.min(4, failures + 1);
+              if (services) renderRuntimeServices();
+              else if (failures === 1) {
+                const status = $('runtime-sampled');
+                status.textContent = (status.dataset.lastSample || '暂未采样') + ' · 重试中';
+              }
+            } finally {
+              clearTimeout(timeout);
+              request = null;
+              if (current()) {
+                const delay = failures ? Math.max(interval, 1000 * 2 ** failures) : Math.max(250, interval - (performance.now() - started));
+                timer = setTimeout(refresh, delay);
+              }
+            }
+          };
+          void refresh();
+        };
+        start(false, 1000);
+        start(true, 30000);
+      };
+      document.addEventListener('visibilitychange', syncRuntimePolling);
+      window.addEventListener('pagehide', stopRuntimePolling);
+      window.addEventListener('pageshow', syncRuntimePolling);
       const render = (data) => {
         if (!consoleAppid || (data.appid && String(data.appid) !== consoleAppid)) return;
         snapshot = data;
@@ -1339,9 +1426,7 @@
         $('metric-pan-meta').textContent = preferredPan
           ? `主分享偏好：${preferredPan.key}`
           : (availablePans.length ? '已开启且有启用账号' : '开启网盘并启用账号后可用');
-        $('runtime-pan').textContent = availablePanNames;
-        $('runtime-pan-preference-row').hidden = !preferredPan;
-        $('runtime-pan-preference').textContent = preferredPan?.key || '';
+        renderRuntimeServices(database.status, availablePans.map((item) => item.key), preferredPan?.key);
         $('metric-db').textContent = database.status || '--'; $('metric-db-meta').textContent = database.configured ? '已配置数据库' : '未配置数据库'; $('metric-version').textContent = `v${data.version || '--'}`;
         $('console-version').textContent = data.version ? `v${data.version}` : '';
         $('console-version').hidden = !data.version; $('metric-version-meta').textContent = '当前加载版本';
@@ -1384,7 +1469,7 @@
         if (!savedPanTab) { try { savedPanTab = sessionStorage.getItem(botStorageKey('mantou-pan-tab')); } catch (_) {} }
         applyPanTab(savedPanTab || panItems.find((item) => item.active)?.key || panItems[0]?.key || '');
         if (activePanObject) showPanObject(false);
-        $('runtime-cpu').textContent = server.cpu || '--'; $('runtime-memory').textContent = server.memory || '--'; $('runtime-disk').textContent = server.disk || '--'; $('runtime-runtime').textContent = server.runtime || '--'; $('runtime-os').textContent = server.os || '--'; $('runtime-db').textContent = database.status || '--'; $('runtime-version').textContent = `v${data.version || '--'}`;
+        renderRuntimeResources(data);
         const configList = $('config-list'); if (configList) configList.innerHTML = `<div class="config-item"><span>监听地址</span><strong>${esc(server.listen || '--')}</strong></div><div class="config-item"><span>访问地址</span><strong title="${esc(server.address)}">${esc(server.address || '--')}</strong></div><div class="config-item"><span>域名模式</span><strong>${data.config && data.config.custom_domain ? '自定义域名' : '自动服务器 IP'}</strong></div><div class="config-item"><span>登录方式</span><strong>${esc(data.config && data.config.auth_mode || '账号密码会话')}</strong></div>`;
         const configFields = data.config && data.config.fields || [];
         renderConfigEditor('basic-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => ['basic_settings', 'help_web_settings', 'shaoniandream_settings'].includes(field.category));
@@ -3921,11 +4006,13 @@
           ? `<img class="msg-qq-emoji" src="https://qzonestyle.gtimg.cn/qzone/em/e${part.code}.gif" alt="${esc(part.text)}" title="${esc(part.text)}" width="28" height="28" style="display:inline-block;vertical-align:middle;object-fit:contain" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode(this.alt))">`
           : renderMsgMarkup(part.text, profiles)).join('');
       };
+      const msgExternalLinkSelector = 'a.msg-inline-keyboard-link, a.msg-inline-link';
       const msgButtonUrl = (value) => {
-        if (!value) return '';
+        const raw = String(value || '').trim();
+        if (!/^https?:\/\/[^/?#]/i.test(raw) || /[\\\x00-\x20\x7f]/.test(raw)) return '';
         try {
-          const url = new URL(String(value), location.href);
-          if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url.href;
+          const url = new URL(raw);
+          if (!url.username && !url.password && url.hostname) return url.href;
         } catch (_) {}
         return '';
       };
@@ -4675,6 +4762,7 @@
         $('console-dock')?.toggleAttribute('inert', busy);
       };
       const exitBotConsole = (push = true) => {
+        stopRuntimePolling();
         $('account-delete-dialog')?.close();
         clearSavedCredential();
         clearShaoniandreamLogin();
@@ -4720,6 +4808,7 @@
         const appid = String(profile?.appid || '').trim();
         if (consoleEntering || !/^\d{4,32}$/.test(appid)) return;
         if (consoleAppid && consoleAppid !== appid) exitBotConsole(false);
+        stopRuntimePolling();
         consoleEntering = true; consoleAppid = appid; ++consoleGeneration;
         const generation = consoleGeneration;
         const pickerUrl = location.pathname + location.search + location.hash;
@@ -5850,6 +5939,7 @@
           : Boolean(chat?.is_admin || localAdmins.has(chatId));
         if (cachedAdmin && !msgState.adminByChat.has(chatId)) msgState.adminByChat.set(chatId, true);
         const sameChat = msgMatchesCurrent(chatType, chatId, chat.appid);
+        if (!sameChat) setMsgModal('msg-link-modal', false, false);
         msgMemberScopeGeneration += 1;
         // 每次点选会话都重新执行首屏定位，同一会话也不能沿用旧滚动位置。
         msgState.initialScrollChatId = chatId;
@@ -7270,7 +7360,7 @@
           placeCaretAfterComposerCard(msgState.composerAttachment || preview);
         }
       };
-      const copyMsgText = async (text, row = null, {exact = false, notify = true} = {}) => {
+      const copyMsgText = async (text, row = null, {exact = false, notify = true, current = null} = {}) => {
         let copyText = String(text ?? '');
         if (!exact) {
           try {
@@ -7291,6 +7381,8 @@
             try { await navigator.clipboard.writeText(copyText); copied = true; } catch (_) {}
           }
           if (!copied) {
+            // 剪贴板权限提示可能迟于关闭或切换会话，此时不能在新窗口执行旧链接的备用复制。
+            if (current && !current()) return false;
             const previousFocus = document.activeElement;
             const ta = document.createElement('textarea');
             ta.value = copyText;
@@ -9459,10 +9551,11 @@
             if (items.length) showMsgCtx(pointer ? e.clientX : rect.left + 24, pointer ? e.clientY : rect.top + Math.min(24, rect.height / 2), items, row);
           };
           bindMsgEvent(row, 'contextmenu', 'message-context', (e) => {
-            if (e.target.closest('.msg-inline-keyboard-link')) return;
+            if (e.target.closest(msgExternalLinkSelector)) return;
             openRowContext(e);
           });
           bindMsgEvent(row, 'keydown', 'message-context-keyboard', (e) => {
+            if (e.target.closest(msgExternalLinkSelector)) return;
             if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) openRowContext(e);
           });
           bindMsgEvent(row, 'click', 'message-select', (e) => {
@@ -12232,6 +12325,45 @@
         }
       }, {passive:true});
       const msgScrollBody = $('msg-body');
+      // AstrBot 的隔离插件页没有 allow-popups。保留真实 href 供长按或右键使用。
+      msgScrollBody.addEventListener('click', (event) => {
+        const link = event.target.closest?.(msgExternalLinkSelector);
+        if (!link || event.defaultPrevented) return;
+        const href = msgButtonUrl(link.getAttribute('href'));
+        if (activeView !== 'messages' || msgState.chatAppid !== consoleAppid
+          || msgState.selectedAppid !== consoleAppid || msgScrollBody._msgRenderScope !== msgQuoteJumpScope()) {
+          event.preventDefault();
+          return;
+        }
+        if (!href) { event.preventDefault(); toast('链接地址无效'); return; }
+        if (window.self === window.top || (window.origin !== 'null' && !window.__MANTOU_PLUGIN_BRIDGE__)) return;
+        event.preventDefault();
+        hideMsgCtx();
+        $('msg-link-host').textContent = new URL(href).host;
+        $('msg-link-url').value = href;
+        $('msg-link-status').textContent = '当前页面无法打开新标签，请复制链接到浏览器地址栏打开。';
+        setMsgModal('msg-link-modal', true);
+      });
+      $('msg-link-url').addEventListener('click', (event) => event.currentTarget.select());
+      $('msg-link-copy').addEventListener('click', async () => {
+        const field = $('msg-link-url');
+        const button = $('msg-link-copy');
+        if (!field.value || button.disabled) return;
+        const generation = msgLinkGeneration;
+        button.disabled = true;
+        const current = () => generation === msgLinkGeneration;
+        const copied = await copyMsgText(field.value, null, {exact:true, notify:false, current});
+        if (!current()) return;
+        button.disabled = false;
+        $('msg-link-status').textContent = copied
+          ? '链接已复制，请粘贴到浏览器地址栏打开。'
+          : '链接已选中，请长按或按 Ctrl / ⌘ + C 复制。';
+        if (!copied) { field.focus(); field.select(); }
+      });
+      $('msg-link-close').addEventListener('click', () => setMsgModal('msg-link-modal', false));
+      $('msg-link-modal').addEventListener('click', (event) => {
+        if (event.target === event.currentTarget) setMsgModal('msg-link-modal', false);
+      });
       const markMsgScrollDateInput = () => {
         msgScrollDateState.inputUntil = performance.now() + 1200;
       };
@@ -12400,7 +12532,7 @@
         msgPollPromise = Promise.allSettled([loadMsgChats(), history, mutes]).finally(() => { msgPollPromise = null; });
       };
       document.addEventListener('visibilitychange', () => { syncMsgNewMessagesDisplay(); if (document.visibilityState === 'visible') { msgLastPollAt = 0; pollLocalMessages(); void loadGroupRoles(true).then(() => loadMuteStates()); void refreshQuarkProfilesSilently(); } else { dropMsgListIntent(); dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); } });
-      window.addEventListener('pagehide', () => { dropMsgListIntent(); dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); setMsgModal('msg-clear-modal', false, false); setMsgModal('msg-kick-modal', false, false); });
+      window.addEventListener('pagehide', () => { setMsgModal('msg-link-modal', false, false); dropMsgListIntent(); dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); setMsgModal('msg-clear-modal', false, false); setMsgModal('msg-kick-modal', false, false); });
       setInterval(() => {
         void refreshQuarkProfilesSilently();
         if (document.visibilityState === 'visible') { void loadBotProfile(); }

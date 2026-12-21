@@ -2173,8 +2173,62 @@ async def _处理控制台退出(request: web.Request) -> web.Response:
     return 响应
 
 
-def _读取控制台数据(登录用户名: str = "") -> dict[str, Any]:
+# 系统计数器属于同一台主机。多个窗口同时采样时复用一份短时结果，
+# 避免反复重置 CPU 差分起点；此处不缓存机器人、网盘或数据库数据。
+_资源采样锁 = threading.Lock()
+_资源采样时间 = 0.0
+_资源采样结果: dict[str, Any] = {}
+
+
+def _读取服务器资源() -> dict[str, Any]:
     from 功能文件.管理功能.基础功能.基础指令 import 状态功能
+
+    global _资源采样时间, _资源采样结果
+    with _资源采样锁:
+        if not _资源采样结果 or time.monotonic() - _资源采样时间 >= 0.5:
+            资源 = {
+                "runtime": 状态功能.格式化系统运行时间(),
+                "cpu": 状态功能.格式化系统CPU(),
+                "memory": 状态功能.格式化系统内存(),
+                "disk": 状态功能.格式化磁盘信息(),
+                "os": 状态功能.获取操作系统名称(),
+            }
+            _资源采样结果 = {"server": 资源, "updated_at": int(time.time())}
+            _资源采样时间 = time.monotonic()
+        return _资源采样结果
+
+
+def _读取运行服务状态() -> dict[str, Any]:
+    from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 已配置运行状态数据库
+    from 功能文件.管理功能.网盘功能 import 网盘Cookie
+
+    配置 = _当前作用域配置()
+    已配置 = 已配置运行状态数据库(配置)
+    try:
+        网盘 = 网盘Cookie.读取运行页网盘状态(配置)
+    except Exception as exc:
+        logger.warning("运行页网盘状态读取失败：错误类型=%s", type(exc).__name__)
+        return {"database": "异常" if 已配置 else "未配置", "pans": None}
+    # 已配置时，成功读取网盘状态已验证数据库可用，无需再开连接探测。
+    return {"database": "正常" if 已配置 else "未配置", "pans": 网盘}
+
+
+async def _处理运行状态(request: web.Request) -> web.Response:
+    if not _请求已授权(request):
+        return _控制台错误(401, "请先登录控制台")
+    try:
+        读取 = _读取运行服务状态 if request.query.get("services") == "1" else _读取服务器资源
+        数据 = await _控制台线程执行(读取)
+        return web.json_response(
+            {"ok": True, "version": 控制台版本, **数据},
+            headers={"Cache-Control": "private, no-store"},
+        )
+    except Exception as exc:
+        logger.warning("控制台运行状态读取失败：错误类型=%s", type(exc).__name__)
+        return _控制台错误(500, "运行状态暂时不可用")
+
+
+def _读取控制台数据(登录用户名: str = "") -> dict[str, Any]:
     from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
         已配置运行状态数据库,
         检查运行状态数据库,
@@ -2257,10 +2311,11 @@ def _读取控制台数据(登录用户名: str = "") -> dict[str, Any]:
         ),
         {},
     )
+    采样 = _读取服务器资源()
     return {
         "ok": True,
         "version": 控制台版本,
-        "updated_at": int(time.time()),
+        "updated_at": 采样["updated_at"],
         "auth": {
             "username": str(登录用户名 or "管理员"),
             "role": "控制台管理员",
@@ -2290,11 +2345,7 @@ def _读取控制台数据(登录用户名: str = "") -> dict[str, Any]:
         "server": {
             "listen": f"{host}:{port}",
             "address": _计算帮助网页地址(配置),
-            "runtime": 状态功能.格式化系统运行时间(),
-            "cpu": 状态功能.格式化系统CPU(),
-            "memory": 状态功能.格式化系统内存(),
-            "disk": 状态功能.格式化磁盘信息(),
-            "os": 状态功能.获取操作系统名称(),
+            **采样["server"],
         },
         "config": {
             "help_web_host": host,

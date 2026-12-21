@@ -804,6 +804,12 @@
         .msg-clear-head h3 { margin:0; color:var(--ink); font-size:18px; }
         .msg-clear-close { width:30px; height:30px; border:0; border-radius:6px; background:transparent; color:var(--muted); font-size:24px; line-height:1; }
         .msg-clear-close:hover { background:var(--hover); }
+        #msg-link-modal .msg-clear-box { min-width:0; border-radius:20px; }
+        #msg-link-close { width:44px; height:44px; margin:-8px -8px -8px 0; border-radius:12px; }
+        #msg-link-host { display:block; margin:18px 0 8px; color:var(--ink); font-size:15px; font-weight:650; overflow-wrap:anywhere; }
+        #msg-link-url { display:block; width:100%; resize:none; padding:10px 12px; border:1px solid var(--line); border-radius:12px; background:var(--input); color:var(--ink); font:inherit; font-size:16px; line-height:1.5; overflow-wrap:anywhere; user-select:text; }
+        #msg-link-status { margin:10px 0 18px; color:var(--muted); font-size:14px; line-height:1.6; }
+        #msg-link-copy { width:100%; min-height:44px; border-radius:12px; font-size:16px; }
         #msg-clear-modal .msg-clear-box { width:min(560px,100%); border-radius:22px; }
         #msg-clear-modal .msg-clear-head { gap:12px; }
         #msg-clear-modal .msg-clear-head h3 { flex:1; font-size:21px; }
