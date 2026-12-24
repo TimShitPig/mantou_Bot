@@ -74,6 +74,10 @@ At消息规则 = re.compile(
 )
 用户编号规则 = re.compile(r"^[A-Za-z0-9_-]{5,64}$")
 广告撤回禁言时长表 = (3 * 60, 10 * 60, 30 * 60, 86400, 30 * 86400)
+进群欢迎命名空间 = "group_join_welcome"
+进群欢迎命令 = re.compile(r"(?:(开启?|关闭?)(?:[进入]群)?欢迎|[进入]群欢迎(?:状态)?|欢迎状态)")
+# 只用于识别生成好友链接期间的设置变更，不按群长期保存状态。
+进群欢迎设置版本 = object()
 广告开关状态命名空间 = "group_ad_protection"
 广告开关状态默认值 = False
 广告开关命令 = {
@@ -108,7 +112,7 @@ QQ官方机器人权限锁: asyncio.Lock | None = None
 )
 
 
-def 获取群广告状态键(群号: Any) -> str:
+def 获取群开关状态键(群号: Any) -> str:
     """把官方群标识转换成运行状态表中的稳定键。"""
     群号文本 = str(群号 or "").strip()
     if len(群号文本) <= 120:
@@ -118,17 +122,68 @@ def 获取群广告状态键(群号: Any) -> str:
     return "sha256:" + hashlib.sha256(群号文本.encode("utf-8")).hexdigest()
 
 
-def 群广告开关可持久化(配置: Any = None) -> bool:
+def 群开关可持久化(配置: Any = None) -> bool:
     try:
         return bool(已配置运行状态数据库(配置))
     except Exception:
         return False
 
 
+def 读取进群欢迎开关(配置: Any, 群号: Any) -> bool:
+    """没有设置时沿用原欢迎行为。读库异常交给调用方处理，不能把失败当作开启。"""
+    状态键 = 获取群开关状态键(群号)
+    if not 状态键:
+        raise ValueError("缺少群标识")
+    return 读取布尔运行状态值(配置, 进群欢迎命名空间, 状态键, True)
+
+
+def 写入进群欢迎开关(配置: Any, 群号: Any, 开启: bool) -> bool:
+    global 进群欢迎设置版本
+    状态键 = 获取群开关状态键(群号)
+    if not 状态键 or type(开启) is not bool or not 群开关可持久化(配置):
+        return False
+    try:
+        写入布尔运行状态值(配置, 进群欢迎命名空间, 状态键, 开启)
+    except Exception as exc:
+        logger.warning("进群欢迎开关写入失败：错误类型=%s", type(exc).__name__)
+        return False
+    finally:
+        # 连接中断时也可能已经提交，在途欢迎须按数据库中的实际状态复核。
+        进群欢迎设置版本 = object()
+    return True
+
+
+async def 处理进群欢迎指令(
+    event: AstrMessageEvent, 命令文本: str, 配置: Any = None
+) -> str | None:
+    if "欢迎" not in (命令文本 or ""):
+        return None
+    匹配 = 进群欢迎命令.fullmatch(re.sub(r"\s+", "", 命令文本))
+    if not 匹配 or not 是QQ官方机器人(event) or not 是群文件清理管理员(event, 配置):
+        return None
+    群号 = 获取群号(event)
+    if not 群号:
+        return "请在需要设置进群欢迎的 QQ 官方群聊中使用"
+    动作 = 匹配.group(1)
+    if not 群开关可持久化(配置):
+        return "数据库未配置，无法保存进群欢迎设置" if 动作 else "本群默认开启进群欢迎（数据库未配置）"
+    if 动作:
+        开启 = 动作.startswith("开")
+        if not await asyncio.to_thread(写入进群欢迎开关, 配置, 群号, 开启):
+            return "进群欢迎保存未确认，请发送「进群欢迎状态」核对"
+    else:
+        try:
+            开启 = await asyncio.to_thread(读取进群欢迎开关, 配置, 群号)
+        except Exception as exc:
+            logger.warning("进群欢迎开关查询失败：错误类型=%s", type(exc).__name__)
+            return "进群欢迎状态暂时无法读取，请稍后再试"
+    return f"本群已{'开启' if 开启 else '关闭'}进群欢迎"
+
+
 def 读取群广告开关(配置: Any, 群号: Any) -> bool:
     """读取指定 QQ 官方群的广告拦截状态；没有记录时默认关闭。"""
-    状态键 = 获取群广告状态键(群号)
-    if not 状态键 or not 群广告开关可持久化(配置):
+    状态键 = 获取群开关状态键(群号)
+    if not 状态键 or not 群开关可持久化(配置):
         return 广告开关状态默认值
     缓存键 = (共享业务缓存键(配置), 状态键)
     当前时间 = time.monotonic()
@@ -160,8 +215,8 @@ def 读取群广告开关(配置: Any, 群号: Any) -> bool:
 
 def 写入群广告开关(配置: Any, 群号: Any, 开启: bool) -> bool:
     """保存指定官方群的广告拦截状态，并立即更新当前进程缓存。"""
-    状态键 = 获取群广告状态键(群号)
-    if not 状态键 or not 群广告开关可持久化(配置):
+    状态键 = 获取群开关状态键(群号)
+    if not 状态键 or not 群开关可持久化(配置):
         return False
     try:
         写入布尔运行状态值(
@@ -206,11 +261,11 @@ async def 处理广告开关指令(
         return "广告开关只能在 QQ 官方群聊中使用"
     当前状态 = bool(await asyncio.to_thread(读取群广告开关, 配置, 群号))
     if 文本 in 广告状态命令:
-        if 群广告开关可持久化(配置):
+        if 群开关可持久化(配置):
             return f"本群广告拦截：{'已开启' if 当前状态 else '已关闭'}"
         return f"本群广告拦截：{'已开启' if 当前状态 else '已关闭'}（数据库未配置，状态不会保存）"
     目标状态 = bool(广告开关命令[文本])
-    if not 群广告开关可持久化(配置):
+    if not 群开关可持久化(配置):
         return "数据库未配置，广告开关无法保存"
     if not await asyncio.to_thread(写入群广告开关, 配置, 群号, 目标状态):
         return "广告开关保存失败，请稍后再试"

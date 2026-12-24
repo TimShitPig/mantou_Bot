@@ -379,7 +379,7 @@ async def 获取群设置(chat_id, appid="", 上下文=None):
         return 错误
     def 读取本地():
         配置 = 消息记录.当前插件配置
-        可保存 = 群管功能.群广告开关可持久化(配置)
+        可保存 = 群管功能.群开关可持久化(配置)
         群信息 = 消息记录.获取缓存的群信息(chat_id, appid)
         if 群信息.get("appid") not in (None, "", 通道[0]):
             return _错误("appid_mismatch", "群聊与机器人不匹配", 400)

@@ -23,7 +23,7 @@ _运行状态表锁 = globals().get("_运行状态表锁") or threading.Lock()
     "novel_pan_auth", "novel_pan_account_selection", "qq_reader_auth",
     "qidian_auth", "jinjiang_auth", "stv_auth", "zhihu_auth", "zlibrary_accounts",
     "admin_whitelist", "novel_pan_enabled", "novel_share_pan",
-    "novel_feature_switch", "msg_console_layout", "group_ad_protection",
+    "novel_feature_switch", "msg_console_layout", "group_ad_protection", "group_join_welcome",
 })
 _机器人状态快照缓存 = globals().get("_机器人状态快照缓存") or set()
 _机器人状态快照锁 = globals().get("_机器人状态快照锁") or threading.RLock()

@@ -6087,57 +6087,48 @@ async def _处理群信息刷新(request: web.Request) -> web.Response:
 
 
 async def _处理群广告开关(request: web.Request) -> web.Response:
-    """读取或修改单个 QQ 官方群的广告拦截状态。"""
+    from 功能文件.管理功能.群聊功能 import 群管功能
+
+    return await _处理本地群开关(request, "广告", 群管功能.读取群广告开关, 群管功能.写入群广告开关)
+
+
+async def _处理进群欢迎开关(request: web.Request) -> web.Response:
+    from 功能文件.管理功能.群聊功能 import 群管功能
+
+    return await _处理本地群开关(request, "进群欢迎", 群管功能.读取进群欢迎开关, 群管功能.写入进群欢迎开关)
+
+
+async def _处理本地群开关(
+    request: web.Request, 名称: str, 读取: Callable, 写入: Callable,
+) -> web.Response:
+    """本地群开关不依赖 QQ 在线群管权限，必须核验当前机器人下的已知群聊。"""
+    from 功能文件.管理功能.群聊功能 import 群管功能
+
     数据, 错误 = await _读取群设置请求(request, 要求已知=True)
     if 错误 is not None:
         return 错误
-    会话标识 = 数据["chat_id"]
+    if 数据["appid"] != request.get("机器人AppID"):
+        return _群设置错误(400, "群聊与机器人不匹配")
     操作 = 数据.get("action", "get")
     if not isinstance(操作, str) or 操作 not in {"get", "set"}:
-        return _群设置错误(400, "广告开关操作参数无效")
+        return _群设置错误(400, f"{名称}开关操作参数无效")
     try:
-        from 功能文件.管理功能.群聊功能 import 群管功能
-
+        配置 = _当前作用域配置()
+        可保存 = 群管功能.群开关可持久化(配置)
         if 操作 == "get":
-            开启 = await _控制台线程执行(
-                群管功能.读取群广告开关,
-                _当前作用域配置(),
-                会话标识,
-            )
-            return web.json_response(
-                {
-                    "ok": True,
-                    "enabled": bool(开启),
-                    "editable": bool(群管功能.群广告开关可持久化(_当前作用域配置())),
-                    "platform": "qq_official",
-                    **_群设置请求范围(数据),
-                },
-                headers={"Cache-Control": "no-store"},
-            )
-
-        原始状态 = 数据.get("enabled")
-        if not isinstance(原始状态, bool):
-            return _群设置错误(400, "广告开关参数无效")
-        if not 群管功能.群广告开关可持久化(_当前作用域配置()):
-            return _群设置错误(409, "数据库未配置，广告开关保存失败")
-        成功 = await _控制台线程执行(
-            群管功能.写入群广告开关,
-            _当前作用域配置(),
-            会话标识,
-            原始状态,
-        )
-        if not 成功:
-            return _群设置错误(409, "广告开关保存失败，请稍后再试")
-        return web.json_response(
-            {
-                "ok": True,
-                "enabled": bool(原始状态),
-                "editable": True,
-                "platform": "qq_official",
-                **_群设置请求范围(数据),
-            },
-            headers={"Cache-Control": "no-store"},
-        )
+            开启 = await _控制台线程执行(读取, 配置, 数据["chat_id"])
+        else:
+            开启 = 数据.get("enabled")
+            if not isinstance(开启, bool):
+                return _群设置错误(400, f"{名称}开关参数无效")
+            if not 可保存:
+                return _群设置错误(409, f"数据库未配置，{名称}开关无法保存")
+            if not await _控制台线程执行(写入, 配置, 数据["chat_id"], 开启):
+                return _群设置错误(409, f"{名称}开关保存未确认，请核对当前状态")
+        return _群设置响应({
+            "ok": True, "enabled": 开启, "editable": 可保存,
+            "platform": "qq_official", **_群设置请求范围(数据),
+        })
     except Exception as exc:
-        logger.warning("帮助控制台群广告开关失败：错误类型=%s", type(exc).__name__)
-        return _群设置错误(409, "广告开关暂时不可用")
+        logger.warning("帮助控制台%s开关失败：错误类型=%s", 名称, type(exc).__name__)
+        return _群设置错误(409, f"{名称}开关暂时不可用")

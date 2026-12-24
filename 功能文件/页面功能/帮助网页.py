@@ -199,6 +199,7 @@ def _注册路由(app: web.Application) -> None:
         ("post", "/api/message/group-blacklist", 后端._处理群黑名单查询),
         ("post", "/api/message/group-blacklist/update", 后端._处理群黑名单操作),
         ("post", "/api/message/group-ad", 后端._处理群广告开关),
+        ("post", "/api/message/group-welcome", 后端._处理进群欢迎开关),
         ("post", "/api/message/group-pan", 后端._处理群网盘选择),
     )
     for 方法, 路径, 处理器 in 路由:

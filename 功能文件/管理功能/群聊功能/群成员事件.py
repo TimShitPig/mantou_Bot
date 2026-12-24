@@ -486,7 +486,28 @@ async def 处理公开帮助入口(event: Any, 命令文本: str, 配置: Any = 
 async def _发送欢迎消息(
     event: Any, 成员openid: str, *, 被动事件ID: str | None = None,
 ) -> bool:
-    好友邀请链接 = await _获取好友邀请链接(event)
+    from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+    from 功能文件.管理功能.群聊功能 import 群管功能
+
+    群号 = 帮助功能.获取群openid同步(event).strip()
+    事件数据 = _提取群成员加入数据(event)
+    if not 群号 or (事件数据 is not None and str(事件数据.get("group_openid") or "").strip() != 群号):
+        return False
+    配置 = 消息记录.当前插件配置
+    版本 = 群管功能.进群欢迎设置版本
+    try:
+        if not await asyncio.to_thread(群管功能.读取进群欢迎开关, 配置, 群号):
+            return False
+        好友邀请链接 = await _获取好友邀请链接(event)
+        # 等待 QQ 返回期间可能已关闭欢迎。只在设置变更时复核，避免每次都读两次库。
+        if 版本 is not 群管功能.进群欢迎设置版本:
+            if not await asyncio.to_thread(群管功能.读取进群欢迎开关, 配置, 群号):
+                return False
+    except Exception as exc:
+        logger.warning("本次进群欢迎已跳过：错误类型=%s", type(exc).__name__)
+        return False
+    if 配置 is not 消息记录.当前插件配置 or 帮助功能.获取群openid同步(event).strip() != 群号:
+        return False
     文本 = "\n".join(
         [
             f"欢迎<@{成员openid}> 加入本群",
@@ -530,7 +551,6 @@ async def 处理群成员加入事件(event: Any) -> bool:
         )
         return True
 
-    发送成功 = await _发送欢迎消息(event, 成员)
-    if not 发送成功:
-        logger.warning("QQ官方群成员欢迎消息发送失败：group_openid=%s", 群号)
+    # 已关闭欢迎时仍消费入群事件。实际投递失败由 QQ 发送器记录。
+    await _发送欢迎消息(event, 成员)
     return True

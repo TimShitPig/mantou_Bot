@@ -68,6 +68,7 @@
               <dl class="commands">
                 <div><dt><code>禁言 @成员</code> <code>禁 @成员 1</code></dt><dd>按群聊权限禁言成员</dd></div>
                 <div><dt><code>解 @成员</code></dt><dd>解除指定成员的禁言</dd></div>
+                <div><dt><code>开启进群欢迎</code> <code>关闭进群欢迎</code> <code>进群欢迎状态</code></dt><dd>插件管理员可设置或查询本群自动欢迎，默认开启</dd></div>
                 <div><dt><span>数字撤回、卡片撤回、合并转发撤回</span></dt><dd>按现有撤回规则处理消息</dd></div>
               </dl>
             </article>

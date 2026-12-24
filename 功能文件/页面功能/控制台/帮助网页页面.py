@@ -280,7 +280,8 @@ from .帮助网页脚本 import 控制台脚本
                       <h4><span class="studio-item-art art-bot" aria-hidden="true"></span>群聊管理</h4>
                       <div class="mg-card">
                         <label class="msg-pan-account-control" id="msg-pan-account-wrap" hidden><span>网盘账号</span><select id="msg-pan-account-select" aria-label="选择当前群的网盘账号" disabled><option value="">读取中</option></select></label>
-                        <label class="mg-row" for="msg-group-ad-enabled">广告拦截<input id="msg-group-ad-enabled" type="checkbox" role="switch" disabled></label>
+                        <label class="mg-row" for="msg-group-ad-enabled">广告拦截<span id="msg-group-ad-hint"></span><input id="msg-group-ad-enabled" type="checkbox" role="switch" disabled></label>
+                        <label class="mg-row" for="msg-group-welcome-enabled">进群欢迎<span id="msg-group-welcome-hint"></span><input id="msg-group-welcome-enabled" type="checkbox" role="switch" disabled></label>
                         <button type="button" class="mg-row" data-group-page="mutes">禁言状态</button>
                         <button type="button" class="mg-row" data-group-page="blacklist">群黑名单</button>
                         <button type="button" class="mg-row" data-group-page="permissions">机器人权限</button>

@@ -10620,6 +10620,7 @@
 
       // 群设置只使用打开时捕获的目标；切群、翻页和迟到响应不能改变写入目标。
       const groupSettingsState = {session:null, generation:0, mutating:false, announcementSession:null};
+      const groupSwitches = {ad:'广告拦截', welcome:'进群欢迎'};
       const groupSettingsPage = () => ({rows:[], nextCursor:'', selected:new Set(), loading:false, loaded:false, available:true});
       const captureGroupTarget = () => {
         const chatId = String(msgState.chatId || '').trim();
@@ -10789,7 +10790,9 @@
         syncGroupMemberControls(session, manageable, busy);
         syncGroupApprovalControls(session, manageable, busy);
         $('msg-remark').disabled = busy;
-        $('msg-group-ad-enabled').disabled = busy || session.ad?.editable !== true;
+        for (const key of Object.keys(groupSwitches)) {
+          $('msg-group-' + key + '-enabled').disabled = busy || session.switches[key]?.editable !== true;
+        }
         $('msg-remark-modal').querySelectorAll('input,button').forEach((node) => { node.disabled = busy; });
         {
           const kind = 'blacklist', page = session.blacklist;
@@ -11370,7 +11373,9 @@
         if (kind === 'approval') void loadGroupApproval(session);
         if (kind === 'home') {
           if (!session.announces.loaded && !session.announces.error) void loadGroupAnnouncements(session);
-          if (!session.ad && !session.adLoading) void loadGroupSettingsAd(session);
+          for (const key of Object.keys(groupSwitches)) {
+            if (!session.switches[key]) void loadGroupSwitch(session, key);
+          }
           if (!msgState.panSelectionData && !msgState.panSelectionLoading && !msgState.panSelectionSaving) void loadMsgPanSelection();
           renderGroupHome(session);
         }
@@ -11387,7 +11392,7 @@
         const current = msgChatIndex.get(msgScopeKey('group', target.chat_id, target.appid));
         const session = {target, returnFocus:msgFocusReturnTarget(), generation:++groupSettingsState.generation, name:current?.remark || current?.group_name || current?.nickname || target.chat_id, settings:null, profile:{}, profileRevision:0, profileUpdatedAt:0, tab:'', detailRequest:0,
           groupName:current?.group_name, initialRemark:current?.remark, memberCount:msgKnownGroupMemberCount(current?.member_num,current?.group_member_num),
-          announces:groupAnnouncementPage(),
+          switches:{}, announces:groupAnnouncementPage(),
           members:{...groupSettingsPage(),cursors:new Set(),picking:false,keyword:''}, blacklist:{...groupSettingsPage(),cursors:[''],index:0}};
         groupSettingsState.session = session;
         $('msg-group-settings').hidden = false;
@@ -11397,7 +11402,10 @@
         renderGroupSettingsProfile(session, current || {});
         if (msgState.historyData?.group_info) renderGroupSettingsProfile(session, msgState.historyData.group_info);
         groupSettingsMessage('home');
-        $('msg-group-ad-enabled').checked = false;
+        for (const key of Object.keys(groupSwitches)) {
+          $('msg-group-' + key + '-enabled').checked = false;
+          $('msg-group-' + key + '-hint').textContent = '';
+        }
         $('msg-group-remove-blacklist').checked = false;
         $('msg-group-blacklist-openid').value = '';
         ['members','blacklist'].forEach((kind) => groupSettingsMessage(kind));
@@ -11432,37 +11440,65 @@
           if (groupSettingsCurrent(session)) groupSettingsControls();
         }
       };
-      // 同一群标识共用广告开关，实际撤回仍校验当前机器人的权限。
-      const loadGroupSettingsAd = async (session) => {
-        session.adLoading = true;
-        const input = $('msg-group-ad-enabled');
-        input.title = '正在读取广告拦截设置';
+      // 同一群标识的本地设置由各机器人共用，读取失败时不能用其他群的状态填充。
+      const groupSwitchRequest = async (session, key, action, enabled) => {
+        const data = await groupSettingsRequest(session, 'message/group-' + key, {action, enabled});
+        if (data.chat_id !== session.target.chat_id || data.chat_type !== 'group' || data.appid !== session.target.appid
+          || typeof data.enabled !== 'boolean' || typeof data.editable !== 'boolean'
+          || (action === 'set' && data.enabled !== enabled)) throw new Error('开关状态未确认，请重新打开群聊设置');
+        return data;
+      };
+      const loadGroupSwitch = async (session, key) => {
+        const input = $('msg-group-' + key + '-enabled');
+        const hint = $('msg-group-' + key + '-hint');
+        const name = groupSwitches[key];
+        session.switches[key] = {loading:true};
+        input.disabled = true;
+        input.title = '正在读取' + name + '设置';
+        hint.textContent = '读取中';
         try {
-          const data = await groupSettingsRequest(session, 'message/group-ad', {action:'get'});
+          const data = await groupSwitchRequest(session, key, 'get');
           if (!groupSettingsCurrent(session)) return;
-          session.ad = data;
-          input.checked = data.enabled === true;
-          input.title = data.editable ? '所有机器人共用本群的广告开关' : '数据库未配置，无法保存广告拦截设置';
+          session.switches[key] = data;
+          input.checked = data.enabled;
+          hint.textContent = data.editable ? '' : '需配置数据库';
+          input.title = data.editable ? '所有机器人共用本群的' + name + '设置' : '数据库未配置，无法保存' + name + '设置';
         } catch (error) {
           if (!groupSettingsCurrent(session)) return;
-          input.title = '广告拦截设置读取失败，请重新打开群聊设置';
+          delete session.switches[key];
+          hint.textContent = '读取失败';
+          input.title = name + '设置读取失败，请重新打开群聊设置';
           if (error.status === 401) showAuthError(error);
         } finally {
-          session.adLoading = false;
           if (groupSettingsCurrent(session)) groupSettingsControls();
         }
       };
-      const saveGroupSettingsAd = async () => {
+      const saveGroupSwitch = async (key) => {
         const session = groupSettingsState.session;
-        if (!session || $('msg-group-ad-enabled').disabled) return;
-        const enabled = $('msg-group-ad-enabled').checked;
+        const input = $('msg-group-' + key + '-enabled');
+        if (!groupSettingsCurrent(session) || input.disabled || !session.switches[key]?.editable) return;
+        const enabled = input.checked;
+        const previous = session.switches[key].enabled;
         await mutateGroupSettings(session, 'home', async () => {
           try {
-            const data = await groupSettingsRequest(session, 'message/group-ad', {action:'set', enabled});
+            const data = await groupSwitchRequest(session, key, 'set', enabled);
             if (!groupSettingsCurrent(session)) return;
-            session.ad = data;
-            groupSettingsMessage('home', enabled ? '本群广告拦截已开启' : '本群广告拦截已关闭');
-          } finally { if (groupSettingsCurrent(session)) $('msg-group-ad-enabled').checked = Boolean(session.ad?.enabled); }
+            session.switches[key] = data;
+            groupSettingsMessage('home', '本群已' + (enabled ? '开启' : '关闭') + groupSwitches[key]);
+          } catch (error) {
+            if (!groupSettingsCurrent(session)) return;
+            input.checked = previous;
+            // 写入结果未知时只读复核，不重复提交。
+            if (error.status !== 401 && error.requestStarted !== false) {
+              await loadGroupSwitch(session, key);
+              if (!groupSettingsCurrent(session)) return;
+              if (session.switches[key]?.enabled === enabled) {
+                groupSettingsMessage('home', '已核对，本群' + groupSwitches[key] + (enabled ? '已开启' : '已关闭'));
+                return;
+              }
+            }
+            throw error;
+          }
         });
       };
       const showGroupMemberInfo = async (id, source = null) => {
@@ -11701,7 +11737,9 @@
         $('msg-group-announces-refresh').addEventListener('click', () => void loadGroupAnnouncements(groupSettingsState.announcementSession, false, true));
         $('msg-group-announces-more').addEventListener('click', () => void loadGroupAnnouncements(groupSettingsState.announcementSession, true));
         $('msg-group-mutes-refresh').addEventListener('click', () => { const session = groupSettingsState.session; if (groupSettingsCurrent(session) && !groupSettingsState.mutating) void loadMuteStates(true, session); });
-        $('msg-group-ad-enabled').addEventListener('change', saveGroupSettingsAd);
+        for (const key of Object.keys(groupSwitches)) {
+          $('msg-group-' + key + '-enabled').addEventListener('change', () => saveGroupSwitch(key));
+        }
         $('msg-group-members-remove').addEventListener('click', removeGroupSettingsMembers);
         $('msg-group-blacklist-add').addEventListener('click', () => updateGroupSettingsBlacklist('add'));
         $('msg-group-blacklist-remove').addEventListener('click', () => updateGroupSettingsBlacklist('del'));
