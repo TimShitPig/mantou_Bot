@@ -183,11 +183,7 @@ class 消息状态表:
                 行 = self._连接.execute("SELECT v,extra FROM entries WHERE k=?", (摘要,)).fetchone()
         except Exception as 异常:
             # 缓存介质故障时仍允许消息接收，暂停转存，不删除旧文件或重建空表。
-            现在 = time.monotonic()
-            self._重试时间 = 现在 + 60
-            if 现在 >= self._读错误提示时间:
-                self._读错误提示时间 = 现在 + 60
-                日志.warning("消息临时状态读取失败：错误类型=%s", type(异常).__name__)
+            self._记录读错误(异常)
             行 = None
         with self._锁:
             if 索引 in self.热点:
@@ -198,6 +194,50 @@ class 消息状态表:
             if isinstance(键, bytes):
                 return 值 if 附加 is None else (值, 附加)
             return 值 if self._代次(索引) == 附加 else 0
+
+    def 批量读取未读(self, 键列表):
+        """面向列表的分块查询。未命中不返回条目，显式清零仍返回 0。"""
+        结果 = {}
+        库 = self.数据库键
+        for 偏移 in range(0, len(键列表), 128):
+            块 = 键列表[偏移:偏移 + 128]
+            待查 = {}
+            with self._锁:
+                for 键 in 块:
+                    索引 = (库, 键)
+                    if 索引 in self.热点:
+                        self.热点.move_to_end(索引)
+                        结果[键] = self.热点[索引]
+                    elif self._索引 is not None:
+                        摘要 = self._摘要(索引)
+                        位 = int.from_bytes(摘要[:3], "big") >> 4
+                        if self._索引[位 >> 3] & (1 << (位 & 7)):
+                            待查[摘要] = 索引
+            if not 待查:
+                continue
+            占位 = ",".join("?" for _ in 待查)
+            try:
+                with self._文件锁:
+                    行 = self._连接.execute(
+                        f"SELECT k,v,extra FROM entries WHERE k IN ({占位})", tuple(待查),
+                    ).fetchall()
+            except Exception as 异常:
+                self._记录读错误(异常)
+                continue
+            # 转存期间可能收到了新消息或已读确认。内存新值优先，整群清理后旧代次归零。
+            with self._锁:
+                for 摘要, 值, 代次 in 行:
+                    索引 = 待查[摘要]
+                    当前代次 = self._代次(索引) if self._清理代次 else 0
+                    结果[索引[1]] = self.热点.get(索引, 值 if 代次 == 当前代次 else 0)
+        return 结果
+
+    def _记录读错误(self, 异常):
+        现在 = time.monotonic()
+        self._重试时间 = 现在 + 60
+        if 现在 >= self._读错误提示时间:
+            self._读错误提示时间 = 现在 + 60
+            日志.warning("消息临时状态读取失败：错误类型=%s", type(异常).__name__)
 
     def 清除历史未读(self, 边界, 活跃会话):
         应用 = 边界["appid"]

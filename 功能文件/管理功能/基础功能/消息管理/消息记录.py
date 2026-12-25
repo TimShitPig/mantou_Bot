@@ -26,6 +26,7 @@ from typing import Any
 from urllib.parse import quote as _网址编码
 from urllib.parse import urlsplit as _解析网址
 
+from 功能文件.管理功能.基础功能.消息管理 import 实时事件
 from 功能文件.管理功能.基础功能.消息管理.消息状态缓存 import 接管状态表
 
 try:
@@ -194,8 +195,8 @@ _消息接收队列: asyncio.Queue[tuple[Any, Any, str]] = (
 _消息接收任务: asyncio.Task[Any] | None = globals().get("_消息接收任务")
 _消息接收入队 = globals().get("_消息接收入队", True)
 _消息接收溢出数 = int(globals().get("_消息接收溢出数", 0) or 0)
-_消息事件订阅: dict[asyncio.Queue[Any], asyncio.AbstractEventLoop] = globals().get("_消息事件订阅") or {}
-_消息事件队列上限 = 512
+# 首次升级前的未分区订阅由旧 HTTP 服务停止流程注销，不再接收新事件。
+globals().pop("_消息事件订阅", None)
 成员资料缓存: dict[str, dict[str, dict[str, Any]]] = globals().get("成员资料缓存") or {}
 成员资料每会话上限 = 2000
 成员资料总上限 = 20000
@@ -1563,7 +1564,7 @@ def _读取持久化未读数(会话标识: str) -> int:
         return 0
 
 
-def _读取全部持久化未读数(限定键: tuple[str, ...] | None = None) -> dict[str, int]:
+def _读取全部持久化未读数(限定键: tuple[str, ...] | None = None, *, appid: str = "") -> dict[str, int]:
     """分页仅批量读取入选的键，全量刷新仍只查一次命名空间。"""
     try:
         from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
@@ -1580,7 +1581,9 @@ def _读取全部持久化未读数(限定键: tuple[str, ...] | None = None) ->
             记录 = 批量读取运行状态值(当前插件配置, 查询项)
             原始 = {键: 记录.get((未读状态命名空间, 键), "0") for 键 in 限定键}
         else:
-            原始 = 读取运行状态命名空间(当前插件配置, 未读状态命名空间) or {}
+            # 作用域键为紧凑 JSON 数组，完整第一段可直接限定机器人，避免加载其他账号全部未读。
+            前缀 = "[" + json.encoder.encode_basestring(appid) + "," if appid else ""
+            原始 = 读取运行状态命名空间(当前插件配置, 未读状态命名空间, 键前缀=前缀) or {}
         结果 = {
             str(会话): max(0, int(值 or 0))
             for 会话, 值 in 原始.items()
@@ -2212,25 +2215,7 @@ async def 准备清理聊天记录(
 
 
 def _推送聊天记录清理事件(数据: dict[str, Any]) -> None:
-    载荷 = {"type": "history_cleared", "data": 数据}
-    for 队列, 循环 in list(_消息事件订阅.items()):
-        if 循环.is_closed():
-            _消息事件订阅.pop(队列, None)
-            continue
-        def 投递(目标: asyncio.Queue[Any] = 队列) -> None:
-            if 目标.full():
-                try:
-                    目标.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
-            try:
-                目标.put_nowait(载荷)
-            except asyncio.QueueFull:
-                pass
-        if 循环 is asyncio.get_running_loop():
-            投递()
-        else:
-            循环.call_soon_threadsafe(投递)
+    _投递网页消息事件({"type": "history_cleared", "data": 数据})
 
 
 async def 执行清理聊天记录(准备结果: dict[str, Any]) -> dict[str, Any]:
@@ -2347,20 +2332,57 @@ def _持久化未读数(会话标识: str, 未读数: int) -> None:
     _排队消息持久化("unread", (会话标识, 值))
 
 
-def 订阅消息事件() -> asyncio.Queue[Any] | None:
-    """注册网页实时消息订阅；队列有界，慢客户端只丢弃最旧事件。"""
-    try:
-        循环 = asyncio.get_running_loop()
-        队列: asyncio.Queue[Any] = asyncio.Queue(maxsize=_消息事件队列上限)
-        _消息事件订阅[队列] = 循环
-        return 队列
-    except RuntimeError:
-        return None
+# 只有字段完整来自同一个普通字典时，才能凭当前分类确认连接输入没变。
+# 出现旧根字段或中文兼容分类时，直接走原配置解析，不能借用其他来源的缓存。
+_兼容数据库字段 = frozenset({
+    "数据库配置", "database_host", "database_port", "database_name", "database_user",
+    "database_password", "database_ssl_mode", "database_ssl_ca", "database_connect_timeout",
+    "user_activation_database_host", "user_activation_database_port", "user_activation_database_name",
+    "user_activation_database_user", "user_activation_database_password",
+})
+_实时库快照: tuple[dict[str, Any], str] | None = None
 
 
-def 取消消息事件订阅(队列: asyncio.Queue[Any] | None) -> None:
-    if 队列 is not None:
-        _消息事件订阅.pop(队列, None)
+def _实时消息数据库键() -> str:
+    global _实时库快照
+    配置 = 当前插件配置
+    if _消息存储 is None:
+        return ""
+    分类 = 配置.get("database_settings") if isinstance(配置, dict) else None
+    快照 = None
+    if type(分类) is dict and _兼容数据库字段.isdisjoint(配置):
+        已有 = _实时库快照
+        if (已有 is not None and 已有[0] == 分类
+                and all(type(值) is type(已有[0][键]) for 键, 值 in 分类.items())):
+            return 已有[1]
+        快照 = 分类.copy()
+        配置 = {"database_settings": 快照}
+
+    from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 已配置运行状态数据库
+
+    标识 = _消息存储.获取数据库初始化键(配置) if 已配置运行状态数据库(配置) else ""
+    if 快照 is not None and all(type(值) in (str, int, type(None)) for 值 in 快照.values()):
+        _实时库快照 = 快照, 标识
+    else:
+        _实时库快照 = None
+    return 标识
+
+
+def 订阅仍在当前库(队列: 实时事件.订阅队列, appid: str) -> bool:
+    return 队列.键 == (_实时消息数据库键(), appid)
+
+
+def 订阅消息事件(appid: str) -> 实时事件.订阅队列 | None:
+    return 实时事件.订阅(_实时消息数据库键(), appid)
+
+
+def 取消消息事件订阅(队列: 实时事件.订阅队列 | None) -> None:
+    # 热升级前建立的普通 asyncio.Queue 由旧连接清理，无需转入新订阅表。
+    global _实时库快照
+    if 队列 is not None and hasattr(队列, "键"):
+        实时事件.取消订阅(队列)
+        if not 实时事件.有订阅():
+            _实时库快照 = None
 
 
 def _规范QQ群成员角色(值: Any) -> str:
@@ -2471,7 +2493,7 @@ def _群成员状态资料(数据库键: str, 会话标识: str, 成员标识: s
 
 
 def _推送群成员状态(数据库键: str, 会话标识: str, 成员标识: str, appid: str) -> None:
-    if not _消息事件订阅 or _群成员状态上下文()[1] != 数据库键:
+    if not 实时事件.有订阅(appid) or _群成员状态上下文()[1] != 数据库键:
         return
     资料 = _群成员状态资料(数据库键, 会话标识, 成员标识, appid)
     if 资料:
@@ -2757,45 +2779,35 @@ def _消息事件载荷(记录: dict[str, Any], 会话: dict[str, Any]) -> dict[
     }
 
 
+def _消息订阅目标(appid: str) -> tuple[实时事件.订阅队列, ...]:
+    appid = str(appid or "").strip()
+    if not 实时事件.有订阅(appid):
+        return ()
+    try:
+        return 实时事件.取订阅(_实时消息数据库键(), appid)
+    except Exception as exc:
+        # 连接配置切换期间没有可核实的库身份，不能影响 QQ 收消息或发往旧订阅。
+        logger.debug("本次实时消息跳过：错误类型=%s", type(exc).__name__)
+        return ()
+
+
 def _推送消息事件(记录: dict[str, Any], 会话: dict[str, Any]) -> None:
-    """把已进入内存的消息放入网页队列，不等待网络或数据库。"""
-    if _消息事件订阅:
-        _投递网页消息事件({"type": "message", "data": _消息事件载荷(记录, 会话)})
+    """只在本库、本机器人有订阅时构造预览及媒体，禁止无关事件挤掉当前机器人消息。"""
+    目标 = _消息订阅目标(记录.get("appid") or 会话.get("appid") or "")
+    if 目标:
+        实时事件.分发(目标, {"type": "message", "data": _消息事件载荷(记录, 会话)})
 
 
 def _投递网页消息事件(载荷: dict[str, Any]) -> None:
-    def 投递(队列: asyncio.Queue[Any]) -> None:
-        try:
-            队列.put_nowait(载荷)
-        except asyncio.QueueFull:
-            try:
-                队列.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
-            try:
-                队列.put_nowait(载荷)
-            except asyncio.QueueFull:
-                pass
-
-    try:
-        当前循环 = asyncio.get_running_loop()
-    except RuntimeError:
-        当前循环 = None
-    for 队列, 循环 in list(_消息事件订阅.items()):
-        if 当前循环 is 循环:
-            投递(队列)
-        elif 循环.is_closed():
-            _消息事件订阅.pop(队列, None)
-        else:
-            try:
-                循环.call_soon_threadsafe(投递, 队列)
-            except RuntimeError:
-                _消息事件订阅.pop(队列, None)
+    目标 = _消息订阅目标(载荷["data"].get("appid") or "")
+    if 目标:
+        实时事件.分发(目标, 载荷)
 
 
 def _推送群状态事件(会话标识: str, 状态: str, appid: str = "") -> None:
     """把群成员状态变化实时推送到网页，避免等待下一次列表轮询。"""
-    if not _消息事件订阅:
+    目标 = _消息订阅目标(appid)
+    if not 目标:
         return
     记录 = _读取群机器人状态(会话标识, appid)
     载荷 = {
@@ -2813,33 +2825,7 @@ def _推送群状态事件(会话标识: str, 状态: str, appid: str = "") -> N
         },
     }
 
-    def 投递(队列: asyncio.Queue[Any]) -> None:
-        try:
-            队列.put_nowait(载荷)
-        except asyncio.QueueFull:
-            try:
-                队列.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
-            try:
-                队列.put_nowait(载荷)
-            except asyncio.QueueFull:
-                pass
-
-    try:
-        当前循环 = asyncio.get_running_loop()
-    except RuntimeError:
-        当前循环 = None
-    for 队列, 循环 in list(_消息事件订阅.items()):
-        if 当前循环 is 循环:
-            投递(队列)
-        elif 循环.is_closed():
-            _消息事件订阅.pop(队列, None)
-        else:
-            try:
-                循环.call_soon_threadsafe(投递, 队列)
-            except RuntimeError:
-                _消息事件订阅.pop(队列, None)
+    实时事件.分发(目标, 载荷)
 
 
 def _规范群成员人数(值: Any) -> int | None:
@@ -2859,9 +2845,12 @@ def _规范群成员人数(值: Any) -> int | None:
 
 def _推送群人数事件(会话标识: str, 成员数: int | None, appid: str = "") -> None:
     """把群人数变化实时推送到当前消息记录页面。"""
-    if not _消息事件订阅:
+    if not 实时事件.有订阅():
         return
     appid = _获取群信息appid(会话标识, appid)
+    目标 = _消息订阅目标(appid)
+    if not 目标:
+        return
     信息 = _读取群作用域信息(会话标识, appid)
     载荷 = {
         "type": "group_info",
@@ -2876,33 +2865,7 @@ def _推送群人数事件(会话标识: str, 成员数: int | None, appid: str 
         },
     }
 
-    def 投递(队列: asyncio.Queue[Any]) -> None:
-        try:
-            队列.put_nowait(载荷)
-        except asyncio.QueueFull:
-            try:
-                队列.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
-            try:
-                队列.put_nowait(载荷)
-            except asyncio.QueueFull:
-                pass
-
-    try:
-        当前循环 = asyncio.get_running_loop()
-    except RuntimeError:
-        当前循环 = None
-    for 队列, 循环 in list(_消息事件订阅.items()):
-        if 当前循环 is 循环:
-            投递(队列)
-        elif 循环.is_closed():
-            _消息事件订阅.pop(队列, None)
-        else:
-            try:
-                循环.call_soon_threadsafe(投递, 队列)
-            except RuntimeError:
-                _消息事件订阅.pop(队列, None)
+    实时事件.分发(目标, 载荷)
 
 
 def _序列化原始消息(消息: Any, 最长: int = 0) -> str:
@@ -3001,7 +2964,7 @@ def _安全键盘跳转地址(地址: Any) -> str:
             or 解析.password is not None
         ):
             return ""
-        解析.port
+        _ = 解析.port  # 同时验证端口格式和取值范围。
     except (TypeError, ValueError):
         return ""
     return 值
@@ -5484,7 +5447,7 @@ async def _准备图床本地来源(来源: Any) -> dict[int, dict[str, Any]]:
             原路径 = Path(项["path"])
             新路径 = 文件缓存.创建临时缓存文件("mantou-imgbed-", 原路径.suffix[:12])
             文件缓存.标记临时缓存正在使用(新路径)
-            def 复制() -> int:
+            def 复制(原路径=原路径, 新路径=新路径) -> int:
                 已读 = 0
                 with 原路径.open("rb") as 输入, 新路径.open("wb") as 输出:
                     while True:
@@ -6678,15 +6641,6 @@ async def 获取机器人资料列表(*, 仅缓存: bool = False) -> list[dict[s
     return list(await asyncio.gather(*(读取一项(appid) for appid in appids)))
 
 
-def 获取最近消息ID(平台实例: Any, 会话标识: str) -> str:
-    if 平台实例 is None:
-        return ""
-    缓存 = _读取字段(平台实例, "_session_last_message_id", {})
-    if not isinstance(缓存, dict):
-        return ""
-    return str(缓存.get(会话标识) or "").strip()
-
-
 def 获取本地最近消息ID(会话标识: str, 类型: str = "group", appid: str = "") -> str:
     """从进程内消息缓存找最近一条收到的消息 ID 作为被动发送 msg_id 兜底。"""
     try:
@@ -6717,15 +6671,6 @@ def 获取本地最近消息时效(会话标识: str, 类型: str = "group", app
     except Exception:
         pass
     return 0
-
-
-def 获取会话场景(平台实例: Any, 会话标识: str) -> str:
-    if 平台实例 is None:
-        return ""
-    缓存 = _读取字段(平台实例, "_session_scene", {})
-    if not isinstance(缓存, dict):
-        return ""
-    return str(缓存.get(会话标识) or "").strip()
 
 
 # ---------------------------------------------------------------------------
@@ -8909,17 +8854,25 @@ def 群机器人是否管理员(会话标识: str, appid: str = "") -> bool:
     群信息 = _读取群作用域信息(会话标识, appid)
     if "is_admin" in 群信息:
         return bool(群信息.get("is_admin"))
+    return _群管理展示值(会话标识, appid, {})
+
+
+def _群管理展示值(会话标识: str, appid: str, 本次客户端: dict[str, Any]) -> bool:
+    """仅供页面展示。一次列表生成中每个 AppID 只枚举一次平台，权限仍逐群核对。"""
+    if not appid:
+        return False
     try:
+        if appid not in 本次客户端:
+            平台 = 获取QQ官方平台(appid=appid)
+            本次客户端[appid] = _读取字段(平台, "client")
+        bot = 本次客户端[appid]
+        if bot is None or _平台实例appid(bot) != appid:
+            return False
         from 功能文件.管理功能.群聊功能 import 群管功能
-        平台 = 获取QQ官方平台(appid=appid) if appid else None
-        bot = _读取字段(平台, "client")
-        if bot is not None and _平台实例appid(bot) == appid:
-            缓存 = getattr(群管功能, "QQ官方机器人权限缓存", {}).get((id(bot), 会话标识))
-            if 缓存 and time.monotonic() - 缓存[0] < 群管功能.QQ官方机器人权限缓存秒数:
-                return bool(缓存[1])
+        缓存 = 群管功能.QQ官方机器人权限缓存.get((id(bot), 会话标识))
+        return bool(缓存 and time.monotonic() - 缓存[0] < 群管功能.QQ官方机器人权限缓存秒数 and 缓存[1])
     except Exception:
-        pass
-    return False
+        return False
 
 
 def 获取缓存的群信息(会话标识: str, appid: str = "") -> dict[str, Any]:
@@ -9577,10 +9530,12 @@ def _数据库聚合聊天项(
                 摘要表 = 读取摘要([值[0] for 值 in 预览范围.values() if 值[0] > 0])
         except Exception as 异常:
             logger.debug("消息记录作用域摘要读取失败：错误类型=%s", type(异常).__name__)
-    限定键 = None
-    if len(候选) <= 100:
-        限定键 = tuple(项["_scope"] for 项 in 候选)
-    未读表 = _读取全部持久化未读数(限定键)
+    作用域列表 = tuple(项["_scope"] for 项 in 候选)
+    未读表 = _读取全部持久化未读数(
+        作用域列表 if len(候选) <= 100 else None, appid=appid or "",
+    )
+    本地未读 = _未读待写.批量读取未读(作用域列表)
+    本次客户端: dict[str, Any] = {}
     聊天项 = []
     for 项 in 候选:
         应用, 类型, 标识 = 项["appid"], 项["chat_type"], 项["chat_id"]
@@ -9600,7 +9555,7 @@ def _数据库聚合聊天项(
         if 类型 == "group":
             名称 = 备注 or str(信息.get("group_name") or 标识)
             头像 = _会话列表头像(标识, 类型, 最后, 信息)
-            是管理员 = bool(信息["is_admin"]) if "is_admin" in 信息 else 群机器人是否管理员(标识, 应用)
+            是管理员 = bool(信息["is_admin"]) if "is_admin" in 信息 else _群管理展示值(标识, 应用, 本次客户端)
         else:
             # 热点会话直接复用同一对象，避免联系人资料将同一组消息扫描两遍。
             联系人会话 = 会话 if 会话.get("messages") else {
@@ -9614,7 +9569,7 @@ def _数据库聚合聊天项(
         )):
             continue
         作用域键 = 项.pop("_scope")
-        未读 = _未读待写.get(作用域键, max(int(会话.get("unread") or 0), int(未读表.get(作用域键) or 0)))
+        未读 = 本地未读.get(作用域键, max(int(会话.get("unread") or 0), int(未读表.get(作用域键) or 0)))
         正文 = 最后["_preview_text"] if "_preview_text" in 最后 else _消息列表摘要(最后)
         最后预览 = _替换消息提及名称(正文, 最后, 标识)
         聊天项.append({**项, "nickname": 名称,
@@ -10286,13 +10241,13 @@ async def _上传媒体(
     远程 = str(文件URL or "").strip()
     默认文件名 = {1: "image.png", 2: "video.mp4", 3: "audio.silk", 4: "attachment.bin"}[文件类型]
     文件名 = str(文件名 or "").strip()
-    if 地址:
+    if 地址 and not 文件名:
         文件名 = Path(地址).name
     文件名 = re.sub(r"[\x00-\x1f\x7f\\/]", "_", 文件名)[:160].strip() or 默认文件名
 
-    if 文件字节 is None and 地址 and Path(地址).is_file():
+    if 文件字节 is None and 地址:
         try:
-            文件大小 = await _等待媒体文件线程(lambda: Path(地址).stat().st_size)
+            文件大小, _ = await _等待媒体文件线程(_核对媒体文件, Path(地址))
             if 文件大小 <= 0:
                 return ""
             if 文件大小 > 10 * 1024 * 1024:
@@ -10385,6 +10340,15 @@ async def _上传媒体单请求(
     if isinstance(结果, dict):
         return str(结果.get("file_info") or "")
     return ""
+
+
+def _核对媒体文件(路径: Path) -> tuple[int, str]:
+    import stat
+
+    状态 = 路径.stat()
+    if not stat.S_ISREG(状态.st_mode):
+        return 0, ""
+    return 状态.st_size, str(路径.absolute())
 
 
 async def _等待媒体文件线程(函数: Any, *参数: Any) -> Any:
@@ -10723,8 +10687,6 @@ async def 发送消息(
         内容 = _规范全体成员提及(内容)
         图片前文本 = _规范全体成员提及(图片前文本)
         图片后文本 = _规范全体成员提及(图片后文本)
-    最近消息ID = 消息ID or 获取最近消息ID(平台实例, 会话标识) or 获取本地最近消息ID(会话标识, 会话类型, appid)
-    场景 = 获取会话场景(平台实例, 会话标识)
     # QQ 官方被动消息 msg_id 2 分钟时效：优先用近期收到的消息 ID 被动发送
     本地最近时间 = 获取本地最近消息时效(会话标识, 会话类型, appid)
     近期消息ID = ""
@@ -10779,12 +10741,11 @@ async def 发送消息(
     if 图片路径:
         图片路径值 = Path(str(图片路径).strip())
         try:
-            文件大小 = 图片路径值.stat().st_size
+            文件大小, 图片路径来源 = await _等待媒体文件线程(_核对媒体文件, 图片路径值)
         except OSError:
             return {"ok": False, "message": "图片数据无效"}
-        if 文件大小 <= 0 or not 图片路径值.is_file():
+        if 文件大小 <= 0:
             return {"ok": False, "message": "图片数据无效"}
-        图片路径来源 = str(图片路径值.absolute())
         图片文件名 = 图片文件名 or 图片路径值.name or "image.png"
     if not 图片文件名:
         图片文件名 = "image.png"

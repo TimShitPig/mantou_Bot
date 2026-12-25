@@ -11,7 +11,7 @@ from typing import Any
 from astrbot.api import logger
 
 from 功能文件.管理功能.基础功能.QQ官方 import QQ官方频率限制, QQ官方交互桥
-from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
+from 功能文件.管理功能.基础功能.数据存储 import 文件缓存, 运行状态数据库
 from 功能文件.管理功能.基础功能.插件运行 import 权限工具, 机器人作用域
 from 功能文件.管理功能.基础功能.消息管理 import 消息日志防护, 消息记录
 from 功能文件.管理功能.基础功能.媒体归档 import 图床媒体归档
@@ -347,6 +347,8 @@ async def _完成停止插件(句柄: dict[str, Any]) -> None:
         finally:
             _记录耗时(阶段, 起时)
     await _停止("platform_executors", 平台隔离执行.关闭全部平台执行器)
+    # 网页之后停止的消息冲刷及平台任务也可能借用只读连接，退出前再回收最后一批。
+    运行状态数据库.关闭消息查询连接()
     QQ官方频率限制.停止QQ官方限流(句柄.get("qq_rate"))
     消息日志防护.移除消息日志过滤器(句柄.get("log_filter"))
     if _当前句柄 is 句柄:

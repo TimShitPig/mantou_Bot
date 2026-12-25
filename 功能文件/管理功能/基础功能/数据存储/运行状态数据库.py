@@ -8,7 +8,7 @@ import ipaddress
 import re
 import socket
 import ssl
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlsplit
 from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取当前机器人AppID
@@ -59,7 +59,7 @@ def _初始化共享状态(游标, 表名, 来源, 原始, 新空间):
     )
 
 
-def _机器人状态命名空间(配置: Any, 命名空间: str) -> str:
+def _机器人状态命名空间(配置: Any, 命名空间: str, *, 只读: bool = False) -> str:
     原始 = str(命名空间)
     if 原始 not in 共享业务状态命名空间:
         return 原始
@@ -71,6 +71,9 @@ def _机器人状态命名空间(配置: Any, 命名空间: str) -> str:
     缓存键 = (*_配置缓存键(数据库配置, 表名), 新空间)
     if 缓存键 in _机器人状态快照缓存:
         return 新空间
+    批次 = getattr(_查询线程, "批次", None)
+    if 只读 and 批次 and 批次.get(缓存键[:-1], False) is None:
+        raise 数据库连接错误("network")
     with _机器人状态快照锁:
         if 缓存键 in _机器人状态快照缓存:
             return 新空间
@@ -98,14 +101,14 @@ def _配置缓存键(数据库配置: dict[str, Any], 表名: str) -> tuple[int,
     return _运行状态表结构版本, hashlib.sha256(配置文本.encode("utf-8")).hexdigest()
 
 
-# 仅供控制台会话列表和历史中的独立 SELECT。批次不越过工作线程，也不持有事务。
+# 仅供自动提交的独立读取使用。写事务、升级迁移和用户表单连接测试不经过池。
 _查询线程 = globals().get("_查询线程") or threading.local()
 _查询池锁 = globals().get("_查询池锁") or threading.Lock()
 _空闲查询连接: list[tuple[float, tuple[int, str], Any]] = globals().get("_空闲查询连接", [])
 _查询池代次 = globals().get("_查询池代次", 0)
 _查询回收器: threading.Timer | None = globals().get("_查询回收器")
 _查询连接空闲秒数 = 30.0
-_查询连接上限 = 4
+_查询连接上限 = 8
 
 
 def _释放查询连接(连接: Any) -> None:
@@ -140,6 +143,11 @@ def _回收空闲查询连接() -> None:
         _释放查询连接(连接)
 
 
+def 读取查询池统计() -> dict[str, int]:
+    with _查询池锁:
+        return {"idle": len(_空闲查询连接), "max_idle": _查询连接上限}
+
+
 def 关闭消息查询连接() -> None:
     """停止服务时立即清空空闲连接，在途批次结束后自行关闭。"""
     global _查询池代次, _查询回收器
@@ -155,7 +163,7 @@ def 关闭消息查询连接() -> None:
 
 
 @contextmanager
-def 消息查询批次():
+def 只读查询批次():
     """只复用物理连接。每条查询均读已提交数据，查询结果不存入连接池。"""
     if hasattr(_查询线程, "批次"):
         yield
@@ -176,11 +184,18 @@ def 消息查询批次():
                 if getattr(连接, "_result", None) is not None:
                     连接._result = None
                 with _查询池锁:
-                    if 代次 == _查询池代次 and len(_空闲查询连接) < _查询连接上限:
+                    if 代次 == _查询池代次:
                         _空闲查询连接.append((time.monotonic(), 键, 连接))
                         _安排查询回收()
-                        continue
+                        if len(_空闲查询连接) <= _查询连接上限:
+                            continue
+                        # 把最近使用过的库留在池中，在锁外关闭最早归还的连接。
+                        连接 = _空闲查询连接.pop(0)[2]
             _释放查询连接(连接)
+
+
+# 保留消息存储的现有批次入口，嵌套的状态读取共用同一个线程租约。
+消息查询批次 = 只读查询批次
 
 
 def 批次持有连接(连接: Any) -> bool:
@@ -200,12 +215,16 @@ def 取得消息查询连接(数据库配置: dict[str, Any]) -> Any | None:
             # 同一请求只等待一次建连超时；下一次请求可重新连接。
             raise 数据库连接错误("network")
         return 连接
-    while True:
-        with _查询池锁:
-            if not _空闲查询连接:
+    # 从最近归还的同库连接中选择，切换数据库不驱逐其他仍在使用的配置。
+    with _查询池锁:
+        for i in range(len(_空闲查询连接) - 1, -1, -1):
+            if _空闲查询连接[i][1] == 键:
+                上次, _, 连接 = _空闲查询连接.pop(i)
                 break
-            上次, 原键, 连接 = _空闲查询连接.pop()
-        if 原键 == 键 and time.monotonic() - 上次 < _查询连接空闲秒数:
+        else:
+            连接 = None
+    if 连接 is not None:
+        if time.monotonic() - 上次 < _查询连接空闲秒数:
             try:
                 连接.ping(reconnect=False)
             except Exception:
@@ -220,9 +239,29 @@ def 取得消息查询连接(数据库配置: dict[str, Any]) -> Any | None:
     return 连接
 
 
+@contextmanager
 def _使用查询连接(数据库配置: dict[str, Any]):
-    借用 = 取得消息查询连接(数据库配置)
-    return nullcontext(借用) if 借用 is not None else 打开数据库连接(数据库配置)
+    with 只读查询批次():
+        连接 = 取得消息查询连接(数据库配置)
+        try:
+            yield 连接
+        except BaseException:
+            # 被上层容错处理的查询失败也必须摘除，后续子查询不可在未知状态的连接上继续。
+            键 = _配置缓存键(数据库配置, 数据库配置["runtime_state_table"])
+            _查询线程.批次[键] = None
+            _释放查询连接(连接)
+            raise
+
+
+def 读取批次连接状态(配置: Any) -> str:
+    """总览只检查连接。不进行手动测试所需的版本查询，不复用用户编辑中的表单。"""
+    if not 已配置运行状态数据库(配置):
+        return "未配置"
+    try:
+        with _使用查询连接(获取数据库配置(配置)):
+            return "正常"
+    except Exception:
+        return "异常"
 
 
 def _确保运行状态表一次(连接: Any, 数据库配置: dict[str, Any], 表名: str) -> None:
@@ -240,10 +279,10 @@ def _确保运行状态表一次(连接: Any, 数据库配置: dict[str, Any], �
 def 读取运行状态值(配置: Any, 命名空间: str, 状态键: str, 默认值: str = "") -> str:
     if not 已配置运行状态数据库(配置):
         return 默认值
-    命名空间 = _机器人状态命名空间(配置, 命名空间)
+    命名空间 = _机器人状态命名空间(配置, 命名空间, 只读=True)
     数据库配置 = 获取数据库配置(配置)
     表名 = 数据库配置.get("runtime_state_table") or 运行状态数据库表名
-    with 打开数据库连接(数据库配置) as 连接:
+    with _使用查询连接(数据库配置) as 连接:
         _确保运行状态表一次(连接, 数据库配置, 表名)
         with 连接.cursor() as 游标:
             游标.execute(
@@ -269,7 +308,7 @@ def 批量读取运行状态值(
     if not 查询项 or not 已配置运行状态数据库(配置):
         return {}
     原查询键 = list(dict.fromkeys((str(空间), str(键)) for 空间, 键 in 查询项))
-    查询映射 = {(_机器人状态命名空间(配置, 空间), 键): (空间, 键) for 空间, 键 in 原查询键}
+    查询映射 = {(_机器人状态命名空间(配置, 空间, 只读=True), 键): (空间, 键) for 空间, 键 in 原查询键}
     查询键 = list(查询映射)
     数据库配置 = 获取数据库配置(配置)
     表名 = 数据库配置.get("runtime_state_table") or 运行状态数据库表名
@@ -379,23 +418,22 @@ def 比较并更新运行状态值(
             raise
 
 
-def 读取运行状态命名空间(配置: Any, 命名空间: str) -> dict[str, str]:
+def 读取运行状态命名空间(配置: Any, 命名空间: str, *, 键前缀: str = "") -> dict[str, str]:
     if not 已配置运行状态数据库(配置):
         return {}
-    命名空间 = _机器人状态命名空间(配置, 命名空间)
+    命名空间 = _机器人状态命名空间(配置, 命名空间, 只读=True)
     数据库配置 = 获取数据库配置(配置)
     表名 = 数据库配置.get("runtime_state_table") or 运行状态数据库表名
     with _使用查询连接(数据库配置) as 连接:
         _确保运行状态表一次(连接, 数据库配置, 表名)
         with 连接.cursor() as 游标:
-            游标.execute(
-                f"""
-                SELECT state_key, state_value
-                FROM `{表名}`
-                WHERE namespace=%s
-                """,
-                (str(命名空间),),
-            )
+            SQL = f"SELECT state_key, state_value FROM `{表名}` WHERE namespace=%s"
+            参数 = [str(命名空间)]
+            if 键前缀:
+                # 由参数传入匹配文本；用显式转义字符保留键中的百分号和下划线。
+                SQL += " AND state_key LIKE %s ESCAPE '='"
+                参数.append(键前缀.replace("=", "==").replace("%", "=%").replace("_", "=_") + "%")
+            游标.execute(SQL, tuple(参数))
             记录列表 = 游标.fetchall()
     return {
         str(记录[0]): str(记录[1] if 记录[1] is not None else "") for 记录 in 记录列表

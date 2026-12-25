@@ -1,7 +1,6 @@
 """帮助网页服务入口。
 
-该模块只负责网页服务生命周期、路由注册和模板选择；配置读取、鉴权与
-API 处理在 :mod:`帮助网页后端`，页面资源在独立的页面模块中维护。
+装配页面、按依赖顺序热重载业务模块，管理监听与后台任务生命周期。
 """
 
 from __future__ import annotations
@@ -67,8 +66,27 @@ for _页面模块 in (
     if _页面模块.__name__ in _载入前已有页面模块:
         importlib.reload(_页面模块)
 
+from .后端 import (
+    传输, 任务调度, 附件交接, 配置管理, 工作台, 媒体服务, 消息查询, 消息操作,
+    群聊管理, 网盘管理, 平台账号, QQ阅读账号, 起点账号, 晋江账号,
+)
+
+for _模块 in (
+    传输, 任务调度, 附件交接, 配置管理, 工作台, 媒体服务, 消息查询, 消息操作,
+    群聊管理, 网盘管理, 平台账号, QQ阅读账号, 起点账号, 晋江账号,
+):
+    if _模块.__name__ in _载入前已有页面模块:
+        importlib.reload(_模块)
+
+# 最后绑定路由，确保热重载后没有处理器仍指向上一代函数。
+from .后端 import 路由
+
+if 路由.__name__ in _载入前已有页面模块:
+    importlib.reload(路由)
+
 帮助网页服务 = 后端.帮助网页服务
-保存密码路由 = "/api/config/saved-password"
+保存密码路由 = 路由.保存密码路由
+分发内部查询 = 路由.分发内部查询
 
 
 def 获取帮助网页地址(配置: Any = None) -> str:
@@ -77,133 +95,10 @@ def 获取帮助网页地址(配置: Any = None) -> str:
     return 后端.获取帮助网页地址(配置)
 
 
-async def _处理插件视图媒体令牌(request: web.Request) -> web.Response:
-    if not 后端._请求已授权(request):
-        return 后端._控制台错误(401, "请先登录控制台")
-    token = 后端.创建插件视图媒体令牌(request)
-    if not token:
-        return 后端._控制台错误(401, "请先登录控制台")
-    结果: dict[str, Any] = {"ok": True, "view_token": token}
-    if request.query.get("bot_summary") == "1":
-        try:
-            结果["bot_summary"] = {
-                "profiles": await 后端._读取控制台机器人列表(仅缓存=True),
-                "version": 后端.控制台版本,
-            }
-        except Exception as exc:
-            # 没有快照时由浏览器走原列表接口，不能把读取失败当作空列表。
-            logger.debug("插件页机器人列表预读失败：错误类型=%s", type(exc).__name__)
-    return web.json_response(结果, headers={"Cache-Control": "private, no-store"})
-
-
 def _注册路由(app: web.Application) -> None:
     QQ阅读开放接口.注册路由(app, lambda: 后端.当前帮助网页配置)
     知乎账号后台.注册路由(app, 后端)
-    路由 = (
-        ("get", "/tutorial-images/{filename}", 后端._处理教程图片),
-        ("get", "/api/plugin-view/media-token", _处理插件视图媒体令牌),
-        ("post", "/api/login", 后端._处理控制台登录),
-        ("post", "/api/logout", 后端._处理控制台退出),
-        ("get", "/api/dashboard", 后端._处理控制台数据),
-        ("get", "/api/runtime", 后端._处理运行状态),
-        ("get", "/api/bot-profile", 后端._处理机器人资料),
-        ("post", "/api/novel-switch", 后端._处理小说开关),
-        ("post", "/api/pan-switch", 后端._处理网盘切换),
-        ("post", "/api/pan-enable", 后端._处理网盘开关),
-        ("get", "/api/config", 后端._处理插件配置数据),
-        ("post", "/api/config", 后端._处理插件配置写入),
-        ("post", "/api/shaoniandream/login", 后端._处理少年梦账号登录),
-        ("post", "/api/qq-reader-api/keys", 后端._处理QQ阅读API密钥),
-        ("post", 保存密码路由, 控制台密码.处理保存密码),
-        ("post", "/api/database/test", 后端._处理数据库连接测试),
-        ("get", "/api/pan-accounts/{platform}", 后端._处理网盘账号列表),
-        ("post", "/api/pan-accounts/{platform}", 后端._处理网盘账号新增),
-        ("post", "/api/pan-accounts/{platform}/scan", 后端._处理夸克网页扫码开始),
-        ("delete", "/api/pan-accounts/{platform}/scan", 后端._处理夸克网页扫码取消),
-        ("get", "/api/pan-accounts/{platform}/scan/{scan_id}", 后端._处理夸克网页扫码状态),
-        ("delete", "/api/pan-accounts/{platform}/scan/{scan_id}", 后端._处理夸克网页扫码取消),
-        ("delete", "/api/pan-accounts/{platform}", 后端._处理网盘账号删除),
-        ("post", "/api/pan-accounts/{platform}/enable", 后端._处理网盘账号开关),
-        ("post", "/api/pan-accounts/{platform}/default", 后端._处理网盘账号默认),
-        ("post", "/api/pan-account-selection", 后端._处理网盘账号选择),
-        ("get", "/api/qq-reader-auth", 后端._处理QQ阅读登录态),
-        ("get", "/api/qidian-auth", 后端._处理起点账号),
-        ("post", "/api/qidian-auth", 后端._处理起点账号保存),
-        ("post", "/api/qidian-auth/device", 后端._处理起点设备保存),
-        ("delete", "/api/qidian-auth", 后端._处理起点账号删除),
-        ("post", "/api/qidian-auth/refresh", 后端._处理起点账号刷新),
-        ("post", "/api/qidian-auth/scan", 后端._处理起点扫码开始),
-        ("get", "/api/qidian-auth/scan", 后端._处理起点扫码状态),
-        ("delete", "/api/qidian-auth/scan", 后端._处理起点扫码取消),
-        ("post", "/api/zlibrary-accounts/manage", 后端._处理ZLibrary账号管理),
-        ("post", "/api/zlibrary-accounts/import", 后端._处理ZLibrary账号管理),
-        ("get", "/api/zlibrary-accounts", 后端._处理ZLibrary账号资料),
-        ("get", "/api/zlibrary-account", 后端._处理ZLibrary账号资料),
-        ("post", "/api/zlibrary-account/refresh", 后端._处理ZLibrary账号资料),
-        ("post", "/api/qq-reader-auth", 后端._处理QQ阅读登录态保存),
-        ("delete", "/api/qq-reader-auth", 后端._处理QQ阅读登录态删除),
-        ("post", "/api/qq-reader-auth/select", 后端._处理QQ阅读账号选择),
-        ("post", "/api/qq-reader-auth/enable", 后端._处理QQ阅读账号启用),
-        ("post", "/api/qq-reader-auth/refresh", 后端._处理QQ阅读账号刷新),
-        ("post", "/api/qq-reader-auth/credential", 后端._处理QQ阅读账号凭据),
-        ("post", "/api/qq-reader-auth/scan", 后端._处理QQ阅读网页扫码开始),
-        ("get", "/api/qq-reader-auth/scan", 后端._处理QQ阅读网页扫码状态),
-        ("delete", "/api/qq-reader-auth/scan", 后端._处理QQ阅读网页扫码取消),
-        ("post", "/api/qq-reader-auth/app-login/send-code", 后端._处理QQ阅读App发送验证码),
-        ("post", "/api/qq-reader-auth/app-login/phone", 后端._处理QQ阅读App手机登录),
-        ("post", "/api/qq-reader-auth/app-login/password", 后端._处理QQ阅读App密码登录),
-        ("post", "/api/qq-reader-auth/app-login/challenge", 后端._处理QQ阅读App安全验证),
-        ("delete", "/api/qq-reader-auth/app-login", 后端._处理QQ阅读App登录取消),
-        ("get", "/api/jinjiang-auth", 后端._处理晋江登录态),
-        ("post", "/api/jinjiang-auth", 后端._处理晋江登录态保存),
-        ("delete", "/api/jinjiang-auth", 后端._处理晋江登录态删除),
-        ("post", "/api/jinjiang-auth/select", 后端._处理晋江账号选择),
-        ("post", "/api/jinjiang-auth/enable", 后端._处理晋江账号启用),
-        ("post", "/api/jinjiang-auth/refresh", 后端._处理晋江账号刷新),
-        ("post", "/api/jinjiang-auth/scan", 后端._处理晋江网页扫码开始),
-        ("get", "/api/jinjiang-auth/scan", 后端._处理晋江网页扫码状态),
-        ("delete", "/api/jinjiang-auth/scan", 后端._处理晋江网页扫码取消),
-        ("get", "/api/stv-auth", 后端._处理STV账号),
-        ("post", "/api/stv-auth", 后端._处理STV账号登录),
-        ("delete", "/api/stv-auth", 后端._处理STV账号删除),
-        ("post", "/api/stv-auth/action", 后端._处理STV账号操作),
-        ("post", "/api/message/chats", 后端._处理消息聊天列表),
-        ("post", "/api/message/history", 后端._处理消息历史),
-        ("post", "/api/message/clear/preview", 后端._处理聊天清理预览),
-        ("post", "/api/message/clear", 后端._处理聊天记录清理),
-        ("post", "/api/message/user-profile/refresh", 后端._处理私聊资料刷新),
-        ("get", "/api/message/media", 后端._处理消息媒体),
-        ("get", "/api/message/local-media/{filename}", 后端._处理本地发送媒体),
-        ("get", "/api/message/layout", 后端._处理消息布局),
-        ("post", "/api/message/layout", 后端._处理消息布局),
-        ("get", "/api/message/events", 后端._处理消息事件),
-        ("post", "/api/message/send", 后端._处理消息发送),
-        ("post", "/api/message/recall", 后端._处理消息撤回),
-        ("post", "/api/message/group-member/mute", 后端._处理消息禁言),
-        ("post", "/api/message/group-member/unmute", 后端._处理消息解除禁言),
-        ("post", "/api/message/group-member/mutes", 后端._处理消息禁言状态),
-        ("post", "/api/message/group-roles", 后端._处理群角色),
-        ("post", "/api/message/pin", 后端._处理消息置顶),
-        ("post", "/api/message/read", 后端._处理消息已读),
-        ("post", "/api/message/remarks", 后端._处理群备注),
-        ("post", "/api/message/group-info/refresh", 后端._处理群信息刷新),
-        ("post", "/api/message/group-settings", 后端._处理群设置),
-        ("post", "/api/message/group-announces", 后端._处理群公告列表),
-        ("post", "/api/message/group-approval", 后端._处理群审批策略),
-        ("post", "/api/message/group-approval/create", 后端._处理群审批策略),
-        ("post", "/api/message/group-approval/update", 后端._处理群审批策略),
-        ("post", "/api/message/group-approval/whitelist", 后端._处理群审批策略),
-        ("post", "/api/message/group-members", 后端._处理群成员列表),
-        ("post", "/api/message/group-member/info", 后端._处理群成员信息),
-        ("post", "/api/message/group-members/remove", 后端._处理群成员批量移除),
-        ("post", "/api/message/group-blacklist", 后端._处理群黑名单查询),
-        ("post", "/api/message/group-blacklist/update", 后端._处理群黑名单操作),
-        ("post", "/api/message/group-ad", 后端._处理群广告开关),
-        ("post", "/api/message/group-welcome", 后端._处理进群欢迎开关),
-        ("post", "/api/message/group-pan", 后端._处理群网盘选择),
-    )
-    for 方法, 路径, 处理器 in 路由:
-        getattr(app.router, f"add_{方法}")(路径, 处理器)
+    路由.注册(app)
 
 
 @web.middleware
@@ -225,7 +120,7 @@ async def _限制保存密码请求(request: web.Request, handler: Any) -> web.S
 
 @web.middleware
 async def _压缩控制台响应(request: web.Request, handler: Any) -> web.StreamResponse:
-    """压缩控制台 HTML/JSON，实时事件流和 WebSocket 保持原样。"""
+    """按客户端能力压缩尚未编码的响应，跳过实时流及凭据查看。"""
     响应 = await handler(request)
     if request.path == 保存密码路由 or not isinstance(响应, web.Response):
         return 响应
@@ -236,8 +131,19 @@ async def _压缩控制台响应(request: web.Request, handler: Any) -> web.Stre
     正文 = getattr(响应, "body", None)
     if not 正文 or len(正文) < 1024:
         return 响应
+    if "Accept-Encoding" not in 响应.headers.get("Vary", ""):
+        响应.headers.add("Vary", "Accept-Encoding")
+    编码 = 传输.首选编码(request)
+    if not 编码 or not isinstance(正文, (bytes, bytearray)):
+        return 响应
     try:
-        响应.enable_compression()
+        if len(正文) >= 32 * 1024:
+            压缩 = await 任务调度.执行编码(传输.压缩正文, 正文, 编码)
+        else:
+            压缩 = 传输.压缩正文(正文, 编码)
+        响应.body = 压缩
+        响应.headers.pop("Content-Length", None)
+        响应.headers["Content-Encoding"] = 编码
     except Exception as exc:
         logger.debug("帮助控制台响应压缩跳过：错误类型=%s", type(exc).__name__)
     return 响应
@@ -294,9 +200,19 @@ async def _等待控制台会话恢复(request: web.Request, handler: Any) -> we
     return await handler(request)
 
 
+def 创建应用() -> web.Application:
+    app = web.Application(
+        client_max_size=300 * 1024 * 1024,
+        middlewares=[_等待控制台会话恢复, _限制保存密码请求, _压缩控制台响应, 后端.机器人作用域中间件, _媒体代理跨域],
+    )
+    _注册路由(app)
+    return app
+
+
 async def 启动帮助网页服务(配置: Any = None, *, 插件版本: str = "") -> 帮助网页服务 | None:
     """先启动监听；数据库会话和公网地址在后台恢复。"""
     await 停止帮助网页服务(后端.当前帮助网页服务, 保留会话=True)
+    任务调度.启动调度()
     后端.当前帮助网页服务 = None
     后端.控制台版本 = str(插件版本 or "").strip().removeprefix("v")
     后端.网页服务启动状态 = False
@@ -305,22 +221,19 @@ async def 启动帮助网页服务(配置: Any = None, *, 插件版本: str = ""
     基础地址 = 后端._计算帮助网页启动地址(配置)
     public_url = 后端._构造控制台访问地址(基础地址, 配置)
     host, port = 后端._读取监听配置(配置)
-    app = web.Application(
-        client_max_size=300 * 1024 * 1024,
-        middlewares=[_等待控制台会话恢复, _限制保存密码请求, 后端.机器人作用域中间件, _压缩控制台响应, _媒体代理跨域],
-    )
-    _注册路由(app)
+    app = 创建应用()
     runner = web.AppRunner(app, access_log=None, shutdown_timeout=2.0)
     try:
         await runner.setup()
         await web.TCPSite(runner, host, port).start()
     except Exception as exc:
         await runner.cleanup()
+        await 停止帮助网页服务(None, 保留会话=True)
         logger.warning("帮助控制台启动失败：错误类型=%s", type(exc).__name__)
         return None
     服务 = 后端.当前帮助网页服务 = 帮助网页服务(runner, public_url, host, port)
     后端.网页服务启动状态 = True
-    后端._安排控制台后台任务(后端._清理本地发送媒体同步)
+    后端._安排控制台后台任务(媒体服务._清理本地发送媒体同步)
     后端.控制台会话恢复任务 = asyncio.create_task(_恢复控制台会话(服务, 配置), name="控制台会话恢复")
     for 任务 in (后端.控制台会话恢复任务, asyncio.create_task(_刷新公开地址(服务, 配置), name="控制台公开地址")):
         后端.控制台后台任务.add(任务)
@@ -330,35 +243,58 @@ async def 启动帮助网页服务(配置: Any = None, *, 插件版本: str = ""
 
 
 async def 停止帮助网页服务(服务: 帮助网页服务 | None, *, 保留会话: bool = False) -> None:
-    if 后端.当前帮助网页服务 is 服务:
-        后端.网页服务启动状态 = False
-    try:
-        await QQ阅读开放接口.停止接口服务(保留任务=保留会话)
-        await 后端._取消全部夸克网页扫码()
-        await 后端._取消全部QQ阅读网页扫码()
-        await 后端._取消全部起点扫码()
-        await 后端._取消全部QQ阅读App登录()
-        await 后端._取消全部晋江网页扫码()
-        await 后端.停止实时连接()
-        if 服务 is not None:
-            await 服务.runner.cleanup()
-    except Exception as exc:
-        logger.warning("帮助控制台停止失败：错误类型=%s", type(exc).__name__)
-    finally:
+    """只关闭正在交接的那一代服务，重复停止共用同一个清理任务。"""
+    if 服务 is not 后端.当前帮助网页服务:
+        return
+    后端.网页服务启动状态 = False
+    if 服务 is None:
+        await _关闭服务资源(None, 保留会话)
+        return
+    任务 = getattr(服务, "停止任务", None)
+    if 任务 is None:
+        任务 = asyncio.create_task(_关闭服务资源(服务, 保留会话), name="控制台停止交接")
+        服务.停止任务 = 任务
+    await asyncio.shield(任务)
+
+
+async def _关闭服务资源(服务: 帮助网页服务 | None, 保留会话: bool) -> None:
+    async def 收尾(操作: Any, **参数: Any) -> None:
         try:
-            await 后端.关闭媒体代理会话()
+            await 操作(**参数)
         except Exception as exc:
-            logger.debug("帮助控制台媒体代理会话关闭失败：错误类型=%s", type(exc).__name__)
-        后端.关闭控制台执行器()
-        后端.控制台会话恢复任务 = None
-        if 后端.当前帮助网页服务 is 服务:
-            后端.当前帮助网页服务 = None
-            后端.网页服务启动状态 = None
-            后端.当前帮助网页配置 = None
-            if not 保留会话:
-                后端.控制台会话.clear()
-                后端.控制台会话身份.clear()
-                后端.控制台会话最后持久化.clear()
+            logger.warning("控制台资源收尾失败：阶段=%s，错误类型=%s", 操作.__name__, type(exc).__name__)
+
+    # 停止接收后，先结束同进程查询和实时连接。即便一个登录通道失败也须释放其他通道。
+    请求 = tuple(getattr(服务, "内部请求", ()))
+    for 任务 in 请求:
+        任务.cancel()
+    if 请求:
+        await asyncio.gather(*请求, return_exceptions=True)
+    await 收尾(QQ阅读开放接口.停止接口服务, 保留任务=保留会话)
+    for 操作 in (
+        网盘管理._取消全部夸克网页扫码, QQ阅读账号._取消全部QQ阅读网页扫码,
+        起点账号._取消全部起点扫码, QQ阅读账号._取消全部QQ阅读App登录,
+        晋江账号._取消全部晋江网页扫码, 后端.停止实时连接,
+    ):
+        await 收尾(操作)
+    if 服务 is not None:
+        await 收尾(服务.runner.cleanup)
+    await 收尾(媒体服务.关闭媒体代理会话)
+    await 收尾(任务调度.关闭控制台执行器)
+    后端.释放旧查询资源()
+    后端.控制台会话恢复任务 = None
+    后端.扫码所有者会话.clear()
+    后端.群状态刷新失败冷却.clear()
+    后端._群状态刷新并发 = None
+    if 后端.当前帮助网页服务 is 服务:
+        后端.当前帮助网页服务 = None
+        后端.网页服务启动状态 = None
+        后端.当前帮助网页配置 = None
+        if not 保留会话:
+            后端.控制台会话.clear()
+            后端.控制台会话身份.clear()
+            后端.控制台会话最后持久化.clear()
+            后端.插件视图媒体令牌.clear()
 
 
 __all__ = ["获取帮助网页地址", "启动帮助网页服务", "停止帮助网页服务"]
