@@ -250,7 +250,6 @@
      #account-delete-confirm { min-height:42px; padding:0 16px; font-size:14px; font-weight:600; background:var(--pink); }
      #account-delete-confirm:hover { box-shadow:inset 0 0 0 1px currentColor; }
      .qq-reader-modal[open] { display:flex; flex-direction:column; }
-     .qq-reader-modal::backdrop { background:rgba(29,31,39,.38); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px); }
      .qq-reader-modal-head { display:flex; align-items:center; justify-content:space-between; gap:16px; flex:0 0 auto; padding:13px 21px; border-bottom:1px solid var(--line); background:linear-gradient(112deg,var(--studio-wash),var(--panel)); }
      .qq-reader-modal-head h3 { margin:0; color:var(--ink); font-size:16px; font-weight:700; }
      .qq-reader-modal-close { display:grid; place-items:center; width:44px; height:44px; flex:0 0 44px; padding:0; border:0; border-radius:7px; background:transparent; color:var(--muted); font-size:24px; line-height:1; cursor:pointer; }

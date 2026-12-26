@@ -25,7 +25,7 @@
     /* 与后台共用表面及控件色；气泡保留独立色值，手机 QQ 配色在下方覆盖。 */
     :root body.messages-workspace {
       --rail:var(--studio-soft);
-      --msg-list-bg:var(--panel);
+      --msg-list-bg:var(--sheet);
       --msg-list-fill:var(--msg-list-bg);
       --msg-head-bg:var(--panel);
       --msg-composer-bg:var(--panel);
@@ -85,7 +85,12 @@
     }
 
     /* 仅覆盖硬编码的旧色值；布局尺寸、字体和可见性由消息工作区样式负责。 */
-    :root body.messages-workspace .chat-list-panel { background:var(--msg-list-fill); }
+    /* 只在面板上模糊一次。虚拟会话行、聊天气泡、文件与图片沿用清晰的前景样式。 */
+    :root body.messages-workspace .chat-list-panel {
+      background:var(--msg-list-fill); --muted:var(--glass-muted);
+      -webkit-backdrop-filter:var(--glass-filter); backdrop-filter:var(--glass-filter);
+    }
+    :root body.messages-workspace:not(.msg-mobile-chat-view) .msg-shell { background:none; }
     :root body.messages-workspace .msg-head { background:var(--msg-head-bg); }
     :root body.messages-workspace .msg-bubble,
     :root body.messages-workspace .msg-file-card { box-shadow:none; }
@@ -184,10 +189,11 @@
       .messages-workspace #msg-send:hover svg { transform:translate(2px,-2px); }
     }
     :root body.messages-workspace .msg-new-messages,
-    :root body.messages-workspace .msg-new-messages:hover,
-    :root body.messages-workspace .msg-mention-picker,
-    :root body.messages-workspace .msg-ctx,
-    :root body.messages-workspace .msg-head-menu-panel { box-shadow:var(--shadow); }
+    :root body.messages-workspace .msg-new-messages:hover { box-shadow:var(--shadow); }
+    :root body.messages-workspace :is(.msg-mention-picker,.msg-ctx,.msg-head-menu-panel) {
+      background:var(--sheet); border-color:var(--glass-edge); box-shadow:var(--glass-shadow);
+      -webkit-backdrop-filter:var(--glass-overlay-filter); backdrop-filter:var(--glass-overlay-filter);
+    }
     :root body.messages-workspace .msg-group-member-detail { border-color:var(--line); }
     :root body.messages-workspace .msg-ctx-sep { background:var(--line); }
     :root body.messages-workspace .msg-composer-tabs button.active,
@@ -203,11 +209,15 @@
     :root body.messages-workspace .msg-remark-modal,
     :root body.messages-workspace .msg-clear-modal,
     :root body.messages-workspace .msg-group-mask { background:var(--msg-overlay); }
-    :root body.messages-workspace .msg-raw-box,
-    :root body.messages-workspace .msg-mute-box,
-    :root body.messages-workspace .msg-remark-box,
-    :root body.messages-workspace .msg-clear-box,
-    :root body.messages-workspace .msg-group-drawer { box-shadow:var(--shadow); }
+    :root body.messages-workspace :is(.msg-raw-box,.msg-mute-box,.msg-remark-box,.msg-clear-box),
+    #msg-group-settings .msg-group-drawer, #msg-group-announces .msg-announce-dialog {
+      background:var(--sheet); --muted:var(--glass-muted); border-color:var(--glass-edge);
+      -webkit-backdrop-filter:var(--glass-overlay-filter); backdrop-filter:var(--glass-overlay-filter);
+      box-shadow:var(--glass-shadow);
+    }
+    :is(#msg-group-settings,#msg-group-announces) {
+      --group-card:var(--glass-field); --group-muted:var(--glass-muted);
+    }
 
     /* 联系人和群成员共用首字占位色，头像加载后覆盖占位。 */
     .messages-workspace :is(.msg-chat-avatar,.msg-avatar):has(.avatar-letter[data-tone="1"]) {
@@ -223,7 +233,9 @@
     .messages-workspace .msg-chat:not(.active,.pinned,.removed) .msg-chat-main::after {
       content:""; position:absolute; bottom:-13px; left:0; right:2px; height:1px; background:var(--line); opacity:.6;
     }
-    .messages-workspace .msg-group-drawer-head,.messages-workspace .msg-announce-head { background:var(--panel); }
+    :is(#msg-group-settings,#msg-group-announces) :is(.msg-group-drawer-head,.msg-announce-head) {
+      background:var(--glass-inset);
+    }
     .messages-workspace #msg-group-settings .msg-group-summary {
       position:relative; padding:20px 16px; gap:14px; margin-bottom:14px; border:none;
       background:linear-gradient(103deg,#14356fe6,#164ba4c4 65%,#3461ad70),
@@ -295,20 +307,28 @@
     :root body.messages-workspace .msg-day > span { display:inline-block; padding:4px 13px; border-radius:16px; background:var(--msg-notice-fill); }
     @media (min-width:761px) {
       :root body.messages-workspace {
-        --mail-glaze:#f1f7ffbd;
+        --mail-glaze:#f1f7ffad;
         --mail-empty:#eaf4ff6b;
         --msg-bubble-line:#d5e2f0;
         --msg-ink:#395171;
       }
       :root[data-theme="dark"] body.messages-workspace {
-        --mail-glaze:#0c1935b8;
+        --mail-glaze:#0c19358f;
         --mail-empty:#06133480;
         --msg-bubble-line:var(--line);
         --msg-ink:#c2d4ec;
       }
       :root body.messages-workspace { --chat-text:clamp(17px,.8rem,22px); --chat-note:clamp(14px,.68rem,17px); }
+      :root body.messages-workspace .msg-work { background:transparent; }
       :root body.messages-workspace .msg-head {
-        background:linear-gradient(104deg,color-mix(in srgb,var(--primary-soft) 52%,var(--panel)),var(--msg-head-bg) 48%);
+        z-index:4; --muted:var(--glass-muted); background:none; border-color:var(--glass-edge);
+      }
+      :root body.messages-workspace .msg-head::before {
+        content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
+      }
+      :root body.messages-workspace .msg-head::before, #msg-group-rail:not([hidden]) {
+        --muted:var(--glass-muted); background:var(--sheet); border-color:var(--glass-edge);
+        -webkit-backdrop-filter:var(--glass-filter); backdrop-filter:var(--glass-filter);
       }
       :root body.messages-workspace .msg-head .msg-head-avatar {
         box-shadow:0 0 0 2px var(--panel),0 0 0 3.5px var(--msg-quote-line),0 3px 9px #153f9717;
@@ -336,17 +356,16 @@
       :root body.messages-workspace .msg-body-wrap { container-type:size; }
       :root body.messages-workspace .msg-stream::before {
         content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
-        --glaze:var(--mail-glaze);
-        background:linear-gradient(var(--glaze),var(--glaze)),url("./horizons.webp") center top/max(100%,184cqh) auto no-repeat,var(--msg-surface);
+        background:var(--solid-pane,var(--mail-glaze));
       }
-      :root[data-theme="dark"] body.messages-workspace .msg-stream::before { background-position:center bottom; }
       :root body.messages-workspace .msg-body { background:transparent; }
-      :root body.messages-workspace .msg-stream:has(.msg-choose-chat:only-child)::before { --glaze:var(--mail-empty); }
+      :root body.messages-workspace .msg-stream:has(.msg-choose-chat:only-child)::before { background:var(--solid-pane,var(--mail-empty)); }
       :root body.messages-workspace #msg-body:has(> .msg-choose-chat:only-child) { display:grid; }
       .messages-workspace #msg-body > .msg-choose-chat:only-child {
         position:relative; transform:translateY(min(14cqh,96px)); margin:auto;
         font-size:var(--chat-text); font-weight:650; color:var(--primary-dark); padding:14px 24px;
-        background:var(--glass); box-shadow:0 6px 26px #19377427; border-radius:32px;
+        background:var(--sheet); box-shadow:var(--glass-shadow); border-radius:32px;
+        -webkit-backdrop-filter:var(--glass-soft-filter); backdrop-filter:var(--glass-soft-filter);
       }
       .messages-workspace #msg-body > .msg-choose-chat:only-child::before {
         content:""; position:absolute; left:50%; transform:translateX(-50%); bottom:calc(100% + 12px);
@@ -368,27 +387,25 @@
       :root body.messages-workspace .msg-file-card { max-width:min(100%,max(290px,15rem)); }
       /* 桌面编辑区叠在消息背景上，空草稿中的纸飞机随输入隐藏。 */
       :root body.messages-workspace {
-        --paper-border:color-mix(in srgb,var(--primary) 24%,var(--panel));
         --paper-shadow:0 7px 23px -7px #21498431,0 1px 4px #36538d13;
         --msg-button-fill:linear-gradient(110deg,#2b64ef,#4d5ce6);
         --msg-button-hover:linear-gradient(110deg,#1e50cf,#3743c4);
       }
       :root[data-theme="dark"] body.messages-workspace {
-        --paper-border:color-mix(in srgb,var(--primary) 36%,var(--panel));
         --paper-shadow:0 8px 28px -6px #040e225c;
         --msg-button-fill:linear-gradient(110deg,#2e5fd7,#5a58d8);
         --msg-button-hover:linear-gradient(110deg,#3264db,#6460df);
       }
       .messages-workspace .msg-draft {
-        background:radial-gradient(ellipse 300px 112px at 88% 0%,color-mix(in srgb,var(--sky-end) 33%,transparent),transparent),
-          linear-gradient(145deg,var(--panel) 53%,color-mix(in srgb,var(--primary-soft) 30%,var(--panel)));
-        border-color:var(--paper-border); box-shadow:var(--paper-shadow);
+        --muted:var(--glass-muted);
+        background:var(--sheet); border-color:var(--glass-edge); box-shadow:var(--glass-rim),var(--paper-shadow);
+        -webkit-backdrop-filter:var(--glass-soft-filter); backdrop-filter:var(--glass-soft-filter);
       }
       .messages-workspace .msg-draft:has(.msg-editor:focus,.drag-over) {
         border-color:var(--primary);
         box-shadow:0 0 0 3px color-mix(in srgb,var(--primary) 15%,transparent),var(--paper-shadow);
       }
-      .messages-workspace .msg-composer-collapsed .msg-draft { background:transparent; box-shadow:none; }
+      .messages-workspace .msg-composer-collapsed .msg-draft { background:transparent; box-shadow:none; -webkit-backdrop-filter:none; backdrop-filter:none; }
       :root body.messages-workspace .msg-composer-resizer:is(:focus-visible,:hover)::before,
       :root body.messages-workspace .msg-composer:focus-within .msg-composer-resizer::before { background:var(--primary); }
       .messages-workspace .msg-key-hint { color:var(--muted); }
@@ -404,12 +421,11 @@
         font-size:clamp(13px,.62rem,16px); background:var(--raised);
       }
       :root body.messages-workspace .msg-composer-quote .msg-quote-name { color:var(--primary-dark); font-weight:650; }
-      #msg-group-rail:not([hidden]) { background:var(--panel); }
       #msg-group-rail #msg-rail-announces {
         margin:15px 14px 3px; padding:14px 15px; border:1px solid var(--msg-notice-line);
         border-radius:17px; background:
           radial-gradient(ellipse 80px 64px at 78% 0%,#ffffff24,transparent),
-          linear-gradient(128deg,var(--primary-soft),color-mix(in srgb,var(--sky-end) 48%,var(--panel)));
+          var(--glass-inset);
       }
       #msg-rail-announces .mgr-head > svg:first-child {
         width:28px; height:28px; padding:5px; color:#fff; border-radius:9px;
@@ -492,7 +508,8 @@
       }
       :root body.messages-workspace .msg-head {
         min-height:56px; height:56px; padding:4px 10px 4px 4px; gap:4px;
-        border-bottom:0;
+        border-bottom:0; background:linear-gradient(118deg,var(--glass-field),var(--msg-head-bg));
+        box-shadow:inset 0 -1px var(--glass-edge);
       }
       :root body.messages-workspace .msg-head-name { font-size:17px; line-height:1.35; }
       :root body.messages-workspace .msg-head-name:not(:disabled)::after { display:none; }
@@ -518,7 +535,8 @@
       :root body.messages-workspace .msg-row.self .msg-bubble { border-radius:12px; }
       :root body.messages-workspace .msg-bubble-name { font-size:12px; line-height:1.4; }
       .messages-workspace .msg-composer {
-        background:var(--msg-composer-bg); box-shadow:0 -1px var(--line);
+        background:linear-gradient(132deg,var(--glass-field),var(--msg-composer-bg)); box-shadow:0 -1px var(--line);
+        -webkit-backdrop-filter:var(--glass-soft-filter); backdrop-filter:var(--glass-soft-filter);
       }
       .messages-workspace .msg-draft .msg-input-box {
         background:var(--msg-mobile-input); box-shadow:0 1px 4px #07153208,inset 0 0 0 1px var(--msg-file-line);

@@ -37,7 +37,6 @@
       --cover:url("./day.webp");
       --scene:url("./sunrise.webp");
       --library:url("./library.webp");
-      --glass:#f9fcfff0; --glass-edge:#ffffffd9; --sheet:#f5f9fff5;
       --sky-start:#e6f4ff;
       --sky-end:#c9e4ff;
     }
@@ -74,9 +73,50 @@
       --cover:url("./night.webp");
       --scene:url("./moonrise.webp");
       --library:url("./starlight.webp");
-      --glass:#111e3be8; --glass-edge:#adcfff50; --sheet:#101d37f5;
       --sky-start:#182e56;
       --sky-end:#233971;
+    }
+
+    /* 同一套磨砂材质用于登录和控制台。只有最外层取样背景，列表与内卡仅叠加透明底色。 */
+    :root {
+      --glass:var(--solid-pane,linear-gradient(145deg,#f9fcffad,#ebf4ff84 55%,#f6faff9f));
+      --sheet:var(--solid-pane,linear-gradient(125deg,#ffffffca,#eef6ffaf 70%,#f9fcffa8));
+      --glass-warm:var(--solid-pane,linear-gradient(128deg,#fffef6cb,#fff9eaa3 56%,#fdfbffb0));
+      --glass-navy:var(--solid-navy,linear-gradient(126deg,#112a5dc7,#1539719e 66%,#162e64b5));
+      --glass-inset:var(--solid-inset,linear-gradient(125deg,#ffffff9c,#f2f7ff6b));
+      --glass-field:var(--solid-inset,#fbfdffda);
+      --glass-muted:#3c5173;
+      --portrait-wash:radial-gradient(ellipse 88% 49% at 0 84%,#a6def7ad,transparent),
+        radial-gradient(ellipse 88% 54% at 100% 71%,#c0c8ffa8,transparent),var(--studio-canvas);
+      --glass-edge:#ffffffc9;
+      --glass-rim:inset 0 1px 0 #ffffffa1,inset 0 -1px 0 #ffffff36;
+      --glass-shadow:var(--glass-rim),0 12px 32px #1638791b,0 2px 8px #17396f0f;
+      --glass-filter:blur(20px) saturate(138%);
+      --glass-soft-filter:blur(13px) saturate(133%);
+      --glass-overlay-filter:blur(26px) saturate(145%);
+    }
+    :root[data-theme="dark"] {
+      --glass:var(--solid-pane,linear-gradient(145deg,#162c51ba,#10204385 54%,#1c3156a4));
+      --sheet:var(--solid-pane,linear-gradient(125deg,#213755ca,#112448b0 70%,#142a47b0));
+      --glass-warm:var(--solid-pane,linear-gradient(128deg,#182e54c7,#102246ab 56%,#1e3354bf));
+      --glass-navy:var(--solid-navy,linear-gradient(126deg,#0b1d45d4,#102850ac 66%,#0c1b45c7));
+      --glass-inset:var(--solid-inset,linear-gradient(124deg,#3f619554,#19305061));
+      --glass-field:var(--solid-inset,#101f3bd9);
+      --glass-muted:#cfdef3;
+      --portrait-wash:radial-gradient(ellipse 85% 52% at 0 86%,#174680ab,transparent),
+        radial-gradient(ellipse 90% 54% at 100% 75%,#473a7b99,transparent),var(--studio-canvas);
+      --glass-edge:#d6e6ff3d;
+      --glass-rim:inset 0 1px 0 #edf6ff25,inset 0 -1px 0 #ffffff0c;
+      --glass-shadow:var(--glass-rim),0 12px 36px #030a213d,0 3px 8px #00081420;
+    }
+    @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
+      :root { --solid-pane:var(--studio-card); --solid-inset:var(--studio-soft); --solid-navy:#102754; }
+    }
+    @media (prefers-reduced-transparency:reduce), (prefers-contrast:more), (forced-colors:active) {
+      :root {
+        --solid-pane:var(--studio-card); --solid-inset:var(--studio-soft); --solid-navy:#102754;
+        --glass-filter:none; --glass-soft-filter:none; --glass-overlay-filter:none;
+      }
     }
     /* 业务组件和对话框沿用同一套语义色，切换主题时无需重建节点。 */
     body {

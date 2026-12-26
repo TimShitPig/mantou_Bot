@@ -6,11 +6,9 @@
     #page-runtime {
       --lens:clamp(156px,min(20.5vw,32dvh),20.5rem);
       --star:#ffdc91;
-      --space:#0b1d49e8;
       width:100%; color:white; text-align:center;
       font-variant-numeric:tabular-nums;
     }
-    :root[data-theme="dark"] #page-runtime { --space:#07112eef; }
     .sky-title {
       display:grid; justify-items:center; gap:3px; text-shadow:0 2px 5px #030c39,0 1px 10px #030c39;
     }
@@ -20,7 +18,11 @@
       clip-path:polygon(0 50%,87% 42%,94% 1%,100% 50%,94% 99%,87% 58%);
     }
     .sky-title h2::after { transform:rotate(180deg); }
-    .sky-title span { font-size:0.8125rem; padding:3px 12px; border-radius:14px; background:#0d1d47d6; }
+    .sky-title span { font-size:0.8125rem; padding:3px 12px; border-radius:14px; background:var(--glass-navy); }
+    .sky-title span, .sky-capacity {
+      -webkit-backdrop-filter:var(--glass-soft-filter); backdrop-filter:var(--glass-soft-filter);
+      box-shadow:inset 0 0 0 1px #e9f5ff36;
+    }
     .sky-meters {
       position:relative; display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
       margin:clamp(22px,4.5dvh,62px) auto clamp(18px,3.6dvh,50px);
@@ -35,7 +37,8 @@
     .sky-dial {
       position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center;
       height:var(--lens); width:var(--lens); margin-inline:auto; border-radius:50%;
-      background:radial-gradient(circle at 50% 35%,#284d87,#10285b 47%,#10234a 64%,#0d1c42);
+      background:radial-gradient(ellipse at 36% 8%,#94bfff46,transparent 62%),var(--glass-navy);
+      -webkit-backdrop-filter:var(--glass-soft-filter); backdrop-filter:var(--glass-soft-filter);
       box-shadow:0 0 0 1px #ffeabb,0 0 0 5px #192958aa,0 0 0 6px #ffdf9477,0 12px 28px #000c32a1;
     }
     .sky-dial::before,.sky-dial::after {
@@ -56,13 +59,14 @@
     .sky-dial h3 { font-size:clamp(0.875rem,calc(var(--lens)*.066),1.25rem); font-weight:550; margin:0; color:var(--glow); }
     .sky-dial strong { font-size:calc(var(--lens)*.158); line-height:1.36; }
     .sky-capacity {
-      display:inline-block; margin-top:14px; font-weight:550; background:#0d1d47d6;
+      display:inline-block; margin-top:14px; font-weight:550; background:var(--glass-navy);
       color:#fff; border-radius:12px; padding:3px 13px; font-size:clamp(0.8125rem,1vw,1rem); overflow-wrap:anywhere;
     }
     .sky-readout {
-      background:linear-gradient(116deg,#244f9133,transparent 70%),var(--space); border-radius:28px 7px;
+      background:var(--glass-navy); border-radius:28px 7px;
       border:1px solid #ffe0a1; outline:1px solid #ffdc9166; outline-offset:-6px; padding:10px clamp(26px,3vw,44px);
-      backdrop-filter:blur(19px); box-shadow:0 12px 32px #0717384d;
+      -webkit-backdrop-filter:var(--glass-filter); backdrop-filter:var(--glass-filter);
+      box-shadow:inset 0 1px 0 #ffffff54,0 12px 32px #0717384d;
     }
     .sky-readout dl { display:flex; margin:0; padding:clamp(14px,2dvh,24px) 0; }
     .sky-readout dl + dl { border-top:1px solid #fbe6b350; }
@@ -75,7 +79,11 @@
     @media (max-width:760px) {
       #page-runtime { --lens:min(26vw,154px); }
       .sky-title h2 { font-size:1.375rem; }
-      .sky-meters { margin:28px auto 20px; }
+      .sky-title span, .sky-capacity {
+      -webkit-backdrop-filter:var(--glass-soft-filter); backdrop-filter:var(--glass-soft-filter);
+      box-shadow:inset 0 0 0 1px #e9f5ff36;
+    }
+    .sky-meters { margin:28px auto 20px; }
       .sky-capacity { margin-top:9px; padding:3px 5px; font-size:.75rem; }
       .sky-dial { box-shadow:0 0 0 1px #ffeabb,0 0 0 3px #192958aa,0 0 0 4px #ffdf9477,0 8px 16px #000c3280; }
       .sky-dial h3 { font-size:clamp(.75rem,2.9vw,.875rem); }
@@ -98,13 +106,21 @@
     @media (min-width:761px) and (max-height:820px) {
       #page-runtime { --lens:clamp(148px,min(21vw,29dvh),246px); width:100%; }
       .sky-title h2 { font-size:1.4375rem; }
-      .sky-meters { margin:16px auto; }
+      .sky-title span, .sky-capacity {
+      -webkit-backdrop-filter:var(--glass-soft-filter); backdrop-filter:var(--glass-soft-filter);
+      box-shadow:inset 0 0 0 1px #e9f5ff36;
+    }
+    .sky-meters { margin:16px auto; }
       .sky-readout { padding-block:6px; }
       .sky-readout dl { padding-block:10px; }
       .sky-readout dd { font-size:1rem; }
     }
     @media (max-width:760px) and (max-height:650px) {
-      .sky-meters { margin:13px auto 9px; }
+      .sky-title span, .sky-capacity {
+      -webkit-backdrop-filter:var(--glass-soft-filter); backdrop-filter:var(--glass-soft-filter);
+      box-shadow:inset 0 0 0 1px #e9f5ff36;
+    }
+    .sky-meters { margin:13px auto 9px; }
       .sky-readout dl > div:not([hidden]) { min-height:34px; padding-block:4px; }
       .sky-readout a { margin-block:-7px; }
       .sky-title h2 { font-size:1.1875rem; }
@@ -116,16 +132,17 @@
     .db-workshop {
       --inset:clamp(20px,2.4vw,38px);
       --trim:#efcb86;
-      --worktop:#fffdf9;
-      border-radius:25px; overflow:hidden; background:var(--worktop); box-shadow:0 17px 48px #3e23095c;
+      --worktop:#fffdf9; --muted:var(--glass-muted);
+      border-radius:25px; overflow:hidden; background:var(--glass-warm); box-shadow:var(--glass-shadow);
+      -webkit-backdrop-filter:var(--glass-filter); backdrop-filter:var(--glass-filter);
       border:2px solid var(--trim);
     }
     :root[data-theme="dark"] .db-workshop { --worktop:#131f36; --trim:#988058; }
     .db-masthead {
       display:flex; align-items:center; padding:1.1rem var(--inset); gap:1.125rem; border-bottom:2px solid var(--trim);
-      color:#fff; background:linear-gradient(115deg,#173457,#14486a 70%,#175a6e);
+      color:#fff; background:linear-gradient(115deg,#142e58eb,#14486ad1 70%,#125469db);
     }
-    :root[data-theme="dark"] .db-masthead { background:linear-gradient(120deg,#101934,#0d374f); }
+    :root[data-theme="dark"] .db-masthead { background:linear-gradient(120deg,#101934b5,#0b47639e); }
     .db-masthead .db { --treasure-size:4.75rem; filter:drop-shadow(0 4px 6px #09244399); }
     .db-masthead h2 { font-size:clamp(1.25rem,1.7vw,1.5625rem); }
     .db-masthead p { color:#deefff; margin:0.25rem 0 0; line-height:1.6; font-size:0.8125rem; }
@@ -162,14 +179,14 @@
     #database-config-editor .config-field label { color:var(--muted); font-size:0.875rem; font-weight:600; }
     #database-config-editor .config-field small, #database-config-editor .config-message { font-size:0.75rem; }
     #database-config-editor .config-field :is(input, select) {
-      min-height:2.8125rem; border:1px solid var(--edge); background:var(--input);
+      min-height:2.8125rem; border:1px solid var(--edge); background:var(--glass-field);
       color:var(--ink); font-size:0.9375rem; border-radius:11px;
     }
     .studio-db-advanced { min-width:0; }
     .studio-db-advanced > summary {
       display:flex; flex-wrap:wrap; align-items:center; gap:0.25rem 0.75rem;
       min-height:2.875rem; padding:0.5625rem 0.9375rem; border-radius:10px;
-      background:var(--primary-soft); color:var(--primary-dark);
+      background:var(--glass-inset); color:var(--primary-dark); box-shadow:var(--glass-rim);
       cursor:pointer; list-style:none; font-size:0.875rem; font-weight:700;
     }
     .studio-db-advanced > summary::-webkit-details-marker { display:none; }
@@ -225,19 +242,22 @@
 
     /* 书桌上的分类指令便笺。四种颜色和页首图案对应常用操作。 */
     #page-help {
-      --paper:#fffdf7;
       --rule:#dccdb3;
       --note-ink:#382a22;
-      --pencil:#634f40;
-      --note-shadow:0 6px 14px #4022064f,0 2px 3px #5f372a33;
+      --pencil:#534436;
+      --note-shadow:var(--glass-shadow),inset 0 0 0 1px var(--glass-edge);
       width:100%; color:var(--note-ink);
     }
     :root[data-theme="dark"] #page-help {
-      --paper:#172642; --rule:#465976; --note-ink:#f2f6ff; --pencil:#c5d0e4; --note-shadow:var(--stage-shadow);
+      --rule:#465976; --note-ink:#f2f6ff; --pencil:#d4e2f6;
+    }
+    .notes-heading,.command-note {
+      background:linear-gradient(135deg,color-mix(in srgb,var(--panel) 14%,transparent),transparent),var(--glass-warm);
+      -webkit-backdrop-filter:var(--glass-filter); backdrop-filter:var(--glass-filter);
     }
     .notes-heading {
       display:flex; gap:1.25rem; justify-content:center; align-items:center;
-      background:var(--paper); padding:0.9375rem 1.6875rem; border-radius:8px; box-shadow:var(--note-shadow);
+      padding:0.9375rem 1.6875rem; border-radius:8px; box-shadow:var(--note-shadow);
       width:fit-content; margin:0 auto 1.6875rem; outline:1px solid var(--rule); outline-offset:-5px;
     }
     .notes-heading::before {
@@ -253,8 +273,8 @@
     }
     .notes-board { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.75rem; }
     .command-note {
-      position:relative; padding:0.8125rem 1.5rem 0.9375rem; background:var(--paper);
-      border-radius:6px 6px 20px 6px; box-shadow:var(--note-shadow);
+      position:relative; padding:0.8125rem 1.5rem 0.9375rem;
+      border-radius:10px 10px 20px 10px; box-shadow:var(--note-shadow);
       --label-bg:var(--primary-soft); --label-fg:var(--primary-dark); --tape:#77bcf5;
     }
     .command-note:nth-child(2) { --label-bg:var(--mint); --label-fg:var(--mint-ink); --tape:#6cd8b6; }
@@ -283,7 +303,7 @@
     .commands dt { display:flex; flex-wrap:wrap; align-items:center; gap:0.375rem; font-size:0.875rem; font-weight:600; }
     .commands dd { color:var(--pencil); font-size:0.8125rem; margin:0; line-height:1.6; }
     .commands code {
-      color:var(--label-fg); background:var(--label-bg);
+      color:var(--label-fg); background:color-mix(in srgb,var(--label-bg) 88%,transparent);
       border-radius:6px; font:inherit; font-weight:650; padding:0.25rem 0.5rem;
     }
     @media (max-width:1080px), (max-height:790px) {

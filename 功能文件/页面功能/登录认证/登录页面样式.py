@@ -2,14 +2,14 @@
 
 登录页样式 = """
     .login-page {
-      --login-glass:#fffffff2; --login-edge:#ffffffdb; --login-shadow:#214f9333;
+      --login-shadow:#214f9329; --muted:var(--glass-muted);
       --login-tint:#cfe8ff; --login-label:#12387c;
       min-height:100vh; min-height:100svh;
       display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto 1fr; isolation:isolate;
       background:var(--sky-start);
     }
     :root[data-theme="dark"] .login-page {
-      --login-glass:#101d38f5; --login-edge:#aecfff38; --login-shadow:#01091b66;
+      --login-shadow:#01091b55;
       --login-tint:#0d1528; --login-label:#f0f6ff;
     }
     .login-page::before {
@@ -21,11 +21,14 @@
       display:flex; align-items:center; justify-content:space-between; gap:0.875rem;
       padding:clamp(1rem,3.4vh,2.375rem) clamp(1.25rem,4vw,5rem);
     }
-    .login-topbar .mantou-brand { color:var(--login-label); background:var(--login-glass); border:1px solid var(--login-edge); border-radius:999px; padding:0.375rem 1.125rem 0.375rem 0.5625rem; }
+    .login-topbar .mantou-brand { color:var(--login-label); background:var(--glass); border:1px solid var(--glass-edge); border-radius:999px; padding:0.375rem 1.125rem 0.375rem 0.5625rem; }
     .login-theme-control {
-      display:flex; align-items:center; position:relative; background:var(--login-glass);
-      border:1px solid var(--login-edge); color:var(--ink); border-radius:999px;
-      box-shadow:var(--studio-shadow);
+      display:flex; align-items:center; position:relative; background:var(--glass);
+      border:1px solid var(--glass-edge); color:var(--ink); border-radius:999px;
+    }
+    .login-topbar .mantou-brand,.login-theme-control {
+      -webkit-backdrop-filter:var(--glass-soft-filter); backdrop-filter:var(--glass-soft-filter);
+      box-shadow:var(--glass-shadow);
     }
     .login-theme-control .theme-symbol { pointer-events:none; position:absolute; left:15px; width:1.125rem; color:var(--primary); }
     .login-theme-control::after {
@@ -42,10 +45,10 @@
     }
     .login-panel {
       position:relative; width:clamp(23rem,36vw,28rem); max-width:100%; min-width:0;
-      padding:clamp(1.75rem,3.1vw,2.875rem); border:1px solid var(--login-edge);
-      background:var(--login-glass); border-radius:28px;
-      box-shadow:0 22px 70px var(--login-shadow),inset 0 1px var(--login-edge);
-      backdrop-filter:blur(18px);
+      padding:clamp(1.75rem,3.1vw,2.875rem); border:1px solid var(--glass-edge);
+      background:var(--sheet); border-radius:28px;
+      box-shadow:0 22px 70px var(--login-shadow),var(--glass-rim);
+      -webkit-backdrop-filter:var(--glass-filter); backdrop-filter:var(--glass-filter);
     }
     .login-intro { margin:0 0 clamp(1.25rem,3.3vh,2rem); }
     .login-intro p { font-size:0.875rem; margin:0; color:var(--muted); }
@@ -61,7 +64,7 @@
     .login-field label { display:block; margin-bottom:0.4375rem; font-size:0.875rem; font-weight:600; }
     .login-field-control {
       display:flex; align-items:center; gap:0.75rem; min-height:3.125rem; padding:0 0.875rem;
-      background:var(--input); border:1px solid var(--line); border-radius:13px;
+      background:var(--glass-field); border:1px solid var(--glass-edge); border-radius:13px;
       color:var(--muted);
     }
     .login-field-control:focus-within {
@@ -111,9 +114,10 @@
       .login-note { margin-top:1.0625rem; }
     }
     @media (max-width:760px),(max-aspect-ratio:4/5) {
-      .login-page { background:var(--bg); }
+      .login-page { background:var(--portrait-wash); }
       .login-page::before {
         position:absolute; height:clamp(16.375rem,43svh,28.75rem);
+        mask-image:linear-gradient(to top,transparent,#000 20%);
         background:linear-gradient(0deg,var(--bg),transparent 40%),var(--cover) 71% 27%/cover no-repeat;
       }
       .login-topbar { padding:1rem 1.25rem; }
@@ -126,14 +130,14 @@
       .login-theme-control .theme-symbol { left:12px; width:1.25rem; }
       .login-theme-control::after { display:none; }
       .login-stage { padding:clamp(6.875rem,calc(29svh - 5rem),13.4375rem) 1rem 1.5rem; justify-content:center; align-items:flex-start; }
-      .login-panel { width:26.75rem; padding:clamp(1.375rem,6.5vw,2.125rem); border-radius:22px; box-shadow:var(--studio-float-shadow); }
+      .login-panel { width:26.75rem; padding:clamp(1.375rem,6.5vw,2.125rem); border-radius:22px; box-shadow:var(--glass-shadow); }
       .login-field-control input { font-size:1rem; }
       .login-intro { margin-bottom:1.3125rem; }
       .login-form { gap:1rem; }
       .login-note { margin-top:1.125rem; }
     }
     @media (max-height:510px) and (orientation:landscape) {
-      .login-page::before { position:fixed; height:100%; background-position:center,65% center; }
+      .login-page::before { position:fixed; height:100%; mask-image:none; background-position:center,65% center; }
       .login-topbar { padding-block:0.5625rem; }
       .login-stage { padding:0.375rem 1rem 1.5rem; justify-content:flex-start; }
       .login-panel { padding:1.25rem 1.5rem; width:22.8125rem; }
