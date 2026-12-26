@@ -88,7 +88,6 @@
       max-height:30%; flex:none; overflow:auto; overflow-wrap:anywhere;
       color:var(--danger); background:var(--danger-bg); margin:0 0 .62rem; padding:.5rem .75rem; border-radius:14px;
     }
-    .bot-picker-open .admin-popover { max-height:calc(100dvh - var(--top-height) - 12px); overflow:auto; }
     @media (max-aspect-ratio:6/5),(max-width:599px) {
       .shell.bot-picker-open { --picker-scene:min(clamp(350px,57vw,640px),44dvh); }
       .shell.bot-picker-open::before {
@@ -239,7 +238,7 @@
     /* 竖屏在人物下方展开清单，窄屏不把正文叠在脸上。 */
     @media (max-aspect-ratio:6/5),(max-width:599px) {
       .shell:has(#page-dashboard:not([hidden])):not(.bot-picker-open)::before {
-        position:absolute; inset:0 0 auto var(--sidebar-width,0px); height:var(--portrait-height);
+        position:absolute; inset:0 0 auto; height:var(--portrait-height);
         background:linear-gradient(to top,var(--bg),transparent 37%),var(--scene) center top / cover no-repeat,var(--sky-start);
       }
       @media (max-width:760px) {

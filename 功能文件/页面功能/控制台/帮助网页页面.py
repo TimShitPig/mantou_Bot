@@ -8,7 +8,7 @@ from .总览外观 import 总览外观
 from .业务管理.业务工作台 import 业务页面
 from .业务管理.业务工作台样式 import 业务样式
 from .业务管理.业务工作台脚本 import 业务脚本
-from .工作台框架 import 工作台标志, 主题图标, 机器人入口, 工作台导航, 工作台总览, 机器人选择
+from .工作台框架 import 工作台标志, 主题图标, 机器人入口, 管理员入口, 工作台导航, 工作台总览, 机器人选择
 from .工作台样式 import 工作台样式
 from .帮助网页样式 import 控制台样式
 from .消息记录皮肤 import 消息记录皮肤
@@ -53,15 +53,7 @@ from .帮助网页脚本 import 控制台脚本
       <div class="top-actions">
 """ + 机器人入口 + """
         <div class="theme-control"><button id="theme-toggle" class="theme-toggle-button" type="button" aria-label="切换到深色模式" title="切换到深色模式" aria-pressed="false">""" + 主题图标 + """</button></div>
-        <div class="admin-menu">
-          <button class="admin-chip" id="admin-chip" type="button" aria-expanded="false" aria-controls="admin-popover"><span class="admin-avatar" id="admin-avatar">管</span><span id="admin-name">管理员</span><span class="admin-chevron" aria-hidden="true"></span></button>
-          <div class="admin-popover" id="admin-popover" hidden>
-            <strong id="admin-popover-name">管理员</strong>
-            <small id="admin-popover-role">控制台管理员 · 当前会话</small>
-            <small id="admin-popover-scope">插件管理员白名单：读取中</small>
-            <button class="popover-logout" id="popover-logout" type="button" hidden>退出登录</button>
-          </div>
-        </div>
+""" + 管理员入口 + """
       </div>
     </header>
     <main class="main">

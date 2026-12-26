@@ -164,9 +164,21 @@
       const modalFocusable = (node) => [...node.querySelectorAll('button,input,select,textarea,a[href],[tabindex]')].filter((item) => !item.disabled && item.tabIndex >= 0 && item.getClientRects().length);
       const msgFocusReturnTarget = (node = document.activeElement) => node?.closest?.('#msg-head-menu-panel') ? $('msg-head-menu-toggle') : node;
       const compactMessageViewport = window.matchMedia('(max-width:760px)');
+      const adminChip = $('admin-chip'), adminPopover = $('admin-popover'), adminRoster = $('admin-roster');
       const closeAdminPopover = () => {
-        $('admin-chip')?.setAttribute('aria-expanded', 'false');
-        if ($('admin-popover')) $('admin-popover').hidden = true;
+        if (adminPopover.hidden) return;
+        adminChip.setAttribute('aria-expanded', 'false');
+        adminPopover.hidden = true;
+      };
+      const renderAdminProfile = (auth) => {
+        const name = String(auth.username || '管理员');
+        const first = Array.from(name.trim())[0] || '管';
+        const initial = /^[a-z]$/.test(first) ? first.toUpperCase() : first;
+        $('admin-name').textContent = $('admin-popover-name').textContent = name;
+        $('admin-avatar').textContent = $('admin-profile-avatar').textContent = initial;
+        $('admin-popover-role').textContent = auth.role || '控制台管理员';
+        adminChip.title = $('admin-popover-name').title = name;
+        adminChip.setAttribute('aria-label', '账号菜单，' + name);
       };
       const closeMsgHeadMenu = (restoreFocus = false) => {
         const panel = $('msg-head-menu-panel');
@@ -199,6 +211,51 @@
         const controls = modalFocusable(panel);
         if (focus) (focus === 'last' ? controls.at(-1) : controls[0])?.focus({preventScroll:true});
       };
+
+
+
+      // 整列只展开一次。同一个入口内移动鼠标时不重算尺寸或更新 DOM。
+      const dock = $('console-dock');
+      const dockRail = dock.closest('.topbar');
+      const dockLinks = [...dock.querySelectorAll('a[data-view]')];
+      let dockActive = null;
+      const highlightDock = link => {
+        if (link === dockActive) return;
+        dockActive = link;
+        const index = dockLinks.indexOf(link);
+        dockLinks.forEach((item,i) => {
+          item.classList.toggle('is-nearest', i === index);
+          item.classList.toggle('is-neighbor', index >= 0 && Math.abs(i - index) === 1);
+        });
+      };
+      const resetDock = () => {
+        dockRail.classList.remove('rail-open');
+        highlightDock(null);
+      };
+      const expandDock = target => {
+        if (compactMessageViewport.matches || dock.hidden) return;
+        dockRail.classList.add('rail-open');
+        highlightDock(target.closest('a[data-view]'));
+      };
+      dockRail.addEventListener('pointerover', event => {
+        if (event.pointerType !== 'touch') expandDock(event.target);
+      });
+      dockRail.addEventListener('pointerleave', () => {
+        if (adminPopover.hidden) resetDock();
+      });
+      dockRail.addEventListener('focusin', event => {
+        if (event.target.matches(':focus-visible')) expandDock(event.target);
+      });
+      dockRail.addEventListener('focusout', event => {
+        if (!dockRail.contains(event.relatedTarget) && !dockRail.matches(':hover')) resetDock();
+      });
+      dockRail.addEventListener('pointercancel', resetDock);
+      window.addEventListener('blur', resetDock);
+      window.addEventListener('resize', resetDock);
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && adminPopover.hidden) resetDock();
+      });
+
       // 窄屏保留四个常用入口，更多菜单复用桌面链接。
       const menuButton = $('studio-menu');
       const closeMobileMenu = (restoreFocus = false) => {
@@ -437,7 +494,7 @@
         if (push || next !== activeView) closeMobileMenu($('studio-more').contains(document.activeElement));
         const previousView = activeView;
         if (next !== 'novels') cancelNovelDrag();
-        if (next !== previousView) { closeMsgHeadMenu(); clearSavedCredential(); }
+        if (next !== previousView) { closeMsgHeadMenu(); closeAdminPopover(); clearSavedCredential(); }
         setMessagesWorkspace(next === 'messages');
         if (previousView === 'pans' && next !== 'pans') void stopQuarkWebScan();
         if (previousView === 'bot' && next !== 'bot') { closeRobotDialog(); clearShaoniandreamLogin(); leaveQQReader(); leaveJinjiang(); leaveSTV(); leaveZhihu(); leaveQidian(); stopZLibraryAccount(); }
@@ -448,15 +505,14 @@
         $('page-title').textContent = meta[0]; $('page-subtitle').textContent = meta[1];
         document.querySelectorAll('[data-page]').forEach((node) => { node.hidden = node.dataset.page !== next; });
         syncRuntimePolling();
-        const nav = $('console-dock');
-        nav.querySelectorAll('[data-view]').forEach(node => {
+        dockLinks.forEach(node => {
           const active = node.dataset.view === next;
           node.classList.toggle('active', active);
           node.setAttribute('aria-current', active ? 'page' : 'false');
         });
         // 快捷入口、浏览器前进后退也要在短侧栏中露出当前页。
-        if (!compactMessageViewport.matches && previousView !== next && nav.scrollHeight > nav.clientHeight) {
-          nav.querySelector('[aria-current="page"]')?.scrollIntoView({block:'nearest'});
+        if (!compactMessageViewport.matches && previousView !== next && dock.scrollHeight > dock.clientHeight) {
+          dock.querySelector('[aria-current="page"]')?.scrollIntoView({block:'nearest'});
         }
         $('page-eyebrow').textContent = `${window.msgBotProfile?.username || '机器人'} / ${next === 'dashboard' ? '管理台' : '功能页面'}`;
         if (next !== 'messages' && previousView === 'messages') setMsgMobileChatOpen(false);
@@ -1420,12 +1476,9 @@
         if (!consoleAppid || (data.appid && String(data.appid) !== consoleAppid)) return;
         snapshot = data;
         const auth = data.auth || {}; const novels = data.novels || {}; const pans = data.pans || {}; const server = data.server || {}; const database = data.database || {};
-        const adminName = String(auth.username || '管理员');
-        if ($('admin-name')) $('admin-name').textContent = adminName;
-        if ($('admin-popover-name')) $('admin-popover-name').textContent = adminName;
-        if ($('admin-avatar')) $('admin-avatar').textContent = adminName.slice(0, 1) || '管';
-        if ($('admin-popover-role')) $('admin-popover-role').textContent = `${auth.role || '控制台管理员'} · 当前会话`;
-        if ($('admin-popover-scope')) $('admin-popover-scope').textContent = `插件管理员白名单：${Number(auth.admin_count || 0)} 个`;
+        renderAdminProfile(auth);
+        $('admin-popover-scope').textContent = Number.isSafeInteger(auth.admin_count) && auth.admin_count >= 0
+          ? auth.admin_count.toLocaleString('zh-CN') + ' 人' : '查看';
         $('metric-global').textContent = novels.global_enabled ? '已开启' : '已关闭'; $('metric-global-meta').textContent = novels.test_mode ? '测试模式已开启' : '测试模式未开启';
         const panItems = Array.isArray(pans.items) ? pans.items : [];
         const availablePans = panItems.filter((item) => item.enabled === true
@@ -1460,6 +1513,7 @@
         const configList = $('config-list'); if (configList) configList.innerHTML = `<div class="config-item"><span>监听地址</span><strong>${esc(server.listen || '--')}</strong></div><div class="config-item"><span>访问地址</span><strong title="${esc(server.address)}">${esc(server.address || '--')}</strong></div><div class="config-item"><span>域名模式</span><strong>${data.config && data.config.custom_domain ? '自定义域名' : '自动服务器 IP'}</strong></div><div class="config-item"><span>登录方式</span><strong>${esc(data.config && data.config.auth_mode || '账号密码会话')}</strong></div>`;
         const configFields = data.config && data.config.fields || [];
         renderConfigEditor('basic-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => ['basic_settings', 'help_web_settings', 'shaoniandream_settings'].includes(field.category));
+        adminRoster.hidden = !$('basic-config-editor').querySelector('[data-settings-open="admins"]');
         renderConfigEditor('qq-reader-api-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'qq_reader_api_settings');
         renderConfigEditor('database-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'database_settings');
         renderDatabaseStatus(database);
@@ -3241,18 +3295,39 @@
        const changePanAccountEnabled = async (platform, index, node) => { if (!snapshot || !snapshot.pans.editable) return toast('数据库未配置，账号状态不能保存'); const enabled = node.dataset.enabled !== 'true'; node.disabled = true; try { const result = await api(`pan-accounts/${encodeURIComponent(platform)}/enable`, {method:'POST', body:JSON.stringify({index:Number(index), enabled})}); toast(result.message || `账号${enabled ? '已启用' : '已停用'}`); await load(); } catch (error) { node.disabled = false; if (error.status === 401) showAuthError(error); else toast(error.message); } };
        const changePanAccountDefault = async (platform, index, node) => { if (!snapshot || !snapshot.pans.editable) return toast('数据库未配置，默认账号不能保存'); node.disabled = true; try { const result = await api(`pan-accounts/${encodeURIComponent(platform)}/default`, {method:'POST', body:JSON.stringify({index:Number(index)})}); toast(result.message || `${platform}默认账号已更新`); await load(); } catch (error) { node.disabled = false; if (error.status === 401) showAuthError(error); else toast(error.message); } };
       const showAuthError = (error) => { if (error.name === 'AbortError') return; if (error.status === 401) { location.reload(); return; } if ($('popover-logout')) $('popover-logout').hidden = true; showNotice(error.status === 503 ? '登录服务尚未启用，请联系管理员。' : '控制台数据暂时不可用，请稍后重试。'); };
-      const adminChip = $('admin-chip'); const adminPopover = $('admin-popover');
-      adminChip?.addEventListener('click', (event) => {
-        event.stopPropagation(); closeMsgHeadMenu();
-        const expanded = adminChip.getAttribute('aria-expanded') === 'true';
-        adminChip.setAttribute('aria-expanded', String(!expanded));
-        if (adminPopover) adminPopover.hidden = expanded;
+      adminChip.addEventListener('click', () => {
+        if (!adminPopover.hidden) return closeAdminPopover();
+        closeMsgHeadMenu();
+        closeMobileMenu();
+        adminPopover.hidden = false;
+        adminPopover.scrollTop = 0;
+        adminChip.setAttribute('aria-expanded', 'true');
       });
-      document.addEventListener('click', (event) => { if (!adminPopover?.contains(event.target)) closeAdminPopover(); });
+      const dismissAdminMenu = (event) => {
+        if (adminPopover.hidden || adminChip.parentElement.contains(event.target)) return;
+        closeAdminPopover();
+        if (!dockRail.contains(event.target)) resetDock();
+      };
+      document.addEventListener('click', dismissAdminMenu);
+      document.addEventListener('focusin', dismissAdminMenu);
       document.addEventListener('keydown', (event) => {
-        if (event.key !== 'Escape' || !adminPopover || adminPopover.hidden) return;
-        event.preventDefault(); closeAdminPopover();
-        adminChip?.focus({preventScroll:true});
+        if (event.key !== 'Escape' || adminPopover.hidden) return;
+        event.preventDefault();
+        closeAdminPopover();
+        adminChip.focus({preventScroll:true});
+      });
+      adminRoster.addEventListener('click', () => {
+        if (!consoleAppid || consoleEntering || !snapshot || adminRoster.hidden || adminPopover.hidden) return;
+        closeAdminPopover();
+        resetDock();
+        // 复用基础设置里的名单编辑器，权限、保存和取消均走原有流程。
+        if (activeView !== 'bot') setView('bot');
+        if (activeView !== 'bot') return;
+        $('bot-tab-basic').click();
+        const entry = $('basic-config-editor').querySelector('[data-settings-open="admins"]');
+        if (!entry || entry.disabled) return toast('管理员名单暂时不可用');
+        entry.scrollIntoView({block:'nearest'});
+        entry.click();
       });
 
       // 切换和排序共用一个写入入口。排序成功只刷新图鉴，不重绘其他页的表单。
@@ -3383,7 +3458,13 @@
       }
        const changePanEnabled = async (key, node) => { if (!snapshot || !snapshot.pans.editable) return toast('数据库未配置，网盘开关不能保存'); const enabled = node.dataset.enabled !== 'true'; node.disabled = true; try { const result = await api('pan-enable', {method:'POST', body:JSON.stringify({key, enabled})}); toast(result.message || `网盘${enabled ? '已开启' : '已关闭'}`); await load(); } catch (error) { node.disabled = false; if (error.status === 401) showAuthError(error); else toast(error.message); } };
       const load = async () => { if (!consoleAppid) return loadBotProfile(); try { render(await api('dashboard')); void loadBotProfile(); if ($('popover-logout')) $('popover-logout').hidden = false; setView(viewFromUrl(), false); } catch (error) { showAuthError(error); } };
-      $('popover-logout').addEventListener('click', async () => { clearShaoniandreamLogin(); leaveQQReader(); leaveJinjiang(); leaveSTV(); try { await api('logout', {method:'POST'}); } finally { location.reload(); } });
+      $('popover-logout').addEventListener('click', async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        button.querySelector('span').textContent = '正在退出…';
+        clearShaoniandreamLogin(); leaveQQReader(); leaveJinjiang(); leaveSTV();
+        try { await api('logout', {method:'POST'}); } finally { location.reload(); }
+      });
       document.querySelectorAll('[data-view]').forEach((node) => node.addEventListener('click', (event) => { event.preventDefault(); setView(node.dataset.view); }));
       window.addEventListener('popstate', () => {
         const appid = String(new URLSearchParams(location.search).get('appid') || '').trim();
@@ -4860,6 +4941,9 @@
         if (next && !$('page-messages')?.hidden) void loadMsgChats(true);
       };
       const showBotPicker = (message = '') => {
+        resetDock();
+        closeAdminPopover();
+        adminRoster.hidden = true;
         closeMobileMenu();
         setMessagesWorkspace(false);
         document.querySelector('.shell')?.classList.add('bot-picker-open');
@@ -5110,6 +5194,7 @@
           try {
             const data = await api('bot-profile?part=' + part, {signal:controller.signal});
             if (controller.signal.aborted) return;
+            if (!consoleAppid && data.auth?.username) renderAdminProfile(data.auth);
             const details = new Map(normalizedBotProfiles(data).filter((profile) => profile.appid).map((profile) => [profile.appid, profile]));
             const next = (window.msgBotProfiles || []).map((profile) => {
               const detail = details.get(profile.appid);
@@ -5146,6 +5231,7 @@
           try {
             const data = initial || await api('bot-profile?summary=1', {signal:controller.signal});
             if (controller.signal.aborted) throw new DOMException('读取超时', 'AbortError');
+            if (!consoleAppid && data.auth?.username) renderAdminProfile(data.auth);
             applyBotProfiles(normalizedBotProfiles(data), true);
             if (!consoleAppid) {
               $('bot-picker-error').textContent = '';
@@ -12682,7 +12768,7 @@
         const mutes = msgState.chatType === 'group' && msgState.chatId ? loadMuteStates() : Promise.resolve();
         msgPollPromise = Promise.allSettled([loadMsgChats(), history, mutes]).finally(() => { msgPollPromise = null; });
       };
-      document.addEventListener('visibilitychange', () => { syncMsgNewMessagesDisplay(); if (document.visibilityState === 'visible') { msgLastPollAt = 0; pollLocalMessages(); void loadGroupRoles(true).then(() => loadMuteStates()); void refreshQuarkProfilesSilently(); } else { dropMsgListIntent(); dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); } });
+      document.addEventListener('visibilitychange', () => { syncMsgNewMessagesDisplay(); if (document.visibilityState === 'visible') { msgLastPollAt = 0; pollLocalMessages(); void loadGroupRoles(true).then(() => loadMuteStates()); void refreshQuarkProfilesSilently(); } else { resetDock(); dropMsgListIntent(); dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); } });
       window.addEventListener('pagehide', () => { setMsgModal('msg-link-modal', false, false); dropMsgListIntent(); dropMsgOpeningPrefetch(); discardMsgHistoryPrefetch(); closeMsgHeadMenu(); closeAdminPopover(); closeComposerMentionPicker(); cancelMsgQuoteJump(); stopMsgGroupSnapshots(); setMsgModal('msg-clear-modal', false, false); setMsgModal('msg-kick-modal', false, false); });
       setInterval(() => {
         void refreshQuarkProfilesSilently();

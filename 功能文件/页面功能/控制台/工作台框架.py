@@ -24,6 +24,8 @@
     "help": '<circle cx="12" cy="12" r="9"/><path d="M9.4 9a2.7 2.7 0 1 1 4.4 2.2c-1.2.9-1.8 1.4-1.8 2.8m0 3h.01"/>',
     "exit": '<path d="M10 4H5v16h5m4-12 4 4-4 4m-5-4h11"/>',
     "next": '<path d="m9 6 6 6-6 6"/>',
+    "shield": '<path d="M12 3c3 2 5.5 2.8 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6c2.5-.2 5-1 8-3Z"/><path d="m8.8 11.8 2.2 2.3 4.4-4.6"/>',
+    "members": '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1.5c0-3 2.9-5 6.5-5s6.5 2 6.5 5V20M16 4.8a3.5 3.5 0 0 1 0 6.4m2 3c2 .7 3.5 2.1 3.5 4.3V20"/>',
 }
 
 
@@ -50,9 +52,9 @@ def _图标(名称: str) -> str:
 
 def _导航项(页面: str, 简称: str, 名称: str) -> str:
     return (
-        f'<a href="?view={页面}" data-view="{页面}" title="{名称}" aria-label="{名称}">'
+        f'<a href="?view={页面}" data-view="{页面}" aria-label="{名称}">'
         f'<span aria-hidden="true" class="studio-item-art art-{页面}"></span>'
-        f'<span>{简称}</span></a>'
+        f'<span class="studio-nav-label">{简称}</span></a>'
     )
 
 
@@ -61,6 +63,32 @@ def _导航项(页面: str, 简称: str, 名称: str) -> str:
           <div class="studio-bot-avatar bot-avatar" data-bot-avatar><span class="avatar-face">•ᴗ•</span></div>
           <div class="studio-robot-name"><strong data-bot-name>馒头助手</strong><small class="bot-profile-status" data-bot-status>状态未知</small></div>
           <button class="studio-exit" id="studio-bot-exit" type="button" title="退出机器人，返回选择页" aria-label="退出机器人">""" + _图标("exit") + """<span>退出机器人</span></button>
+        </div>
+"""
+
+管理员入口 = """
+        <div class="admin-menu">
+          <button class="admin-chip" id="admin-chip" type="button" aria-label="账号菜单" aria-expanded="false" aria-controls="admin-popover">
+            <span class="admin-avatar" id="admin-avatar" aria-hidden="true">管</span>
+            <span id="admin-name">管理员</span>
+            <span class="admin-chevron" aria-hidden="true"></span>
+          </button>
+          <div class="admin-popover" id="admin-popover" role="group" aria-label="当前登录账号" hidden>
+            <div class="admin-summary">
+              <span class="admin-avatar" id="admin-profile-avatar" aria-hidden="true">管</span>
+              <div class="admin-identity">
+                <strong id="admin-popover-name">管理员</strong>
+                <span class="admin-role">""" + _图标("shield") + """<span id="admin-popover-role">控制台管理员</span></span>
+              </div>
+            </div>
+            <button class="admin-action" id="admin-roster" type="button" aria-haspopup="dialog" hidden>
+              """ + _图标("members") + """<span>管理员白名单</span>
+              <span id="admin-popover-scope"></span>""" + _图标("next") + """
+            </button>
+            <button class="admin-action popover-logout" id="popover-logout" type="button" hidden>
+              """ + _图标("exit") + """<span>退出登录</span>
+            </button>
+          </div>
         </div>
 """
 
