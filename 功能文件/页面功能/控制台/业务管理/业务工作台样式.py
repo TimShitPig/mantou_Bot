@@ -1239,8 +1239,7 @@
     @media (max-width:760px) {
       body:not(.messages-workspace) .qq-reader-modal .qq-reader-modal-body :is(input:not([type="checkbox"],[type="radio"]),textarea),
       #page-bot .studio-bot-panel :is(textarea,input:not([type="checkbox"],[type="radio"])),
-      .zlibrary-dialog .zlibrary-dialog-body :is(input,textarea),
-      #database-config-editor .config-field :is(input,select) { font-size:1rem; }
+      .zlibrary-dialog .zlibrary-dialog-body :is(input,textarea) { font-size:1rem; }
     }
     @media (max-width:520px) {
       #qq-reader-account-dialog .qq-auth-tabs {

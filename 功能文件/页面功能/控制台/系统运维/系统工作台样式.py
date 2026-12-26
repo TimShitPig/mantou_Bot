@@ -127,117 +127,192 @@
       .sky-capacity { margin-top:5px; }
     }
 
-    /* 齿轮工坊。连接、凭据、TLS 沿用同一份配置字段和原生控件。 */
-    #page-settings { width:100%; }
-    .db-workshop {
-      --inset:clamp(20px,2.4vw,38px);
-      --trim:#efcb86;
-      --worktop:#fffdf9; --muted:var(--glass-muted);
-      border-radius:25px; overflow:hidden; background:var(--glass-warm); box-shadow:var(--glass-shadow);
-      -webkit-backdrop-filter:var(--glass-filter); backdrop-filter:var(--glass-filter);
-      border:2px solid var(--trim);
+    /* 已保存的连接与待提交的表单独立展示，只有两块外层面板取样背景。 */
+    #page-settings {
+      --db-space:clamp(16px,1.45rem,48px); --db-gap:clamp(14px,1rem,36px);
+      --db-label:5rem; --db-radius:clamp(18px,1.3rem,36px);
+      width:min(100%,54rem); padding-block:.5rem;
     }
-    :root[data-theme="dark"] .db-workshop { --worktop:#131f36; --trim:#988058; }
-    .db-masthead {
-      display:flex; align-items:center; padding:1.1rem var(--inset); gap:1.125rem; border-bottom:2px solid var(--trim);
-      color:#fff; background:linear-gradient(115deg,#142e58eb,#14486ad1 70%,#125469db);
+    .db-layout {
+      display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2.12fr);
+      gap:var(--db-gap); align-items:start;
     }
-    :root[data-theme="dark"] .db-masthead { background:linear-gradient(120deg,#101934b5,#0b47639e); }
-    .db-masthead .db { --treasure-size:4.75rem; filter:drop-shadow(0 4px 6px #09244399); }
-    .db-masthead h2 { font-size:clamp(1.25rem,1.7vw,1.5625rem); }
-    .db-masthead p { color:#deefff; margin:0.25rem 0 0; line-height:1.6; font-size:0.8125rem; }
+    .db-overview,.db-workshop {
+      min-width:0; padding:var(--db-space); border:1px solid var(--glass-edge); border-radius:var(--db-radius);
+      box-shadow:var(--glass-shadow); -webkit-backdrop-filter:var(--glass-filter); backdrop-filter:var(--glass-filter);
+    }
+    .db-overview {
+      display:flex; flex-direction:column; align-self:stretch; justify-content:center; gap:1.25rem;
+      background:linear-gradient(152deg,#17447564,#07194272),var(--glass-navy);
+      color:#fff; border-color:#ffdf9cbb;
+    }
+    .db-heading { display:grid; justify-items:center; gap:1rem; text-align:center; }
+    .db-heading h2 { font-size:1.35rem; letter-spacing:.015em; }
+    .db-emblem {
+      position:relative; display:grid; place-items:center; width:6.1rem; aspect-ratio:1;
+      border-radius:50%; border:1px solid #ffe7aa99; box-shadow:inset 0 1px 18px #8acaff40,0 0 0 .32rem #a6d9ff14;
+      background:radial-gradient(#92ecff7a,#679bfc2e 63%,transparent 70%);
+    }
+    .db-emblem::before,.db-emblem::after {
+      content:""; position:absolute; width:.42rem; height:.42rem; background:#ffdf88; transform:rotate(45deg);
+    }
+    .db-emblem::before { left:-.21rem; }
+    .db-emblem::after { right:-.21rem; }
+    .db-emblem .db { --treasure-size:4.8rem; filter:drop-shadow(0 5px 8px #08164091); }
     .studio-db-status {
-      display:flex; align-items:center; justify-content:space-between; gap:0.75rem;
-      padding:0.5rem 0.5625rem 0.5rem 0.9375rem; color:#fff; margin-left:auto; flex:none;
-      background:#0c244baa; border:1px solid #defcff40; border-radius:12px; font-size:0.8125rem;
+      display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:.5rem;
+      margin-top:.45rem; color:#d8e8ff; font-size:.78rem;
     }
-    .studio-db-status strong { color:#ffe09d; background:#27364c; padding:0.25rem 0.6875rem; border-radius:6px; }
-    .studio-db-status .good { color:#a2ffe3; background:#135556; }
-    #database-config-editor {
-      margin:0; gap:1.125rem; padding:1.375rem var(--inset);
-      grid-template-columns:minmax(0,1fr);
+    .studio-db-status strong {
+      display:inline-flex; align-items:center; gap:.32rem; padding:.15rem .54rem; border-radius:99px;
+      color:#ffe2a6; font-size:.75rem; background:#342e40c9;
     }
+    .studio-db-status strong::before { content:""; width:.38rem; height:.38rem; border-radius:50%; background:currentColor; }
+    .studio-db-status .good { color:#9effdc; background:#085054cf; }
+    .studio-db-status .error { color:#ffd4df; background:#722f4e; }
+    .db-snapshot { margin:0; padding:.18rem .8rem; border-radius:.8rem; background:#0618384d; font-size:.78rem; }
+    .db-snapshot div { display:flex; align-items:baseline; justify-content:space-between; gap:.6rem; padding-block:.63rem; }
+    .db-snapshot div + div { border-top:1px solid #d7e6ff2b; }
+    .db-snapshot dt { color:#ccdefb; flex:none; }
+    .db-snapshot dd { margin:0; font-weight:650; text-align:right; overflow-wrap:anywhere; }
+    .db-scope { margin:0; color:#daebff; font-size:.74rem; line-height:1.75; }
+    .db-scope span { display:inline-block; }
+
+    .db-workshop { --muted:var(--glass-muted); align-self:stretch; align-content:space-between; gap:1rem; background:var(--sheet); grid-template-columns:minmax(0,1fr); }
     #database-config-editor .config-group {
       min-width:0; margin:0; padding:0; background:none; border:0; box-shadow:none;
     }
-    #database-config-editor .db-groups { display:grid; gap:1.125rem; grid-template-columns:minmax(0,1fr); }
+    #database-config-editor .db-groups,.db-fields { display:grid; gap:.85rem; grid-template-columns:minmax(0,1fr); }
     .db-workshop fieldset { margin:0; border:none; padding:0; min-width:0; }
     .db-workshop legend {
-      display:flex; align-items:center; gap:0.625rem; width:100%; padding:0;
-      color:var(--ink); font-size:1.0625rem; font-weight:700; margin:0 0 0.75rem;
+      display:flex; align-items:center; gap:.56rem; width:100%; padding:0; color:var(--ink);
+      font-size:1.16rem; font-weight:700; margin:0 0 1rem;
     }
     .db-workshop legend::before {
-      content:""; width:0.625rem; height:0.625rem; border:2px solid var(--worktop); outline:1px solid #d79c40;
-      background:linear-gradient(140deg,#fff0b3,#e2a031); transform:rotate(45deg); margin-inline:0.125rem;
+      content:""; width:.48rem; height:.48rem; border:2px solid var(--panel); outline:1px solid #cd903d;
+      background:linear-gradient(140deg,#fff0b3,#e2a031); transform:rotate(45deg); margin-inline:.14rem;
     }
-    .db-workshop legend::after { content:""; flex:1; height:0.0625rem; background:linear-gradient(90deg,var(--edge),transparent); }
-    #database-config-editor :is(fieldset, details) .config-fields {
-      grid-template-columns:repeat(2,minmax(0,1fr)); gap:0.75rem 1.25rem; align-items:start;
+    .db-workshop legend::after { content:""; flex:1; height:1px; background:linear-gradient(90deg,var(--edge),transparent); }
+    .db-fields .config-field,.db-pair {
+      display:grid; grid-template-columns:var(--db-label) minmax(0,1fr); align-items:center; gap:.22rem .7rem; min-width:0;
     }
-    #database-config-editor fieldset.db-server .config-fields { grid-template-columns:1.2fr .73fr 1fr; }
-    #database-config-editor details .config-field:last-child { grid-column:1 / -1; }
-    #database-config-editor .config-field label { color:var(--muted); font-size:0.875rem; font-weight:600; }
-    #database-config-editor .config-field small, #database-config-editor .config-message { font-size:0.75rem; }
-    #database-config-editor .config-field :is(input, select) {
-      min-height:2.8125rem; border:1px solid var(--edge); background:var(--glass-field);
-      color:var(--ink); font-size:0.9375rem; border-radius:11px;
+    .db-pair { grid-template-columns:var(--db-label) minmax(0,1fr) auto 5.9rem; }
+    .db-pair .config-field { display:contents; }
+    .db-pair :is(label,.config-input-wrap,select) { grid-row:1; }
+    #database-config-editor .config-field label { font-size:.83rem; font-weight:600; color:var(--ink); }
+    #database-config-editor .config-field small { grid-column:2/-1; color:var(--muted); font-size:.7rem; }
+    @media (min-width:601px) {
+      #database-config-editor .db-security .config-field:first-child small { grid-column:2; }
+      #database-config-editor .db-security .config-field:last-child small { grid-column:3/-1; text-align:right; }
+    }
+    #database-config-editor .config-field :is(input,select) {
+      min-height:var(--db-control,max(44px,2.45rem)); border:1px solid var(--edge); background:var(--glass-field);
+      color:var(--ink); font-size:.86rem; border-radius:.55rem; padding-inline-start:.72rem;
+    }
+    #database-config-editor :is(input,select):not([type="checkbox"]):focus-visible {
+      border-color:var(--primary); outline:2px solid var(--primary); outline-offset:1px;
     }
     .studio-db-advanced { min-width:0; }
     .studio-db-advanced > summary {
-      display:flex; flex-wrap:wrap; align-items:center; gap:0.25rem 0.75rem;
-      min-height:2.875rem; padding:0.5625rem 0.9375rem; border-radius:10px;
-      background:var(--glass-inset); color:var(--primary-dark); box-shadow:var(--glass-rim);
-      cursor:pointer; list-style:none; font-size:0.875rem; font-weight:700;
+      display:flex; align-items:center; flex-wrap:wrap; gap:.22rem .65rem;
+      min-height:var(--db-control,max(44px,2.6rem)); padding:.52rem .8rem; border-radius:.62rem;
+      background:var(--glass-inset); color:var(--primary-dark); border:1px solid var(--glass-edge); box-shadow:var(--glass-rim);
+      cursor:pointer; list-style:none; font-size:.82rem; font-weight:650;
     }
     .studio-db-advanced > summary::-webkit-details-marker { display:none; }
     .studio-db-advanced > summary::after {
-      content:""; width:0.4375rem; height:0.4375rem; margin-inline-start:auto;
-      border:solid currentColor; border-width:0 1.75px 1.75px 0; transform:rotate(45deg);
+      content:""; width:.44rem; height:.44rem; margin-inline-start:auto;
+      border:solid currentColor; border-width:0 1.75px 1.75px 0; transform:translateY(-15%) rotate(45deg);
     }
-    .studio-db-advanced[open] > summary::after { transform:rotate(225deg); }
+    .studio-db-advanced[open] > summary::after { transform:translateY(15%) rotate(225deg); }
     .studio-db-advanced > summary:focus-visible { outline:2px solid var(--primary); outline-offset:3px; }
-    .studio-db-advanced > summary small { color:var(--muted); font-size:0.75rem; font-weight:500; }
-    .studio-db-advanced[open] > .config-fields { margin-top:0.9375rem; }
-    #database-config-editor .config-actions { flex-wrap:wrap; gap:0.5625rem; justify-content:flex-end; }
-    #database-config-editor .config-actions button { min-height:2.75rem; min-width:8.5rem; }
+    .studio-db-advanced > summary small { color:var(--muted); font-size:.74rem; font-weight:500; }
+    .studio-db-advanced[open] > .db-fields { margin-top:.85rem; }
+    #database-config-editor .config-actions {
+      display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:.62rem;
+      padding-top:.95rem; border-top:1px solid var(--edge);
+    }
+    #database-config-editor .config-actions button { min-height:var(--db-control,max(44px,2.48rem)); min-width:7rem; }
+    .db-footnote,#database-config-editor .config-message { font-size:.71rem; line-height:1.6; overflow-wrap:anywhere; }
+    .db-footnote { color:var(--muted); }
+    .db-footnote :is(.ok,.error) + span { display:none; }
     #database-config-editor .config-message:empty { display:none; }
-    #database-config-editor .database-test-result { margin:0; overflow-wrap:anywhere; }
-    .db-footnote {
-      flex:1 1 250px; margin:0; color:var(--muted); font-size:0.8125rem; line-height:1.65;
+    #database-config-editor .config-message { grid-column:1/-1; grid-row:1; }
+    #database-config-editor .database-test-result {
+      padding:0; margin:0; border:none; color:var(--primary-dark); background:none; line-height:inherit; font-size:inherit;
     }
-    #database-config-editor .config-actions .config-message:not(:empty) { order:1; width:100%; }
-    @media (max-height:810px) and (min-width:861px) {
-      #database-config-editor { padding-top:0.9375rem; gap:0.75rem; }
-      .db-masthead { padding-block:0.75rem; }
-      .db-masthead .db { --treasure-size:3.875rem; }
-      #database-config-editor .db-groups { gap:0.75rem; }
-      .db-workshop legend { margin-bottom:0.5rem; }
+    #database-config-editor .database-test-result:is(.ok,.error) {
+      padding:.32rem .55rem; border-radius:.48rem; line-height:1.45; white-space:normal;
     }
-    @media (max-width:890px) {
-      .db-footnote { flex-basis:100%; font-size:0.75rem; }
-      .db-masthead { column-gap:0.75rem; }
-      .db-masthead .db { --treasure-size:4rem; }
-      #database-config-editor .config-actions { justify-content:start; }
+    #database-config-editor .database-test-result.ok { background:var(--mint); color:var(--mint-ink); }
+    #database-config-editor .database-test-result.error { background:var(--danger-bg); color:var(--danger); }
+    @media (min-width:961px) {
+      .db-layout:has(details[open]) .db-overview { justify-content:space-evenly; }
+      /* 高级设置按同一列对齐，缩减空隙以容纳两行额外参数。 */
+      .db-workshop:has(details[open]) { padding-block:.85rem; gap:.7rem; }
+      .db-workshop:has(details[open]) legend { margin-bottom:.5rem; }
+      #database-config-editor:has(details[open]) :is(.db-fields,.db-groups) { row-gap:.52rem; }
+      #database-config-editor:has(details[open]) .config-actions { padding-top:.6rem; }
+      .studio-db-advanced[open] > .db-fields { margin-top:.55rem; }
     }
-    @media (max-width:660px) {
-      .db-workshop { --inset:16px; border-radius:18px; }
-      .db-masthead { display:grid; grid-template-columns:auto minmax(0,1fr); padding-block:0.875rem; gap:0.625rem; }
-      .db-masthead p { grid-column:1 / -1; margin:0; font-size:0.75rem; }
-      .db-masthead div:has(h2) { display:contents; }
-      .db-masthead .db { --treasure-size:3.25rem; }
-      .studio-db-status { grid-column:1 / -1; width:100%; padding:0.3125rem 0.5625rem; }
-      #database-config-editor { padding-top:0.9375rem; gap:0.875rem; }
-      #database-config-editor .db-groups { gap:0.9375rem; }
-      #database-config-editor fieldset.db-server .config-fields { grid-template-columns:minmax(0,1fr) minmax(96px,.52fr); gap:0.6875rem; }
-      .db-server .config-field:last-child { grid-column:1 / -1; }
-      .db-workshop legend { font-size:1rem; margin-bottom:0.5625rem; }
-      #database-config-editor :is(.db-login,details) .config-fields { grid-template-columns:minmax(0,1fr); }
-      #database-config-editor .config-field { gap:0.3125rem; }
+    @media (min-width:961px) and (min-aspect-ratio:5/3) {
+      #page-settings:has(details[open]) { padding-block:0; }
+      #database-config-editor:has(details[open]) { --db-control:clamp(44px,6.25dvh,2.45rem); }
+      #database-config-editor:has(details[open]) :is(.config-field small,.db-footnote) { line-height:1.4; }
+      #database-config-editor:has(details[open]) .db-fields { row-gap:.4rem; }
+    }
+    @media (min-width:961px) and (max-height:810px) {
+      #page-settings { --db-space:1.12rem; }
+      .db-overview { gap:.88rem; }
+      .db-heading { gap:.78rem; }
+      .db-emblem { width:5.2rem; }
+      .db-emblem .db { --treasure-size:4.1rem; }
+      #database-config-editor .db-groups,.db-fields { gap:.65rem; }
+      .db-snapshot div { padding-block:.5rem; }
+      .db-workshop legend { margin-bottom:.75rem; }
+    }
+    @media (max-width:960px) {
+      #page-settings { --db-space:1.08rem; }
+      .db-layout { grid-template-columns:minmax(0,1fr); }
+      .db-overview { gap:.83rem; }
+      .db-heading { display:flex; text-align:left; gap:.9rem; }
+      .db-heading h2 { font-size:1.2rem; }
+      .db-emblem { width:3.6rem; flex:none; }
+      .db-emblem .db { --treasure-size:2.9rem; }
+      .studio-db-status { justify-content:start; margin-top:.18rem; }
+      .db-snapshot { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:.55rem 0; }
+      .db-snapshot div { display:grid; justify-content:stretch; justify-items:center; gap:.12rem; min-width:0; padding:0 .4rem; }
+      .db-snapshot div + div { border:0; border-left:1px solid #d7e6ff2b; }
+      .db-snapshot dt { font-size:.72rem; }
+      .db-snapshot dd { min-width:0; text-align:center; }
+      .db-scope { line-height:1.5; }
+    }
+    @media (min-width:700px) and (max-width:960px) {
+      .db-overview { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; }
+      .db-scope { grid-column:1/-1; }
+    }
+    @media (max-width:760px) {
+      #page-settings { padding-block:0 .2rem; }
       #database-config-editor .config-field :is(input,select) { font-size:1rem; }
-      #database-config-editor .config-actions button { flex:1; min-width:0; padding-inline:0.3125rem; }
-      #database-config-editor .config-actions .config-message:not(:empty) { width:100%; }
-      .studio-db-advanced > summary { gap:0.3125rem; padding:0.5rem 0.5625rem; }
-      .studio-db-advanced > summary small { font-size:.75rem; }
+      #database-config-editor .config-field label { font-size:.9rem; }
+      #database-config-editor .config-field small,.db-footnote,#database-config-editor .config-message { font-size:.78rem; }
+    }
+    @media (max-width:600px) {
+      #page-settings { --db-space:1rem; }
+      .db-fields .config-field { grid-template-columns:minmax(0,1fr); gap:.34rem; }
+      .db-pair { grid-template-columns:minmax(0,1fr) 5.65rem; gap:.34rem .7rem; }
+      .db-pair :is(.config-input-wrap,select) { grid-row:2; }
+      #database-config-editor .db-security .config-field:first-child small { grid-column:1; }
+      #database-config-editor .db-security .config-field:last-child small { grid-column:2; }
+      #database-config-editor .config-field small { grid-column:1/-1; }
+      .db-workshop legend { margin-bottom:.68rem; font-size:1.06rem; }
+      #database-config-editor .db-groups,.db-fields { gap:.76rem; }
+      #database-config-editor .config-actions { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.52rem; padding-top:.7rem; }
+      .db-footnote { grid-column:1/-1; min-height:3.2em; display:grid; align-content:center; }
+      #database-config-editor .config-actions button { grid-column:auto; min-width:0; padding-inline:.25rem; font-size:.9rem; }
+      .studio-db-advanced > summary { display:grid; grid-template-columns:minmax(0,1fr) auto; font-size:.9rem; }
+      .studio-db-advanced > summary::after { grid-area:1/2/3; }
+      .studio-db-advanced > summary small { grid-column:1; }
     }
 
     /* 书桌上的分类指令便笺。四种颜色和页首图案对应常用操作。 */

@@ -2,14 +2,14 @@
 
 适用于 AstrBot **QQ 官方机器人**的小说下载、网盘分享与群聊管理插件，控制台集成在 AstrBot 工作台插件页中，并提供 QQ 阅读开放 API。
 
-![version](https://img.shields.io/badge/version-v6.1.751-2ea44f)
+![version](https://img.shields.io/badge/version-v6.1.752-2ea44f)
 ![AstrBot](https://img.shields.io/badge/AstrBot-plugin-4a90d9)
 ![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 | 项目 | 内容 |
 | --- | --- |
 | 作者 | 馒头 |
-| 版本 | v6.1.751 |
+| 版本 | v6.1.752 |
 | 仓库 | [TimShitPig/mantou_Bot](https://github.com/TimShitPig/mantou_Bot) |
 | 消息适配器 | 仅 QQ 官方（`qq_official` / `qqofficial`） |
 | 持久化 | MySQL；未配置时部分功能仅保留当前进程状态 |
@@ -114,7 +114,7 @@ AstrBot 插件配置页仅显示启动所需的 **9 项**：插件管理员、AP
 | 机器人 → 图床与教程 | 教程图片宽度与自建图床 API Token。Token 只写入，留空保留原值 |
 | 机器人 → 少年梦 | 手机号登录或导入已有会话 |
 | 机器人 → 网页与 API、控制台登录 | 服务共用的公开资源地址、监听地址、端口与控制台登录信息 |
-| 设置 | MySQL 连接参数、TLS、CA 证书、超时设置与连接测试 |
+| 设置 | 左侧显示已保存的 MySQL 连接状态、库名、TLS 策略和超时，右侧编辑连接参数并测试或保存。窄屏上下排列。测试只使用当前表单，保存后需重载插件生效 |
 | 小说 | 小说总开关、测试模式、平台开关和找书优先顺序 |
 | 网盘 | UC、夸克、百度账号卡片可直接启停和设置默认账号。点击昵称或右侧箭头进入账号设置，可修改上传目录。夸克显示已用容量、总容量和用量百分比 |
 | 机器人 → ZLibrary | 借阅证展示账号、会员、分组、额度、状态与时间。支持搜索、导入导出、单个或批量管理。点“注册设置”单独保存邮箱 API Key 和注册 rx，Key 留空保留原值 |

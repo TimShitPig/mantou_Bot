@@ -92,16 +92,23 @@
         </section>
 
         <section id="page-settings" class="page-view studio-system" data-page="settings" hidden>
-          <div id="settings" class="db-workshop">
-            <header class="db-masthead">
-              <span class="treasure db" aria-hidden="true"></span>
-              <div>
-                <h2>MySQL 数据库</h2>
-                <p>所有机器人共用数据库、账号和设置，聊天记录按机器人分开保存。</p>
-              </div>
-              <div class="studio-db-status">已保存的连接 <strong id="settings-db-status">读取中</strong></div>
-            </header>
-            <div id="database-config-editor" class="config-editor"><div class="empty">正在读取数据库配置…</div></div>
+          <div id="settings" class="db-layout">
+            <aside class="db-overview" aria-labelledby="db-heading">
+              <header class="db-heading">
+                <div class="db-emblem" aria-hidden="true"><span class="treasure db"></span></div>
+                <div>
+                  <h2 id="db-heading">MySQL 数据库</h2>
+                  <div class="studio-db-status">已保存的连接 <strong id="settings-db-status">读取中</strong></div>
+                </div>
+              </header>
+              <dl class="db-snapshot">
+                <div><dt>数据库名</dt><dd id="settings-db-name">—</dd></div>
+                <div><dt>TLS 策略</dt><dd id="settings-db-tls">—</dd></div>
+                <div><dt>连接超时</dt><dd id="settings-db-timeout">—</dd></div>
+              </dl>
+              <p class="db-scope"><span>机器人共用数据库、账号和设置。</span><span>聊天记录按机器人分开保存。</span></p>
+            </aside>
+            <div id="database-config-editor" class="config-editor db-workshop"><div class="empty">正在读取数据库配置…</div></div>
           </div>
         </section>
 """

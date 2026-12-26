@@ -942,8 +942,10 @@
           node.querySelector('[data-database-test]')?.addEventListener('click', () => testDatabaseConnection(node));
           node.querySelectorAll('[data-config-field]').forEach((input) => input.addEventListener('input', () => {
             databaseTestState.generation += 1; databaseTestState.abort?.abort(); databaseTestState.abort = null;
+            const failedSave = node.querySelector('[data-config-message].error');
+            if (failedSave) failedSave.textContent = '';
             const button = node.querySelector('[data-database-test]'); if (button) { button.disabled = !editable; button.textContent = '测试当前连接'; }
-            const result = node.querySelector('[data-database-test-result]'); if (result) { result.hidden = false; result.className = 'database-test-result'; result.textContent = '当前表单已更改，尚未测试；上方连接状态对应已保存的配置。'; }
+            const result = node.querySelector('[data-database-test-result]'); if (result) { result.hidden = false; result.className = 'database-test-result'; result.textContent = '参数已更改，尚未测试。'; }
           }));
         }
         node.querySelectorAll('[data-config-secret-toggle]').forEach((button) => {
@@ -993,10 +995,18 @@
           if (manager.isConnected) manager.querySelectorAll('[data-api-key-generate], [data-api-key-delete]').forEach((item) => { item.disabled = false; });
         }
       };
-      const renderDatabaseStatus = (database = {}) => {
-        const status = String(database.status || '--');
+      // 只展示工作台读取的已保存值，输入和手动测试均不修改这份摘要。
+      const renderDatabaseStatus = (database = {}, configFields = []) => {
+        const status = database.status || '—';
         const statusNode = $('settings-db-status');
-        if (statusNode) { statusNode.textContent = status; statusNode.classList.toggle('good', status === '正常'); }
+        statusNode.textContent = status;
+        statusNode.classList.toggle('good', status === '正常');
+        statusNode.classList.toggle('error', status === '异常');
+        const tls = configFields.find((field) => field.key === 'database_ssl_mode');
+        const timeout = configFields.find((field) => field.key === 'database_connect_timeout')?.value;
+        $('settings-db-name').textContent = database.name || (database.username ? '同用户名' : '—');
+        $('settings-db-tls').textContent = tls?.options?.find((item) => item.value === tls.value)?.label || '—';
+        $('settings-db-timeout').textContent = timeout ? `${timeout} 秒` : '—';
       };
       const collectConfigFields = (editor) => {
         const fields = {};
@@ -1024,7 +1034,7 @@
           const result = await api('database/test', {method:'POST', body:JSON.stringify({fields:collectConfigFields(editor), appid}), signal:controller.signal});
           if (!isCurrent()) return;
           const connected = result.connected === true;
-          const details = [String(result.message || (connected ? '数据库连接成功。' : '数据库连接失败，请检查连接参数。')), '本次测试使用当前表单，未保存配置。'];
+          const details = [String(result.message || (connected ? '数据库连接成功。' : '数据库连接失败，请检查连接参数。')), '本次仅测试，未保存配置。'];
           if (connected && /^\d+(?:\.\d+){1,3}(?:[-.][A-Za-z0-9_.-]{1,64})?$/.test(String(result.version || ''))) details.push(`MySQL 版本：${result.version}`);
           if (!connected && Number.isInteger(result.mysql_code)) details.push(`MySQL 错误码：${result.mysql_code}`);
           output.className = `database-test-result ${connected ? 'ok' : 'error'}`; output.textContent = details.join(String.fromCharCode(10));
@@ -1516,7 +1526,7 @@
         adminRoster.hidden = !$('basic-config-editor').querySelector('[data-settings-open="admins"]');
         renderConfigEditor('qq-reader-api-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'qq_reader_api_settings');
         renderConfigEditor('database-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'database_settings');
-        renderDatabaseStatus(database);
+        renderDatabaseStatus(database, configFields);
         renderQQAuthEditor(data.qq_reader || {});
       };
       const zlibraryAccountState = {request:0, abort:null, appid:'', data:null, loadedAt:0, loading:false, page:0, busy:new Set(), rowErrors:new Set(), filter:'all', search:'', group:'', selected:new Set(), mutating:false, modal:null};
@@ -4991,6 +5001,7 @@
         document.querySelectorAll('#console-workspace input,#console-workspace textarea,#qq-reader-account-dialog input,#jinjiang-account-dialog input').forEach((node) => { node.value = ''; });
         closeRobotDialog();
         for (const id of ['pan-grid','basic-config-editor','qq-reader-api-config-editor','database-config-editor']) if ($(id)) $(id).replaceChildren();
+        renderDatabaseStatus();
         showNotice(''); showBotPicker(); renderBotProfiles();
         document.querySelectorAll('[data-page]').forEach((node) => { node.hidden = true; });
         for (const url of browserMediaObjectUrls.values()) { try { URL.revokeObjectURL(url); } catch (_) {} }

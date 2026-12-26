@@ -257,10 +257,17 @@
       --veil:#f0faff12;
       inset:50% auto auto 50%; transform:translate(-50%,-50%); width:max(100vw,183dvh); height:max(100dvh,54.5vw);
       --landscape:url("./horizons.webp");
-      background:linear-gradient(var(--veil),var(--veil)),var(--landscape) center top/100% auto no-repeat;
+      background:linear-gradient(var(--veil),var(--veil)),var(--landscape) center top/100% auto no-repeat,
+        var(--scene-base,transparent);
     }
     :root[data-theme="dark"] .shell:has(#page-pans:not([hidden]))::before { --veil:#0b215962; filter:brightness(.72) saturate(.94); }
     .shell:has(:is(#page-help,#page-settings):not([hidden]))::before { --landscape:url("./atelier.webp"); }
+    /* 工坊插画未就绪时仍给两块玻璃提供窗光和暖色底景。 */
+    .shell:has(#page-settings:not([hidden]))::before {
+      --scene-base:radial-gradient(ellipse 52% 70% at 55% 18%,#9ce2ff,#c4e1f8a1 50%,transparent),
+        radial-gradient(ellipse 65% 51% at 38% 95%,#e2ad72,#ffe0aeca 46%,transparent),
+        linear-gradient(120deg,#789cc5,#ffdc9d 46%,#8ea5d8);
+    }
     .shell:has(#page-help:not([hidden]))::before { --veil:#2c160d09; background-position:center bottom; }
     :root[data-theme="dark"] .shell:has(:is(#page-help,#page-settings):not([hidden]))::before {
       --veil:#0b184472; filter:brightness(.72) saturate(.91);
