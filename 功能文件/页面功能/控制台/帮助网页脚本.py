@@ -942,10 +942,16 @@
           node.querySelector('[data-database-test]')?.addEventListener('click', () => testDatabaseConnection(node));
           node.querySelectorAll('[data-config-field]').forEach((input) => input.addEventListener('input', () => {
             databaseTestState.generation += 1; databaseTestState.abort?.abort(); databaseTestState.abort = null;
+            更新数据库改动标记(input);
             const failedSave = node.querySelector('[data-config-message].error');
             if (failedSave) failedSave.textContent = '';
             const button = node.querySelector('[data-database-test]'); if (button) { button.disabled = !editable; button.textContent = '测试当前连接'; }
-            const result = node.querySelector('[data-database-test-result]'); if (result) { result.hidden = false; result.className = 'database-test-result'; result.textContent = '参数已更改，尚未测试。'; }
+            const result = node.querySelector('[data-database-test-result]');
+            if (result) {
+              result.hidden = !node.querySelector('.db-mark:not([hidden])');
+              result.className = 'database-test-result';
+              result.textContent = result.hidden ? '' : '参数已更改，尚未测试。';
+            }
           }));
         }
         node.querySelectorAll('[data-config-secret-toggle]').forEach((button) => {
@@ -956,6 +962,13 @@
             updatePasswordToggle(button, input, saved);
           });
           button.addEventListener('click', () => void toggleConfigPassword(button, input, saved));
+          const dbSection = button.closest('[data-db-section="login"]');
+          dbSection?.addEventListener('toggle', () => {
+            if (dbSection.open) return;
+            if (savedCredentialView?.button === button) clearSavedCredential();
+            input.type = 'password';
+            updatePasswordToggle(button, input, saved);
+          });
           updatePasswordToggle(button, input, saved);
         });
       };
@@ -995,18 +1008,27 @@
           if (manager.isConnected) manager.querySelectorAll('[data-api-key-generate], [data-api-key-delete]').forEach((item) => { item.disabled = false; });
         }
       };
-      // 只展示工作台读取的已保存值，输入和手动测试均不修改这份摘要。
+      // 分组标题只展示已保存的配置，输入草稿和连接测试不写回摘要。
       const renderDatabaseStatus = (database = {}, configFields = []) => {
         const status = database.status || '—';
         const statusNode = $('settings-db-status');
         statusNode.textContent = status;
         statusNode.classList.toggle('good', status === '正常');
         statusNode.classList.toggle('error', status === '异常');
+        if (!$('settings-db-name')) return;
         const tls = configFields.find((field) => field.key === 'database_ssl_mode');
         const timeout = configFields.find((field) => field.key === 'database_connect_timeout')?.value;
-        $('settings-db-name').textContent = database.name || (database.username ? '同用户名' : '—');
+        const host = String(database.address || '').trim();
+        const ipv6 = host.indexOf(':') !== host.lastIndexOf(':') && !host.startsWith('[');
+        const address = ipv6 ? '[' + host + ']' : host;
+        const port = database.port && !/^(?:[^:]+|\[[^\]]+\]):\d+$/.test(address) ? ':' + database.port : '';
+        $('settings-db-server').textContent = !host ? '未填写服务器地址'
+          : /[\s/@?#]/.test(host) ? '自定义地址' : address + port;
+        $('settings-db-name').textContent = database.name || (database.username ? '同用户名' : '未设置');
+        $('settings-db-user').textContent = database.username || '未设置';
+        $('settings-db-password').textContent = database.password_configured ? '已设置密码' : '未设置密码';
         $('settings-db-tls').textContent = tls?.options?.find((item) => item.value === tls.value)?.label || '—';
-        $('settings-db-timeout').textContent = timeout ? `${timeout} 秒` : '—';
+        $('settings-db-timeout').textContent = timeout ? `连接超时 ${timeout} 秒` : '未设置超时';
       };
       const collectConfigFields = (editor) => {
         const fields = {};
@@ -1023,6 +1045,8 @@
         const button = editor.querySelector('[data-database-test]');
         const output = editor.querySelector('[data-database-test-result]');
         if (!button || !output || button.disabled || !consoleAppid) return;
+        const failedSave = editor.querySelector('[data-config-message].error');
+        if (failedSave) failedSave.textContent = '';
         const appid = consoleAppid, scopeGeneration = consoleGeneration;
         const generation = ++databaseTestState.generation;
         databaseTestState.abort?.abort();

@@ -92,23 +92,51 @@
         </section>
 
         <section id="page-settings" class="page-view studio-system" data-page="settings" hidden>
-          <div id="settings" class="db-layout">
-            <aside class="db-overview" aria-labelledby="db-heading">
-              <header class="db-heading">
-                <div class="db-emblem" aria-hidden="true"><span class="treasure db"></span></div>
-                <div>
-                  <h2 id="db-heading">MySQL 数据库</h2>
-                  <div class="studio-db-status">已保存的连接 <strong id="settings-db-status">读取中</strong></div>
-                </div>
-              </header>
-              <dl class="db-snapshot">
-                <div><dt>数据库名</dt><dd id="settings-db-name">—</dd></div>
-                <div><dt>TLS 策略</dt><dd id="settings-db-tls">—</dd></div>
-                <div><dt>连接超时</dt><dd id="settings-db-timeout">—</dd></div>
-              </dl>
-              <p class="db-scope"><span>机器人共用数据库、账号和设置。</span><span>聊天记录按机器人分开保存。</span></p>
-            </aside>
-            <div id="database-config-editor" class="config-editor db-workshop"><div class="empty">正在读取数据库配置…</div></div>
-          </div>
+          <article id="settings" class="db-preferences" aria-labelledby="db-heading">
+            <header class="db-intro">
+              <span class="treasure db" aria-hidden="true"></span>
+              <h2 id="db-heading">MySQL 数据库</h2>
+              <div class="db-health"><span>已保存的连接</span><strong id="settings-db-status">读取中</strong></div>
+              <p><span>所有机器人共用数据库、账号和设置，</span><span>聊天记录按机器人分开保存。</span></p>
+            </header>
+            <div id="database-config-editor" class="config-editor"><div class="empty">正在读取数据库配置…</div></div>
+          </article>
+
+          <template id="db-sections">
+            <details name="mysql-settings" class="db-entry" data-db-section="server">
+              <summary>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="7" rx="2.3"/><rect x="3" y="14" width="18" height="7" rx="2.3"/>
+                  <path d="M6.7 6.5h.1m0 11h-.1M14 6.5h3m-3 11h3"/>
+                </svg>
+                <span class="db-entry-title">服务器与数据库<span class="db-mark" hidden>未保存</span></span>
+                <span class="db-detail" id="settings-db-server"></span>
+                <span class="db-value" id="settings-db-name"></span>
+              </summary>
+              <div class="db-inputs"></div>
+            </details>
+            <details name="mysql-settings" class="db-entry" data-db-section="login">
+              <summary>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M10.4 10.6a5.8 5.8 0 1 1 3 3L11 16H8v3H5.5v2H2.8v-2.8z"/><circle cx="16" cy="7.8" r="1.2"/>
+                </svg>
+                <span class="db-entry-title">登录凭据<span class="db-mark" hidden>未保存</span></span>
+                <span class="db-detail" id="settings-db-password"></span>
+                <span class="db-value" id="settings-db-user"></span>
+              </summary>
+              <div class="db-inputs"></div>
+            </details>
+            <details name="mysql-settings" class="db-entry" data-db-section="security">
+              <summary>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 2.5c2.5 1.7 5.5 2.8 8 3.3v5.1c0 5-3.7 8.6-8 10.6-4.3-2-8-5.6-8-10.6V5.8c2.5-.5 5.5-1.6 8-3.3Z"/><path d="m8.6 11.7 2.3 2.3 4.6-4.7"/>
+                </svg>
+                <span class="db-entry-title">安全与超时<span class="db-mark" hidden>未保存</span></span>
+                <span class="db-detail" id="settings-db-timeout"></span>
+                <span class="db-value" id="settings-db-tls"></span>
+              </summary>
+              <div class="db-inputs"></div>
+            </details>
+          </template>
         </section>
 """

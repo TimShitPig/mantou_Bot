@@ -127,192 +127,167 @@
       .sky-capacity { margin-top:5px; }
     }
 
-    /* 已保存的连接与待提交的表单独立展示，只有两块外层面板取样背景。 */
+    /* 数据库偏好设置。整张清单共用一个磨砂层，三组原生折叠项只改变可见区域。 */
     #page-settings {
-      --db-space:clamp(16px,1.45rem,48px); --db-gap:clamp(14px,1rem,36px);
-      --db-label:5rem; --db-radius:clamp(18px,1.3rem,36px);
-      width:min(100%,54rem); padding-block:.5rem;
+      --db-pad:clamp(16px,2rem,72px); --db-gap:clamp(14px,1.16rem,40px);
+      --muted:var(--glass-muted); width:min(100%,46rem); padding-block:.75rem;
     }
-    .db-layout {
-      display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2.12fr);
-      gap:var(--db-gap); align-items:start;
+    .db-preferences {
+      min-width:0; padding:var(--db-pad); border:1px solid var(--glass-edge); border-radius:1.55rem;
+      background:var(--sheet); box-shadow:var(--glass-shadow);
+      -webkit-backdrop-filter:var(--glass-overlay-filter); backdrop-filter:var(--glass-overlay-filter);
     }
-    .db-overview,.db-workshop {
-      min-width:0; padding:var(--db-space); border:1px solid var(--glass-edge); border-radius:var(--db-radius);
-      box-shadow:var(--glass-shadow); -webkit-backdrop-filter:var(--glass-filter); backdrop-filter:var(--glass-filter);
+    .db-intro {
+      display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center;
+      column-gap:.85rem; row-gap:.25rem; margin-bottom:1.4rem;
     }
-    .db-overview {
-      display:flex; flex-direction:column; align-self:stretch; justify-content:center; gap:1.25rem;
-      background:linear-gradient(152deg,#17447564,#07194272),var(--glass-navy);
-      color:#fff; border-color:#ffdf9cbb;
+    .db-intro .db { --treasure-size:3.8rem; grid-row:1/3; filter:drop-shadow(0 3px 3px #182b5226); }
+    .db-intro h2 { font-size:1.6rem; line-height:1.28; }
+    .db-intro p { grid-column:2/-1; margin:0; color:var(--muted); font-size:.82rem; line-height:1.52; }
+    .db-health { display:flex; align-items:center; gap:.52rem; color:var(--muted); font-size:.79rem; }
+    .db-health strong {
+      display:inline-flex; align-items:center; gap:.35rem; padding:.21rem .58rem; border-radius:2rem;
+      color:var(--peach-ink); background:var(--peach); font-weight:650; line-height:1.5;
     }
-    .db-heading { display:grid; justify-items:center; gap:1rem; text-align:center; }
-    .db-heading h2 { font-size:1.35rem; letter-spacing:.015em; }
-    .db-emblem {
-      position:relative; display:grid; place-items:center; width:6.1rem; aspect-ratio:1;
-      border-radius:50%; border:1px solid #ffe7aa99; box-shadow:inset 0 1px 18px #8acaff40,0 0 0 .32rem #a6d9ff14;
-      background:radial-gradient(#92ecff7a,#679bfc2e 63%,transparent 70%);
+    .db-health strong::before { content:""; width:.4rem; height:.4rem; border-radius:50%; background:currentColor; }
+    .db-health .good { color:var(--mint-ink); background:var(--mint); }
+    .db-health .error { color:var(--danger); background:var(--danger-bg); }
+    #database-config-editor { grid-template-columns:minmax(0,1fr); gap:var(--db-gap); }
+    .db-entries {
+      min-width:0; border-radius:1rem; border:1px solid var(--glass-edge);
+      background:var(--glass-inset); box-shadow:var(--glass-rim);
     }
-    .db-emblem::before,.db-emblem::after {
-      content:""; position:absolute; width:.42rem; height:.42rem; background:#ffdf88; transform:rotate(45deg);
+    .db-entry { position:relative; min-width:0; }
+    .db-entry + .db-entry::before {
+      content:""; position:absolute; inset:0 1.15rem auto; height:1px;
+      background:color-mix(in srgb,var(--edge) 76%,transparent);
     }
-    .db-emblem::before { left:-.21rem; }
-    .db-emblem::after { right:-.21rem; }
-    .db-emblem .db { --treasure-size:4.8rem; filter:drop-shadow(0 5px 8px #08164091); }
-    .studio-db-status {
-      display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:.5rem;
-      margin-top:.45rem; color:#d8e8ff; font-size:.78rem;
+    .db-entry:first-child { border-top-left-radius:inherit; border-top-right-radius:inherit; }
+    .db-entry:last-child { border-bottom-left-radius:inherit; border-bottom-right-radius:inherit; }
+    .db-entry > summary {
+      display:grid; grid-template-columns:auto minmax(0,1fr) minmax(0,max-content) auto;
+      grid-template-areas:"icon title value arrow" "icon detail value arrow";
+      column-gap:.86rem; row-gap:.14rem; align-items:center;
+      min-height:5.2rem; padding:.92rem 1.18rem; border-radius:inherit;
+      cursor:pointer; list-style:none; user-select:none; -webkit-tap-highlight-color:transparent;
     }
-    .studio-db-status strong {
-      display:inline-flex; align-items:center; gap:.32rem; padding:.15rem .54rem; border-radius:99px;
-      color:#ffe2a6; font-size:.75rem; background:#342e40c9;
+    .db-entry > summary::-webkit-details-marker { display:none; }
+    .db-entry > summary::after {
+      content:""; grid-area:arrow; width:.44rem; height:.44rem; margin:0 .15rem;
+      border:solid var(--muted); border-width:0 2px 2px 0; transform:rotate(45deg) translate(-15%,-15%);
     }
-    .studio-db-status strong::before { content:""; width:.38rem; height:.38rem; border-radius:50%; background:currentColor; }
-    .studio-db-status .good { color:#9effdc; background:#085054cf; }
-    .studio-db-status .error { color:#ffd4df; background:#722f4e; }
-    .db-snapshot { margin:0; padding:.18rem .8rem; border-radius:.8rem; background:#0618384d; font-size:.78rem; }
-    .db-snapshot div { display:flex; align-items:baseline; justify-content:space-between; gap:.6rem; padding-block:.63rem; }
-    .db-snapshot div + div { border-top:1px solid #d7e6ff2b; }
-    .db-snapshot dt { color:#ccdefb; flex:none; }
-    .db-snapshot dd { margin:0; font-weight:650; text-align:right; overflow-wrap:anywhere; }
-    .db-scope { margin:0; color:#daebff; font-size:.74rem; line-height:1.75; }
-    .db-scope span { display:inline-block; }
-
-    .db-workshop { --muted:var(--glass-muted); align-self:stretch; align-content:space-between; gap:1rem; background:var(--sheet); grid-template-columns:minmax(0,1fr); }
-    #database-config-editor .config-group {
-      min-width:0; margin:0; padding:0; background:none; border:0; box-shadow:none;
+    .db-entry[open] > summary::after { transform:rotate(225deg) translate(-15%,-15%); border-color:var(--primary); }
+    .db-entry[open] .db-entry-title { color:var(--primary-dark); }
+    .db-entry > summary:focus-visible { outline:2px solid var(--primary); outline-offset:-3px; }
+    @media (hover:hover) {
+      .db-entry > summary:hover { background:color-mix(in srgb,var(--hover) 60%,transparent); }
     }
-    #database-config-editor .db-groups,.db-fields { display:grid; gap:.85rem; grid-template-columns:minmax(0,1fr); }
-    .db-workshop fieldset { margin:0; border:none; padding:0; min-width:0; }
-    .db-workshop legend {
-      display:flex; align-items:center; gap:.56rem; width:100%; padding:0; color:var(--ink);
-      font-size:1.16rem; font-weight:700; margin:0 0 1rem;
+    .db-entry svg {
+      grid-area:icon; width:2.65rem; height:2.65rem; padding:.58rem; border-radius:.72rem;
+      color:var(--primary); background:var(--primary-soft);
+      fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round;
     }
-    .db-workshop legend::before {
-      content:""; width:.48rem; height:.48rem; border:2px solid var(--panel); outline:1px solid #cd903d;
-      background:linear-gradient(140deg,#fff0b3,#e2a031); transform:rotate(45deg); margin-inline:.14rem;
+    .db-entry[data-db-section="login"] svg { background:var(--iris-bg); color:var(--iris-ink); }
+    .db-entry[data-db-section="security"] svg { background:var(--mint); color:var(--mint-ink); }
+    .db-entry-title { grid-area:title; align-self:end; font-size:1.02rem; font-weight:700; }
+    .db-mark {
+      display:inline-block; margin-left:.42rem; font-size:.62rem; font-weight:600; vertical-align:middle;
+      color:var(--primary-dark); background:var(--primary-soft); padding:.09rem .34rem; border-radius:.36rem;
     }
-    .db-workshop legend::after { content:""; flex:1; height:1px; background:linear-gradient(90deg,var(--edge),transparent); }
-    .db-fields .config-field,.db-pair {
-      display:grid; grid-template-columns:var(--db-label) minmax(0,1fr); align-items:center; gap:.22rem .7rem; min-width:0;
+    .db-mark[hidden] { display:none; }
+    .db-detail { grid-area:detail; align-self:start; color:var(--muted); font-size:.8rem; }
+    .db-value { grid-area:value; max-width:min(16rem,28vw); font-weight:550; font-size:.91rem; color:var(--ink); }
+    .db-detail,.db-value { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums; }
+    .db-inputs {
+      display:grid; grid-template-columns:minmax(0,1fr) minmax(0,.7fr) minmax(0,1.45fr); align-items:start;
+      padding:0 1.12rem 1.12rem; gap:.78rem .86rem;
     }
-    .db-pair { grid-template-columns:var(--db-label) minmax(0,1fr) auto 5.9rem; }
-    .db-pair .config-field { display:contents; }
-    .db-pair :is(label,.config-input-wrap,select) { grid-row:1; }
-    #database-config-editor .config-field label { font-size:.83rem; font-weight:600; color:var(--ink); }
-    #database-config-editor .config-field small { grid-column:2/-1; color:var(--muted); font-size:.7rem; }
-    @media (min-width:601px) {
-      #database-config-editor .db-security .config-field:first-child small { grid-column:2; }
-      #database-config-editor .db-security .config-field:last-child small { grid-column:3/-1; text-align:right; }
-    }
-    #database-config-editor .config-field :is(input,select) {
-      min-height:var(--db-control,max(44px,2.45rem)); border:1px solid var(--edge); background:var(--glass-field);
-      color:var(--ink); font-size:.86rem; border-radius:.55rem; padding-inline-start:.72rem;
-    }
-    #database-config-editor :is(input,select):not([type="checkbox"]):focus-visible {
-      border-color:var(--primary); outline:2px solid var(--primary); outline-offset:1px;
-    }
-    .studio-db-advanced { min-width:0; }
-    .studio-db-advanced > summary {
-      display:flex; align-items:center; flex-wrap:wrap; gap:.22rem .65rem;
-      min-height:var(--db-control,max(44px,2.6rem)); padding:.52rem .8rem; border-radius:.62rem;
-      background:var(--glass-inset); color:var(--primary-dark); border:1px solid var(--glass-edge); box-shadow:var(--glass-rim);
-      cursor:pointer; list-style:none; font-size:.82rem; font-weight:650;
-    }
-    .studio-db-advanced > summary::-webkit-details-marker { display:none; }
-    .studio-db-advanced > summary::after {
-      content:""; width:.44rem; height:.44rem; margin-inline-start:auto;
-      border:solid currentColor; border-width:0 1.75px 1.75px 0; transform:translateY(-15%) rotate(45deg);
-    }
-    .studio-db-advanced[open] > summary::after { transform:translateY(15%) rotate(225deg); }
-    .studio-db-advanced > summary:focus-visible { outline:2px solid var(--primary); outline-offset:3px; }
-    .studio-db-advanced > summary small { color:var(--muted); font-size:.74rem; font-weight:500; }
-    .studio-db-advanced[open] > .db-fields { margin-top:.85rem; }
-    #database-config-editor .config-actions {
-      display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:.62rem;
-      padding-top:.95rem; border-top:1px solid var(--edge);
-    }
-    #database-config-editor .config-actions button { min-height:var(--db-control,max(44px,2.48rem)); min-width:7rem; }
-    .db-footnote,#database-config-editor .config-message { font-size:.71rem; line-height:1.6; overflow-wrap:anywhere; }
-    .db-footnote { color:var(--muted); }
-    .db-footnote :is(.ok,.error) + span { display:none; }
-    #database-config-editor .config-message:empty { display:none; }
-    #database-config-editor .config-message { grid-column:1/-1; grid-row:1; }
-    #database-config-editor .database-test-result {
-      padding:0; margin:0; border:none; color:var(--primary-dark); background:none; line-height:inherit; font-size:inherit;
-    }
-    #database-config-editor .database-test-result:is(.ok,.error) {
-      padding:.32rem .55rem; border-radius:.48rem; line-height:1.45; white-space:normal;
-    }
-    #database-config-editor .database-test-result.ok { background:var(--mint); color:var(--mint-ink); }
-    #database-config-editor .database-test-result.error { background:var(--danger-bg); color:var(--danger); }
+    [data-db-section="server"] .db-inputs { grid-template-columns:minmax(0,1.4fr) minmax(0,.7fr) minmax(0,1fr); row-gap:6px; }
+    .db-inputs > small { grid-column:1/3; grid-row:2; line-height:1.55; }
     @media (min-width:961px) {
-      .db-layout:has(details[open]) .db-overview { justify-content:space-evenly; }
-      /* 高级设置按同一列对齐，缩减空隙以容纳两行额外参数。 */
-      .db-workshop:has(details[open]) { padding-block:.85rem; gap:.7rem; }
-      .db-workshop:has(details[open]) legend { margin-bottom:.5rem; }
-      #database-config-editor:has(details[open]) :is(.db-fields,.db-groups) { row-gap:.52rem; }
-      #database-config-editor:has(details[open]) .config-actions { padding-top:.6rem; }
-      .studio-db-advanced[open] > .db-fields { margin-top:.55rem; }
+      [data-db-section="server"] .config-field:last-child { grid-column:3; grid-row:1/3; }
     }
-    @media (min-width:961px) and (min-aspect-ratio:5/3) {
-      #page-settings:has(details[open]) { padding-block:0; }
-      #database-config-editor:has(details[open]) { --db-control:clamp(44px,6.25dvh,2.45rem); }
-      #database-config-editor:has(details[open]) :is(.config-field small,.db-footnote) { line-height:1.4; }
-      #database-config-editor:has(details[open]) .db-fields { row-gap:.4rem; }
+    [data-db-section="login"] .db-inputs { grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr); }
+    #database-config-editor .config-field label { font-size:.81rem; color:var(--ink); font-weight:600; }
+    #database-config-editor .db-inputs small { color:var(--muted); font-size:.74rem; }
+    #database-config-editor .config-field :is(input,select) {
+      min-width:0; min-height:max(44px,2.52rem); padding-inline-start:.64rem;
+      border:1px solid var(--edge); background:var(--glass-field); border-radius:.55rem; font-size:.9rem;
     }
-    @media (min-width:961px) and (max-height:810px) {
-      #page-settings { --db-space:1.12rem; }
-      .db-overview { gap:.88rem; }
-      .db-heading { gap:.78rem; }
-      .db-emblem { width:5.2rem; }
-      .db-emblem .db { --treasure-size:4.1rem; }
-      #database-config-editor .db-groups,.db-fields { gap:.65rem; }
-      .db-snapshot div { padding-block:.5rem; }
-      .db-workshop legend { margin-bottom:.75rem; }
+    #database-config-editor .config-field :is(input,select):focus-visible {
+      outline:2px solid var(--primary); outline-offset:1px;
+    }
+    #database-config-editor .config-actions {
+      display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:.62rem;
+    }
+    #database-config-editor .config-actions button { min-width:7.2rem; min-height:max(44px,2.54rem); font-size:.88rem; }
+    .db-feedback { color:var(--muted); line-height:1.55; overflow-wrap:anywhere; }
+    #database-config-editor :is(.db-feedback,.config-message,.database-test-result) { font-size:.79rem; }
+    .db-feedback .config-message:empty,.db-feedback .config-message:not(:empty) ~ *,
+    .db-feedback .database-test-result:not([hidden]) + span { display:none; }
+    #database-config-editor .database-test-result {
+      margin:0; padding:0; color:var(--primary-dark); background:none; border:none;
+      line-height:inherit; white-space:normal;
+    }
+    #database-config-editor .database-test-result.ok { color:var(--mint-ink); }
+    #database-config-editor .database-test-result.error { color:var(--danger); }
+    @media (min-width:761px) and (max-height:860px), (min-aspect-ratio: 5/3) and (min-width:761px) {
+      #page-settings { --db-pad:1.4rem; --db-gap:.95rem; padding-block:.12rem; }
+      .db-intro { margin-bottom:.95rem; }
+      .db-intro .db { --treasure-size:3.28rem; }
+      .db-entry > summary { min-height:4.22rem; padding-block:.6rem; }
+      .db-inputs { padding-bottom:.86rem; row-gap:.62rem; }
     }
     @media (max-width:960px) {
-      #page-settings { --db-space:1.08rem; }
-      .db-layout { grid-template-columns:minmax(0,1fr); }
-      .db-overview { gap:.83rem; }
-      .db-heading { display:flex; text-align:left; gap:.9rem; }
-      .db-heading h2 { font-size:1.2rem; }
-      .db-emblem { width:3.6rem; flex:none; }
-      .db-emblem .db { --treasure-size:2.9rem; }
-      .studio-db-status { justify-content:start; margin-top:.18rem; }
-      .db-snapshot { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:.55rem 0; }
-      .db-snapshot div { display:grid; justify-content:stretch; justify-items:center; gap:.12rem; min-width:0; padding:0 .4rem; }
-      .db-snapshot div + div { border:0; border-left:1px solid #d7e6ff2b; }
-      .db-snapshot dt { font-size:.72rem; }
-      .db-snapshot dd { min-width:0; text-align:center; }
-      .db-scope { line-height:1.5; }
-    }
-    @media (min-width:700px) and (max-width:960px) {
-      .db-overview { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; }
-      .db-scope { grid-column:1/-1; }
+      .db-inputs,[data-db-section="server"] .db-inputs { grid-template-columns:minmax(0,1.55fr) minmax(0,1fr); }
+      .db-inputs .config-field:nth-child(n+3) { grid-column:1/-1; }
+      .db-inputs > small + .config-field { margin-top:.33rem; }
     }
     @media (max-width:760px) {
-      #page-settings { padding-block:0 .2rem; }
+      .main:has(#page-settings:not([hidden])) { --studio-space:clamp(8px,2.5vw,14px); }
+      #page-settings { --db-pad:1rem; --db-gap:.76rem; padding-block:0; }
+      .db-intro { gap:.32rem .55rem; margin-bottom:.78rem; }
+      .db-intro .db { --treasure-size:2.74rem; grid-row:1; }
+      .db-intro h2 { font-size:1.25rem; }
+      .db-intro p { grid-column:1/-1; font-size:.86rem; }
+      .db-entry > summary { padding:.82rem; column-gap:.65rem; min-height:4.6rem; }
+      .db-entry + .db-entry::before { inset-inline:.82rem; }
+      .db-entry svg { width:2.3rem; height:2.3rem; padding:.48rem; }
+      .db-inputs { padding:0 .82rem .78rem; gap:.6rem; }
       #database-config-editor .config-field :is(input,select) { font-size:1rem; }
       #database-config-editor .config-field label { font-size:.9rem; }
-      #database-config-editor .config-field small,.db-footnote,#database-config-editor .config-message { font-size:.78rem; }
+      #database-config-editor .db-inputs small { font-size:.79rem; }
+      #database-config-editor .config-actions button { font-size:.93rem; }
+      #database-config-editor :is(.db-feedback,.config-message,.database-test-result) { font-size:.84rem; }
     }
-    @media (max-width:600px) {
-      #page-settings { --db-space:1rem; }
-      .db-fields .config-field { grid-template-columns:minmax(0,1fr); gap:.34rem; }
-      .db-pair { grid-template-columns:minmax(0,1fr) 5.65rem; gap:.34rem .7rem; }
-      .db-pair :is(.config-input-wrap,select) { grid-row:2; }
-      #database-config-editor .db-security .config-field:first-child small { grid-column:1; }
-      #database-config-editor .db-security .config-field:last-child small { grid-column:2; }
-      #database-config-editor .config-field small { grid-column:1/-1; }
-      .db-workshop legend { margin-bottom:.68rem; font-size:1.06rem; }
-      #database-config-editor .db-groups,.db-fields { gap:.76rem; }
-      #database-config-editor .config-actions { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.52rem; padding-top:.7rem; }
-      .db-footnote { grid-column:1/-1; min-height:3.2em; display:grid; align-content:center; }
-      #database-config-editor .config-actions button { grid-column:auto; min-width:0; padding-inline:.25rem; font-size:.9rem; }
-      .studio-db-advanced > summary { display:grid; grid-template-columns:minmax(0,1fr) auto; font-size:.9rem; }
-      .studio-db-advanced > summary::after { grid-area:1/2/3; }
-      .studio-db-advanced > summary small { grid-column:1; }
+    @media (max-width:550px) {
+      .db-health > span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+      .db-intro h2 { font-size:1.2rem; }
+      .db-preferences { border-radius:1.24rem; }
+      .db-entry > summary {
+        grid-template-columns:auto minmax(0,1fr) auto auto; min-height:4.58rem;
+        grid-template-areas:"icon title value arrow" "icon detail detail arrow";
+        padding:.72rem .8rem; column-gap:.52rem;
+      }
+      .db-value { max-width:25vw; color:var(--muted); font-size:.85rem; }
+      .db-entry-title { font-size:.96rem; }
+      .db-intro p span { display:inline-block; }
+      .db-mark { font-size:0; width:.44rem; height:.44rem; margin-left:.24rem; padding:0; background:var(--primary); }
+      .db-detail { font-size:.84rem; }
+      [data-db-section="server"] .db-inputs { grid-template-columns:minmax(0,1fr) 5.4rem; }
+      [data-db-section="login"] .db-inputs { grid-template-columns:minmax(0,1fr); }
+      #database-config-editor .config-actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
+      #database-config-editor .config-actions button { min-width:0; padding-inline:.3rem; }
+      .db-feedback { grid-column:1/-1; }
+    }
+    @media (max-width:370px) {
+      #page-settings { --db-pad:.82rem; }
+      .db-intro h2 { font-size:1.06rem; }
+      .db-intro .db { --treasure-size:2.26rem; }
+      .db-entry > summary { padding-inline:.58rem; column-gap:.4rem; }
+      .db-entry svg { width:2rem; height:2rem; }
+      .db-value { max-width:21vw; }
+      .db-inputs { padding-inline:.58rem; }
     }
 
     /* 书桌上的分类指令便笺。四种颜色和页首图案对应常用操作。 */
