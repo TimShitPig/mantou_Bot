@@ -123,7 +123,7 @@ def _组装工作台(登录用户名: str) -> dict[str, Any]:
             "name": 小说功能开关.功能显示名.get(功能名, 功能名),
             "enabled": bool(状态.get(功能名, True)),
         }
-        for 功能名 in 小说功能开关.默认状态
+        for 功能名 in 状态
     ]
     网盘定义 = (
         ("UC", "UC网盘", UC网盘.读取UC上传目录),
@@ -180,6 +180,7 @@ def _组装工作台(登录用户名: str) -> dict[str, Any]:
             "test_mode": bool(小说控制台状态["test_mode"]),
             "editable": 数据库已配置,
             "platforms": 平台列表,
+            "order_revision": 小说控制台状态.get("order_revision", ""),
         },
         "pans": {
             "active": 当前网盘,

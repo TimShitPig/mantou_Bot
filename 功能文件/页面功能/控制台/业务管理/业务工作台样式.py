@@ -1339,6 +1339,38 @@
     .novel-item[aria-pressed="false"] :is(.novel-symbol,.shelf-icon) { filter:grayscale(.94); opacity:.56; }
     .novel-item[aria-pressed="false"] .novel-check { background:#68768e; }
     .novel-item[aria-pressed="false"] .novel-check::before { transform:none; height:0; border-left:0; }
+
+    #novel-grid[data-sortable=true] .novel-item:not(:disabled) {
+      cursor:grab; touch-action:manipulation; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
+    }
+    #novel-grid[data-sortable=true] .novel-item :is(.novel-symbol,.shelf-icon,.novel-check) {
+      touch-action:none; pointer-events:auto;
+    }
+    #novel-grid.sorting .novel-item { cursor:grabbing; }
+    #novel-grid.sorting .novel-item.moving { opacity:.32; }
+    #novel-grid.sorting .novel-item:is(.insert-before,.insert-after)::before {
+      opacity:1; background:var(--primary-soft); outline:2px dashed var(--primary);
+    }
+    #novel-grid.sorting .novel-item:is(.insert-before,.insert-after)::after {
+      content:""; position:absolute; top:12%; bottom:12%; width:4px; border-radius:3px; background:var(--primary);
+    }
+    #novel-grid .insert-before::after { left:-2px; }
+    #novel-grid .insert-after::after { right:-2px; }
+    #novel-grid.sorting .wrong-group { cursor:not-allowed; }
+    #novel-grid.sorting .wrong-group::before { opacity:1; background:var(--danger-bg); outline:1px dashed var(--danger); }
+    #novels .novel-drag-ghost {
+      position:fixed; z-index:1000; top:0; left:0; margin:0; min-height:0; max-width:none; pointer-events:none;
+      border-radius:14px; border:1px solid var(--foil); box-shadow:0 5px 15px #101e4740;
+      background:var(--leaf); color:var(--ink); opacity:.94; transition:none; user-select:none;
+    }
+    #novels .novel-drag-ghost * { pointer-events:none; }
+    #novels[aria-busy=true] #novel-order-hint { color:var(--primary); }
+    .novel-album footer { align-items:center; gap:10px; }
+    .novel-album footer span { padding-inline:6px; }
+    @media(max-width:760px) {
+      .novel-desktop-hint { display:none; }
+      .novel-album footer { font-size:.74rem; }
+    }
     .novel-description { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
     .novel-album footer { display:grid; grid-template-columns:1fr 1fr; color:var(--muted); font-size:0.75rem; padding-bottom:14px; text-align:center; }
     @media (prefers-reduced-motion:no-preference) {

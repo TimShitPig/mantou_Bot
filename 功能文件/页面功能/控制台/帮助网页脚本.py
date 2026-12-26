@@ -436,6 +436,7 @@
         if (next !== 'messages' && activeView === 'messages') { hideMsgCtx(); msgModalIds.forEach((id) => setMsgModal(id, false, false)); closeMsgLightbox(); closeComposerMentionPicker(); closeGroupSettings(true); closeGroupRail(); stopMsgGroupSnapshots(); }
         if (push || next !== activeView) closeMobileMenu($('studio-more').contains(document.activeElement));
         const previousView = activeView;
+        if (next !== 'novels') cancelNovelDrag();
         if (next !== previousView) { closeMsgHeadMenu(); clearSavedCredential(); }
         setMessagesWorkspace(next === 'messages');
         if (previousView === 'pans' && next !== 'pans') void stopQuarkWebScan();
@@ -1431,30 +1432,7 @@
         $('console-version').textContent = data.version ? `v${data.version}` : '';
         $('console-version').hidden = !data.version; $('metric-version-meta').textContent = '当前加载版本';
         renderServerSnapshot(server, data.updated_at);
-        [['global-switch', '__global__', novels.global_enabled, '切换所有机器人的小说功能'], ['test-switch', '__test__', novels.test_mode, '切换所有机器人的管理员测试模式']].forEach(([id, key, enabled, label]) => { const node = $(id); node.className = `switch ${enabled ? 'on' : ''}`; node.dataset.switch = key; node.dataset.enabled = String(Boolean(enabled)); node.disabled = !novels.editable; node.setAttribute('aria-label', label); node.setAttribute('aria-pressed', String(Boolean(enabled))); });
-        const platforms = novels.platforms || [];
-        const enabledCount = platforms.filter((item) => item.enabled).length;
-        const totalCount = platforms.length;
-        if ($('novel-master-label')) $('novel-master-label').textContent = novels.global_enabled ? '下载入口已开启' : '下载入口已关闭';
-        if ($('novel-enabled-count')) $('novel-enabled-count').textContent = `${enabledCount} / ${totalCount} 已开启`;
-        if ($('novel-test-label')) $('novel-test-label').textContent = novels.test_mode ? '已开启，仅限管理员' : '测试模式未开启';
-
-        const marks = platforms.map((item) => {
-          const entryLabel = item.key === '书耽'
-            ? (item.enabled ? '允许找书和分享链接下载' : '已关闭书耽找书和下载')
-            : (item.enabled ? '允许识别链接并进入下载流程' : '当前不会响应此平台链接');
-          const art = novelArt.get(item.key) || 'novel-symbol symbol-b col-3 row-2';
-          return `<button type="button" class="novel-item" data-switch="${esc(item.key)}" data-enabled="${Boolean(item.enabled)}"
-            aria-label="切换${esc(item.name)}" aria-pressed="${Boolean(item.enabled)}" title="${esc(item.name)} · ${entryLabel}"
-            ${novels.editable ? '' : 'disabled'}>
-            <span aria-hidden="true" class="${art}"></span>
-            <strong>${esc(item.name)}</strong><span class="novel-check" aria-hidden="true"></span>
-            <span class="novel-description">${entryLabel}</span>
-          </button>`;
-        });
-        const midpoint = Math.ceil(totalCount / 2);
-        $('novel-grid').innerHTML = totalCount ? [marks.slice(0,midpoint),marks.slice(midpoint)]
-          .map((page) => `<div class="novel-leaf">${page.join('')}</div>`).join('') : '<div class="empty">没有可用小说平台</div>';
+        renderNovelControls(novels);
         panItems.forEach((item) => {
           const accounts = Array.isArray(item.account_summary) ? item.account_summary : [];
           const enabled = accounts.filter((account) => account?.enabled !== false).length;
@@ -1477,7 +1455,6 @@
         renderConfigEditor('database-config-editor', configFields, Boolean(data.config && data.config.editable), (field) => field.category === 'database_settings');
         renderDatabaseStatus(database);
         renderQQAuthEditor(data.qq_reader || {});
-        document.querySelectorAll('[data-switch]').forEach((node) => node.addEventListener('click', () => changeNovel(node)));
       };
       const zlibraryAccountState = {request:0, abort:null, appid:'', data:null, loadedAt:0, loading:false, page:0, busy:new Set(), rowErrors:new Set(), filter:'all', search:'', group:'', selected:new Set(), mutating:false, modal:null};
       const closeZLibraryDialog = () => {
@@ -3268,7 +3245,133 @@
         event.preventDefault(); closeAdminPopover();
         adminChip?.focus({preventScroll:true});
       });
-      const changeNovel = async (node) => { if (!snapshot || !snapshot.novels.editable) return toast('数据库未配置，开关不能保存'); const enabled = node.dataset.enabled !== 'true'; node.disabled = true; try { await api('novel-switch', {method:'POST', body:JSON.stringify({key:node.dataset.switch, enabled})}); toast('小说开关已更新，对所有机器人生效'); await load(); } catch (error) { node.disabled = false; if (error.status === 401) showAuthError(error); else toast(error.message); } };
+
+      // 切换和排序共用一个写入入口。排序成功只刷新图鉴，不重绘其他页的表单。
+      let novelAction = null;
+      const novelGrid = $('novel-grid');
+      const novelRoot = $('novels');
+      const cancelNovelDrag = bindNovelOrdering(novelRoot, moveNovel, changeNovel, toast);
+      const setNovelBusy = (busy) => {
+        novelRoot.setAttribute('aria-busy',String(busy));
+        novelRoot.querySelectorAll('button[data-switch]').forEach(node=>{
+          node.disabled = busy || !snapshot?.novels?.editable;
+        });
+      };
+      function renderNovelControls(novels) {
+        cancelNovelDrag();
+        const sortable = Boolean(novels.editable && novels.order_revision);
+        novelGrid.dataset.sortable = String(sortable);
+        $('novel-order-hint').textContent = sortable
+          ? '拖动图标调整找书顺序，已关闭的平台排在最后'
+          : '点击平台切换开关，已关闭的平台排在最后';
+        [['global-switch', '__global__', novels.global_enabled, '切换所有机器人的小说功能'], ['test-switch', '__test__', novels.test_mode, '切换所有机器人的管理员测试模式']].forEach(([id, key, enabled, label]) => { const node = $(id); node.className = `switch ${enabled ? 'on' : ''}`; node.dataset.switch = key; node.dataset.enabled = String(Boolean(enabled)); node.disabled = !novels.editable; node.setAttribute('aria-label', label); node.setAttribute('aria-pressed', String(Boolean(enabled))); });
+        const platforms = novels.platforms || [];
+        const enabledCount = platforms.filter((item) => item.enabled).length;
+        const totalCount = platforms.length;
+        if ($('novel-master-label')) $('novel-master-label').textContent = novels.global_enabled ? '下载入口已开启' : '下载入口已关闭';
+        if ($('novel-enabled-count')) $('novel-enabled-count').textContent = `${enabledCount} / ${totalCount} 已开启`;
+        if ($('novel-test-label')) $('novel-test-label').textContent = novels.test_mode ? '已开启，仅限管理员' : '测试模式未开启';
+
+        const marks = platforms.map((item) => {
+          const entryLabel = item.key === '书耽'
+            ? (item.enabled ? '允许找书和分享链接下载' : '已关闭书耽找书和下载')
+            : (item.enabled ? '允许识别链接并进入下载流程' : '当前不会响应此平台链接');
+          const art = novelArt.get(item.key) || 'novel-symbol symbol-b col-3 row-2';
+          return `<button type="button" class="novel-item" data-switch="${esc(item.key)}" data-enabled="${Boolean(item.enabled)}"
+            aria-label="切换${esc(item.name)}" aria-describedby="novel-order-keys" aria-pressed="${Boolean(item.enabled)}" title="${esc(item.name)} · ${entryLabel}${sortable ? ' · 拖动排序' : ''}"
+            ${novels.editable ? '' : 'disabled'}>
+            <span aria-hidden="true" class="${art}"></span>
+            <strong>${esc(item.name)}</strong><span class="novel-check" aria-hidden="true"></span>
+            <span class="novel-description">${entryLabel}</span>
+          </button>`;
+        });
+        const midpoint = Math.ceil(totalCount / 2);
+        $('novel-grid').innerHTML = totalCount ? [marks.slice(0,midpoint),marks.slice(midpoint)]
+          .map((page) => `<div class="novel-leaf">${page.join('')}</div>`).join('') : '<div class="empty">没有可用小说平台</div>';
+        if (novelAction) setNovelBusy(true);
+      }
+
+      async function moveNovel(node, target, keyboard=false) {
+        const before = snapshot?.novels;
+        if (!before?.editable || !before.order_revision || novelAction || activeView !== 'novels') return;
+        const items = [...before.platforms];
+        const index = items.findIndex(item=>item.key === node.dataset.switch);
+        const dest = items.findIndex(item=>item.key === target.dataset.switch);
+        if (index < 0 || dest < 0 || index === dest || items[index].enabled !== items[dest].enabled) return;
+        const [moved] = items.splice(index,1);
+        items.splice(dest,0,moved);
+        const order = items.map(item=>item.key);
+        const action = novelAction = {};
+        const generation = consoleGeneration;
+        const current = () => action === novelAction && consoleGeneration === generation && Boolean(snapshot);
+        renderNovelControls({...before,platforms:items});
+        $('novel-order-hint').textContent = '正在保存找书顺序…';
+        try {
+          const data = await api('novel-order',{method:'POST',body:JSON.stringify({order,revision:before.order_revision})});
+          if (!current()) return;
+          if (!data.order_revision) throw new Error('未能确认排序结果');
+          snapshot.novels = {...before,platforms:items,order_revision:data.order_revision};
+          if (activeView === 'novels') toast('已保存，下一次找书按新顺序排列');
+        } catch (error) {
+          if (!current()) return;
+          if (error.status === 401) return showAuthError(error);
+          // 请求中断时只读复核，不能盲目重复写入或覆盖其他管理员的修改。
+          let message = error.message || '排序未保存';
+          try {
+            const latest = (await api('dashboard')).novels;
+            if (!current()) return;
+            if (latest?.order_revision) {
+              snapshot.novels = latest;
+              if (latest.platforms.length === order.length && latest.platforms.every((it,i)=>it.key === order[i])) {
+                message = '已确认，找书顺序已保存';
+              }
+            }
+          } catch (checkError) {
+            if (!current()) return;
+            if (checkError.status === 401) return showAuthError(checkError);
+            message = '无法确认排序结果，请刷新后检查';
+          }
+          if (activeView === 'novels') toast(message);
+        } finally {
+          if (current()) {
+            novelAction = null;
+            renderNovelControls(snapshot.novels);
+            setNovelBusy(false);
+            if (keyboard && activeView === 'novels') {
+              const focus = [...novelGrid.querySelectorAll('.novel-item')].find(it=>it.dataset.switch === moved.key);
+              focus?.focus({preventScroll:true});
+              focus?.scrollIntoView({block:'nearest'});
+            }
+          }
+        }
+      }
+
+      async function changeNovel(node) {
+        if (novelAction || activeView !== 'novels' || !snapshot?.novels?.editable) return;
+        const action = novelAction = {};
+        const enabled = node.dataset.enabled !== 'true';
+        const restoreFocus = node.matches(':focus-visible');
+        setNovelBusy(true);
+        try {
+          await api('novel-switch',{method:'POST',body:JSON.stringify({key:node.dataset.switch,enabled})});
+          if (action !== novelAction) return;
+          toast('小说开关已更新，对所有机器人生效');
+          await load();
+        } catch (error) {
+          if (action !== novelAction) return;
+          if (error.status === 401) showAuthError(error);
+          else toast(error.message);
+        } finally {
+          if (action === novelAction) {
+            novelAction = null;
+            setNovelBusy(false);
+            if (restoreFocus && activeView === 'novels' && document.activeElement === document.body) {
+              const next = [...novelRoot.querySelectorAll('button[data-switch]')].find(it=>it.dataset.switch === node.dataset.switch);
+              next?.focus();
+            }
+          }
+        }
+      }
        const changePanEnabled = async (key, node) => { if (!snapshot || !snapshot.pans.editable) return toast('数据库未配置，网盘开关不能保存'); const enabled = node.dataset.enabled !== 'true'; node.disabled = true; try { const result = await api('pan-enable', {method:'POST', body:JSON.stringify({key, enabled})}); toast(result.message || `网盘${enabled ? '已开启' : '已关闭'}`); await load(); } catch (error) { node.disabled = false; if (error.status === 401) showAuthError(error); else toast(error.message); } };
       const load = async () => { if (!consoleAppid) return loadBotProfile(); try { render(await api('dashboard')); void loadBotProfile(); if ($('popover-logout')) $('popover-logout').hidden = false; setView(viewFromUrl(), false); } catch (error) { showAuthError(error); } };
       $('popover-logout').addEventListener('click', async () => { clearShaoniandreamLogin(); leaveQQReader(); leaveJinjiang(); leaveSTV(); try { await api('logout', {method:'POST'}); } finally { location.reload(); } });
@@ -4762,6 +4865,7 @@
         $('console-dock')?.toggleAttribute('inert', busy);
       };
       const exitBotConsole = (push = true) => {
+        cancelNovelDrag(); novelAction = null; novelRoot.removeAttribute('aria-busy');
         stopRuntimePolling();
         $('account-delete-dialog')?.close();
         clearSavedCredential();

@@ -462,6 +462,40 @@ async def _处理小说开关(request: web.Request) -> JSON结果:
         return 核心._控制台错误(409, "小说开关保存失败，请检查数据库配置")
 
 
+async def _处理小说排序(request: web.Request) -> JSON结果:
+    if not 核心._请求已授权(request):
+        return 核心._控制台错误(401, "请先登录控制台")
+    if not 核心._请求来自同源(request):
+        return 核心._控制台错误(403, "请求来源无效")
+    数据 = await 核心._读取请求JSON(request)
+    if (not 数据 or set(数据) - {"appid", "order", "revision"}
+            or not isinstance(数据.get("order"), list)
+            or not isinstance(数据.get("revision"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", 数据["revision"])):
+        return 核心._控制台错误(400, "平台排序参数无效")
+    if not 核心._数据库会话可用():
+        return 核心._控制台错误(409, "数据库未配置，暂时无法保存平台排序")
+    上下文 = 核心._账号操作上下文(request)
+
+    def _保存() -> str | None:
+        from 功能文件.管理功能.小说功能.功能 import 小说功能开关
+
+        if not 核心._账号操作仍有效(上下文):
+            return None
+        return 小说功能开关.保存小说平台顺序(上下文["config"], 数据["order"], 数据["revision"])
+
+    try:
+        版本 = await 任务调度._控制台线程执行(_保存)
+    except ValueError:
+        return 核心._控制台错误(400, "请在相同开关状态的平台之间排序")
+    except Exception as exc:
+        核心.logger.warning("小说平台排序保存失败：错误类型=%s", type(exc).__name__)
+        return 核心._控制台错误(503, "未能确认平台排序，请刷新后检查")
+    if not 版本:
+        return 核心._控制台错误(409, "顺序或开关已变更，请按最新列表重试")
+    return JSON结果({"ok": True, "order_revision": 版本}, headers={"Cache-Control": "no-store"})
+
+
 async def _处理插件配置数据(request: web.Request) -> JSON结果:
     if not 核心._请求已授权(request):
         return 核心._控制台错误(401, "请先登录控制台")

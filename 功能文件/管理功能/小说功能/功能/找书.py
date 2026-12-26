@@ -20,7 +20,6 @@ from difflib import SequenceMatcher
 from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator
 
 import aiohttp
-from yarl import URL
 
 try:
     from astrbot.api import logger
@@ -30,6 +29,7 @@ except Exception:
     logger = logging.getLogger(__name__)
 
 from 功能文件.管理功能.基础功能.插件运行.权限工具 import 获取发送者QQ, 读取字段
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 共享业务缓存键
 from 功能文件.管理功能.小说功能.功能 import 小说功能开关
 from 功能文件.管理功能.小说功能.功能.文本处理 import 生成小说文字指令
 
@@ -244,10 +244,10 @@ _找书平台调用状态: ContextVar[dict[str, bool] | None] = ContextVar("找�
 找书会话: dict[str, dict[str, Any]] = {}
 正在处理的找书: dict[str, object] = {}
 找书结果缓存: dict[
-    tuple[str, str, tuple[str, ...], str], tuple[float, list[dict[str, Any]]]
+    tuple[Any, ...], tuple[float, list[dict[str, Any]]]
 ] = {}
 找书进行中任务: dict[
-    tuple[str, str, tuple[str, ...], str], asyncio.Task[list[dict[str, Any]]]
+    tuple[Any, ...], asyncio.Task[list[dict[str, Any]]]
 ] = globals().get("找书进行中任务") or {}
 找书命令正则 = re.compile(r"^(?:找书|找)\s*(.+)$")
 找书名命令正则 = re.compile(r"^找(?:书名|小说名)\s*[:：]?\s*(.+)$")
@@ -315,9 +315,25 @@ def _找书平台开关键(平台: str) -> str:
     return "番茄" if 平台 == "番茄畅听" else 平台
 
 
+def _展开找书顺序(开关顺序: Iterable[str]) -> tuple[str, ...]:
+    """番茄畅听跟随番茄移动，二者仍使用各自的检索、去重和下载标识。"""
+    return tuple(
+        来源
+        for 名 in 开关顺序
+        for 来源 in (("番茄", "番茄畅听") if 名 == "番茄" else (名,))
+        if 来源 in 找书指定平台
+    )
+
+
 def _按开关展开找书平台(可用平台: Iterable[str]) -> frozenset[str]:
-    可用开关 = frozenset(可用平台)
-    return frozenset(平台 for 平台 in 找书指定平台 if _找书平台开关键(平台) in 可用开关)
+    return frozenset(_展开找书顺序(可用平台))
+
+
+def _生成平台优先级(来源顺序: tuple[str, ...]) -> dict[str, int]:
+    return {名: len(来源顺序) - 序号 for 序号, 名 in enumerate(来源顺序)}
+
+
+_默认平台优先级 = _生成平台优先级(_展开找书顺序(小说功能开关.默认状态))
 
 
 def _规范化允许平台(允许平台: Any = None) -> frozenset[str]:
@@ -1269,7 +1285,9 @@ def _选择主匹配(详情: dict[str, Any], 搜索类型: str) -> dict[str, Any
     }
 
 
-def _按相关度排序(候选: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _按相关度排序(
+    候选: list[dict[str, Any]], 平台优先级: dict[str, int],
+) -> list[dict[str, Any]]:
     """按平台优先级、匹配层级、相关度与热度排序，不改动条目内容。"""
     if not 候选:
         return []
@@ -1294,7 +1312,7 @@ def _按相关度排序(候选: list[dict[str, Any]]) -> list[dict[str, Any]]:
         共识平台数 = max(1, int(项.get("_source_count") or 1))
         有效作者 = 1 if 作者规范 not in 无效作者名称 else 0
         return (
-            _平台优先级值(项.get("platform")),
+            平台优先级.get(str(项.get("platform") or ""), 0),
             str(项.get("platform") or ""),
             int(项.get("_match_tier") or 0),
             float(项.get("_match_coverage") or 0),
@@ -1318,6 +1336,7 @@ def 排序找书结果(
     搜索类型: str = "auto",
     *,
     保留全部: bool = False,
+    平台优先级: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """过滤无关候选后按平台分组，同一平台按书名/作者相关度排序。
 
@@ -1344,7 +1363,7 @@ def 排序找书结果(
         if not 保留:
             return []
         # 指定平台不做任何丢弃：该平台返回什么就展示什么，仅按相关度排序。
-        return _按相关度排序(保留)
+        return _按相关度排序(保留, 平台优先级 or _默认平台优先级)
     筛选后: list[dict[str, Any]] = []
     for 原项, 详情 in zip(结果, 全部评估):
         主匹配 = _选择主匹配(详情, 实际类型)
@@ -1388,7 +1407,7 @@ def 排序找书结果(
     if any(项["_match_tier"] >= 3 for 项 in 筛选后):
         筛选后 = [项 for 项 in 筛选后 if 项["_match_tier"] >= 2]
 
-    return _按相关度排序(筛选后)
+    return _按相关度排序(筛选后, 平台优先级 or _默认平台优先级)
 
 
 def 规范化找书状态(value: Any, *, platform: str = "", field: str = "") -> str:
@@ -2705,41 +2724,6 @@ async def 过滤章节单独付费QQ阅读搜索结果(
     return [项 for 项 in 结果 if str(项.get("book_id") or "").strip() in 可用书籍编号]
 
 
-def _平台优先级值(平台: Any) -> int:
-    """平台展示和同书择优顺序；QQ阅读在QQ浏览器之前。"""
-    return {
-        "番茄": 12,
-        "番茄畅听": 11,
-        "七猫": 10,
-        "书旗": 9,
-        "塔读": 8,
-        "追书": 7,
-        "QQ阅读": 6,
-        "QQ浏览器": 5,
-        "米读": 4,
-        "得间": 3,
-        "点众": 2,
-        "百度": 1,
-        "小米": 0,
-        "宜搜": -1,
-        "猫眼": -2,
-        "酷我": -3,
-        "酷匠": -4,
-        "连城": -5,
-        "菠萝包": -6,
-        "晋江": -7,
-        "话本": -7,
-        "疯狂追书": -8,
-        "梧桐": -8,
-        "书耽": -8,
-        "ZLibrary": -8,
-        "西瓜免费小说": -9,
-        "疯读": -10,
-        "少年梦": -12,
-        "STV": -11,
-    }.get(str(平台 or ""), 0)
-
-
 def _平台原始排序信号(项: dict[str, Any]) -> float:
     """RRF 融合各平台真实排名，同平台只取最佳位次，不把缺失位次当第一。"""
     排名 = 项.get("_source_ranks")
@@ -2752,20 +2736,23 @@ def _平台原始排序信号(项: dict[str, Any]) -> float:
     )
 
 
-def _书籍优劣键(项: dict[str, Any]) -> tuple:
+def _书籍优劣键(项: dict[str, Any], 平台优先级: dict[str, int]) -> tuple:
     """跨平台同书择优：平台优先级 > 评分 > 热度参考 > 有效作者。"""
     作者 = 规范标题(项.get("author"))
     有效作者 = 1 if 作者 and 作者 not in {"未知", "unknown"} else 0
     return (
-        _平台优先级值(项.get("platform")),
+        平台优先级.get(str(项.get("platform") or ""), 0),
         _安全浮点(项.get("score")),
         _安全热度(项.get("heat")),
         有效作者,
     )
 
 
-def 去重合并(结果列表: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+def 去重合并(
+    结果列表: list[list[dict[str, Any]]], *, 平台优先级: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
     """知乎章节按书号章号合并；畅听独立，其余按显示书名与作者合并。"""
+    优先级 = 平台优先级 or _默认平台优先级
     合并: list[dict[str, Any]] = []
     书名作者位置: dict[tuple[str, ...], int] = {}
     for 列表 in 结果列表:
@@ -2796,7 +2783,7 @@ def 去重合并(结果列表: list[list[dict[str, Any]]]) -> list[dict[str, Any
                 共识平台 = set(旧项.get("_source_platforms") or []) | set(
                     项.get("_source_platforms") or []
                 )
-                胜出项 = 项 if _书籍优劣键(项) > _书籍优劣键(旧项) else 旧项
+                胜出项 = 项 if _书籍优劣键(项, 优先级) > _书籍优劣键(旧项, 优先级) else 旧项
                 胜出项 = dict(胜出项)
                 if (
                     胜出项.get("platform") == "番茄"
@@ -2887,6 +2874,7 @@ async def _聚合搜索未缓存(
     配置: Any = None,
     *,
     指定平台: str = "",
+    平台优先级: dict[str, int] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     timeout = aiohttp.ClientTimeout(total=30, sock_connect=10, sock_read=20)
     关键词 = 清理搜索关键词(关键词)
@@ -3107,12 +3095,12 @@ async def _聚合搜索未缓存(
         已完成平台 = sorted(原查询结果.keys() - 失败平台)
         # 结果表按完成时间写入，合并仍按平台提交顺序。
         结果集合 = [原查询结果[平台] for 平台 in 原查询任务.values() if 平台 in 原查询结果]
-        合并 = 去重合并(结果集合)
+        合并 = 去重合并(结果集合, 平台优先级=平台优先级)
         组合查询 = _识别书名作者查询(关键词, 搜索类型, 合并)
         if 组合查询:
             匹配关键词 = f"{组合查询[0]} 作者 {组合查询[1]}"
         初步结果 = 排序找书结果(
-            合并, 匹配关键词, 搜索类型, 保留全部=bool(指定平台))
+            合并, 匹配关键词, 搜索类型, 保留全部=bool(指定平台), 平台优先级=平台优先级)
         # 已有可靠命中时只保留数字等价补搜，不再泛化为任意前后片段。
         已有强匹配 = any(int(项.get("_match_tier") or 0) >= 3 for 项 in 初步结果)
         待核组合 = None if 组合查询 or 已有强匹配 else _空格书名作者候选(关键词, 搜索类型)
@@ -3231,12 +3219,12 @@ async def _聚合搜索未缓存(
                 if 词序 > 作者命中词序:
                     break
                 结果集合.extend(当前词结果[平台] for 平台 in 平台顺序 if 平台 in 当前词结果)
-            合并 = 去重合并(结果集合)
+            合并 = 去重合并(结果集合, 平台优先级=平台优先级)
         组合查询 = _识别书名作者查询(关键词, 搜索类型, 合并)
         if 组合查询:
             匹配关键词 = f"{组合查询[0]} 作者 {组合查询[1]}"
         最终结果 = 排序找书结果(
-            合并, 匹配关键词, 搜索类型, 保留全部=bool(指定平台))
+            合并, 匹配关键词, 搜索类型, 保留全部=bool(指定平台), 平台优先级=平台优先级)
         查询完整 = not (失败平台 or 待完成阶段 or 补搜超时)
         if not 最终结果 and not 查询完整:
             raise _找书平台查询错误("search_incomplete", diagnostics={
@@ -3259,6 +3247,7 @@ async def 聚合搜索(
     配置: Any = None,
     *,
     指定平台: str = "",
+    平台顺序: tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
     """搜索结果短缓存，避免重复查询反复等待所有平台响应。"""
     关键词 = 清理搜索关键词(关键词)
@@ -3278,10 +3267,14 @@ async def 聚合搜索(
         允许平台集合 = 允许平台集合 - {"书耽"}
     if not 允许平台集合:
         return []
+    if 平台顺序 is None:
+        平台顺序 = await 小说功能开关.异步读取小说平台顺序(配置)
+    # 缓存、在途合并与同书择优绑定这次查询的实际来源顺序。改序不重排已发出的编号。
+    来源顺序 = tuple(名 for 名 in _展开找书顺序(平台顺序) if 名 in 允许平台集合)
     缓存键 = (
-        缓存键[0], 缓存键[1], tuple(sorted(允许平台集合)),
-        tuple(_拆分查询词(关键词)), "search-v52-fanqie-non-text", 书耽账号,
-        指定平台,
+        缓存键[0], 缓存键[1], 来源顺序,
+        tuple(_拆分查询词(关键词)), "search-v53-platform-order", 书耽账号,
+        指定平台, 共享业务缓存键(配置) if 配置 is not None else None,
     )
 
     现在 = time.monotonic()
@@ -3313,6 +3306,7 @@ async def 聚合搜索(
                 允许平台=允许平台集合,
                 配置=配置,
                 指定平台=指定平台,
+                平台优先级=_生成平台优先级(来源顺序),
             )
             结果 = _过滤不可用平台结果(结果, 允许平台集合)
             副本 = [dict(项) for 项 in 结果]
@@ -3816,17 +3810,13 @@ async def _开始找书(
     关键词 = 查询["keyword"]
     搜索类型 = 查询["type"]
     try:
-        总开关开启 = await 小说功能开关.异步小说总开关是否开启(配置)
+        总开关开启, 平台顺序 = await 小说功能开关.异步获取找书平台设置(event, 配置)
         if 正在处理的找书.get(会话键) is not 查询标记:
             return None
         if not 总开关开启:
             return 小说功能开关.获取小说功能关闭回复("", 配置)
 
-        允许平台 = _按开关展开找书平台(
-            await 小说功能开关.异步获取当前事件可用小说平台(event, 配置)
-        )
-        if 正在处理的找书.get(会话键) is not 查询标记:
-            return None
+        允许平台 = _按开关展开找书平台(平台顺序)
         if 指定平台:
             if 指定平台 not in 允许平台:
                 return 小说功能开关.获取小说功能关闭回复(指定平台, 配置)
@@ -3839,6 +3829,7 @@ async def _开始找书(
             结果 = _过滤不可用平台结果(
                 await 聚合搜索(
                     关键词, 搜索类型, 允许平台=允许平台, 配置=配置, 指定平台=指定平台,
+                    平台顺序=平台顺序,
                 ),
                 允许平台,
             )

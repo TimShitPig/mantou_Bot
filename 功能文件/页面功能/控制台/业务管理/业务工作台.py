@@ -161,7 +161,11 @@ from ..起点账号页面 import 起点账号页签, 起点账号分区
             </header>
             <section class="novel-album" aria-label="小说平台">
               <div id="novel-grid" class="novel-grid"><div class="empty">正在读取小说平台…</div></div>
-              <footer><span>平台开关对所有机器人生效</span><span>书耽开关同时控制找书</span></footer>
+              <footer>
+                <span id="novel-order-hint" role="status" aria-live="polite">平台开关对所有机器人生效</span>
+                <span><span class="novel-desktop-hint">先左页，后右页 · </span>书耽开关同时控制找书</span>
+              </footer>
+              <span id="novel-order-keys" class="novel-description">点击切换开关。拖动图标排序，或按住 Ctrl 按方向键移动，Home 或 End 移到组首或组尾。</span>
             </section>
           </div>
         </section>

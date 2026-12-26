@@ -57,6 +57,7 @@ async def _处理插件视图媒体令牌(request: web.Request | 传输.内部�
     ("get", "/api/runtime", 工作台._处理运行状态),
     ("get", "/api/bot-profile", 工作台._处理机器人资料),
     ("post", "/api/novel-switch", 配置管理._处理小说开关),
+    ("post", "/api/novel-order", 配置管理._处理小说排序),
     ("post", "/api/pan-switch", 网盘管理._处理网盘切换),
     ("post", "/api/pan-enable", 网盘管理._处理网盘开关),
     ("get", "/api/config", 配置管理._处理插件配置数据),

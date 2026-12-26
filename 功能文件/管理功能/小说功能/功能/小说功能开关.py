@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
+import json
 import re
 import threading
 import time
@@ -24,6 +26,7 @@ from 功能文件.管理功能.基础功能.插件运行.权限工具 import (
 )
 from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import (
     写入布尔运行状态值,
+    比较并更新运行状态值,
     读取运行状态命名空间,
 )
 
@@ -185,6 +188,7 @@ from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 i
 状态命名空间 = "novel_feature_switch"
 小说总开关状态键 = "全部小说"
 管理员测试模式状态键 = "管理员测试模式"
+小说平台顺序状态键 = "平台排序"
 小说功能状态缓存秒数 = 2.0
 _小说功能状态缓存: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
 _小说功能状态缓存锁 = threading.RLock()
@@ -198,6 +202,7 @@ def _复制小说功能状态(状态: dict[str, Any]) -> dict[str, Any]:
         "global_enabled": bool(状态.get("global_enabled", True)),
         "test_mode": bool(状态.get("test_mode", False)),
         "platforms": dict(状态.get("platforms") or 默认状态),
+        "order_revision": 状态.get("order_revision", ""),
     }
 
 
@@ -273,7 +278,8 @@ def 处理小说功能开关指令(event: Any, 命令文本: str, 配置: Any) -
         return None
 
     if 文本 in 小说状态命令:
-        return 格式化小说功能状态(读取小说功能状态(配置), 小说总开关是否开启(配置))
+        快照 = 读取小说功能控制台状态(配置)
+        return 格式化小说功能状态(快照["platforms"], 快照["global_enabled"])
     if 文本 in 小说总开关命令配置:
         是否开启 = 小说总开关命令配置[文本]
         try:
@@ -367,22 +373,27 @@ def 获取当前事件可用小说平台(event: Any, 配置: Any = None) -> set[
     }
 
 
+async def 异步读取小说平台顺序(配置: Any = None) -> tuple[str, ...]:
+    if 配置 is None:
+        return tuple(默认状态)
+    状态 = await _异步执行小说功能状态查询(读取小说功能控制台状态, 配置)
+    return tuple(状态["platforms"])
+
+
+async def 异步获取找书平台设置(event: Any, 配置: Any = None) -> tuple[bool, tuple[str, ...]]:
+    """总开关、平台权限和优先级取自同一个快照，管理员测试不改变平台的相对顺序。"""
+    状态 = await _异步执行小说功能状态查询(读取小说功能控制台状态, 配置)
+    if not 状态["global_enabled"]:
+        return False, ()
+    全部可用 = 状态["test_mode"] and await _异步是小说测试管理员(event, 配置)
+    return True, tuple(名 for 名, 开启 in 状态["platforms"].items() if 开启 or 全部可用)
+
+
 async def 异步获取当前事件可用小说平台(
     event: Any, 配置: Any = None
 ) -> set[str]:
-    状态 = await _异步执行小说功能状态查询(读取小说功能控制台状态, 配置)
-    if not isinstance(状态, dict):
-        状态 = {}
-    if not bool(状态.get("global_enabled", True)):
-        return set()
-    if bool(状态.get("test_mode")) and await _异步是小说测试管理员(event, 配置):
-        return set(默认状态)
-    平台状态 = 状态.get("platforms") if isinstance(状态, dict) else {}
-    return {
-        功能名
-        for 功能名, 默认值 in 默认状态.items()
-        if bool((平台状态 or {}).get(功能名, 默认值))
-    }
+    _, 平台 = await 异步获取找书平台设置(event, 配置)
+    return set(平台)
 
 
 def 获取小说功能关闭回复(功能名: str, 配置: Any = None) -> str:
@@ -394,8 +405,9 @@ def 获取小说功能关闭回复(功能名: str, 配置: Any = None) -> str:
 def 格式化小说功能状态(状态: dict[str, bool], 总开关是否开启: bool) -> str:
     总开关状态文本 = "已开启" if 总开关是否开启 else "已关闭"
     行列表 = [f"📚 全局小说功能：{总开关状态文本}"]
-    for 功能名 in 默认状态:
-        状态文本 = "已开启" if 状态.get(功能名, True) else "已关闭"
+    平台 = dict.fromkeys([*(名 for 名 in 状态 if 名 in 默认状态), *默认状态])
+    for 功能名 in sorted(平台, key=lambda 名: not 状态.get(名, 默认状态[名])):
+        状态文本 = "已开启" if 状态.get(功能名, 默认状态[功能名]) else "已关闭"
         if 功能名 == "起点":
             状态文本 += "（仅收录公开免费完整章节）"
         行列表.append(f"{功能显示名[功能名]}：{状态文本}")
@@ -418,12 +430,69 @@ def _运行状态转布尔(值: Any, 默认值: bool) -> bool:
     return bool(默认值)
 
 
+def _解析平台顺序(状态: dict[str, str]) -> tuple[str, ...]:
+    """仅保留还存在的平台，新增平台按内置次序追加。"""
+    原文 = 状态.get(小说平台顺序状态键)
+    if not 原文:
+        return tuple(默认状态)
+    try:
+        名单 = json.loads(原文)
+    except (TypeError, ValueError, RecursionError):
+        return tuple(默认状态)
+    if not isinstance(名单, list):
+        return tuple(默认状态)
+    已有 = [名 for 名 in 名单 if isinstance(名, str) and 名 in 默认状态]
+    return tuple(dict.fromkeys([*已有, *默认状态]))
+
+
+def _排序版本(顺序: tuple[str, ...], 开关: dict[str, bool]) -> str:
+    # 关闭的平台仍保留原位。并发修改其位置或开关后，旧页面都需重新取得快照。
+    内容 = json.dumps([(名, 开关[名]) for 名 in 顺序], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(内容.encode()).hexdigest()
+
+
+def _解析平台设置(状态: dict[str, str]) -> tuple[tuple[str, ...], dict[str, bool]]:
+    顺序 = _解析平台顺序(状态)
+    开关 = {名: _运行状态转布尔(状态.get(名), 默认状态[名]) for 名 in 顺序}
+    # 稳定分组，启用在前。两个分组内部都遵循管理员保存的优先级。
+    return 顺序, {名: 开关[名] for 名 in sorted(顺序, key=开关.get, reverse=True)}
+
+
+def 保存小说平台顺序(配置: Any, 平台列表: list[str], 版本: str) -> str | None:
+    """仅提交排序键，不写任何开关。返回新版本，None 表示原快照已过时。"""
+    if (not isinstance(平台列表, list) or len(平台列表) != len(默认状态)
+            or not all(isinstance(名, str) and 名 in 默认状态 for 名 in 平台列表)
+            or len(set(平台列表)) != len(默认状态)):
+        raise ValueError("平台列表不完整")
+    状态 = 读取运行状态命名空间(配置, 状态命名空间)
+    原顺序, 开关 = _解析平台设置(状态)
+    if 版本 != _排序版本(原顺序, 开关):
+        _清除小说功能状态缓存(配置)
+        return None
+    if [开关[名] for 名 in 平台列表] != list(开关.values()):
+        raise ValueError("已关闭的平台必须排在后面")
+    # 只置换同一组所占的位置，另一组重新启用时仍有确定的原始优先级。
+    开启组 = iter([名 for 名 in 平台列表 if 开关[名]])
+    关闭组 = iter([名 for 名 in 平台列表 if not 开关[名]])
+    顺序 = tuple(next(开启组 if 开关[名] else 关闭组) for 名 in 原顺序)
+    期望 = {键: 状态.get(键) for 键 in (*默认状态, 小说平台顺序状态键)}
+    try:
+        保存成功 = 比较并更新运行状态值(
+            配置, 状态命名空间, 期望,
+            {小说平台顺序状态键: json.dumps(顺序, ensure_ascii=False, separators=(",", ":"))},
+        )
+    finally:
+        _清除小说功能状态缓存(配置)
+    return _排序版本(顺序, 开关) if 保存成功 else None
+
+
 def 读取小说功能控制台状态(配置: Any = None) -> dict[str, Any]:
     """一次读取控制台所需的全局、测试模式和全部平台开关。"""
     结果: dict[str, Any] = {
         "global_enabled": True,
         "test_mode": False,
         "platforms": dict(默认状态),
+        "order_revision": "",
     }
     if 配置 is None:
         return 结果
@@ -450,9 +519,9 @@ def 读取小说功能控制台状态(配置: Any = None) -> dict[str, Any]:
     结果["test_mode"] = _运行状态转布尔(
         状态.get(管理员测试模式状态键), False
     )
-    平台状态 = 结果["platforms"]
-    for 功能名, 默认值 in 默认状态.items():
-        平台状态[功能名] = _运行状态转布尔(状态.get(功能名), 默认值)
+    顺序, 平台状态 = _解析平台设置(状态)
+    结果["platforms"] = 平台状态
+    结果["order_revision"] = _排序版本(顺序, 平台状态)
     with _小说功能状态缓存锁:
         # 写开关前已开始的慢查询不能重新填回旧状态。
         if 代次 == _小说功能状态代次:

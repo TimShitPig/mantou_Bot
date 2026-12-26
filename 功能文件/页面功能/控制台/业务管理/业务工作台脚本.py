@@ -89,6 +89,159 @@
       }
     }
 
+    // 同一个平台仍可单击切换。只有越过拖动阈值并落在同组目标上，才提交一次排序。
+    function bindNovelOrdering(root, onMove, onSwitch, notify) {
+      const grid = root.querySelector('#novel-grid');
+      const items = () => Array.from(grid.querySelectorAll('.novel-item[data-switch]'));
+      let drag = null;
+      let skipClick = false;
+
+      function cancel() {
+        const state = drag;
+        if (!state) return;
+        drag = null;
+        state.listeners.abort();
+        cancelAnimationFrame(state.frame);
+        state.ghost?.remove();
+        state.node.classList.remove('moving');
+        state.target?.classList.remove('insert-before','insert-after','wrong-group');
+        grid.classList.remove('sorting');
+        if (grid.hasPointerCapture(state.id)) grid.releasePointerCapture(state.id);
+      }
+
+      function targetAt(state) {
+        const hit = document.elementFromPoint(state.x, state.y);
+        let target = hit?.closest('.novel-item[data-switch]');
+        if (!grid.contains(target)) target = null;
+        // 允许把图标放在两格之间。书脊及书页外的空白仍可用来取消。
+        if (!target && grid.contains(hit)) {
+          let distance = 14;
+          for (const item of state.nodes) {
+            const box = item.getBoundingClientRect();
+            if (state.y < box.top || state.y > box.bottom) continue;
+            const dx = Math.min(Math.abs(state.x-box.left),Math.abs(state.x-box.right));
+            if (dx < distance) { distance=dx; target=item; }
+          }
+        }
+        if (state.target === target) return;
+        state.target?.classList.remove('insert-before','insert-after','wrong-group');
+        state.target = target;
+        if (!target || target === state.node) return;
+        const before = state.nodes.indexOf(target) < state.nodes.indexOf(state.node);
+        target.classList.add(target.dataset.enabled !== state.node.dataset.enabled
+          ? 'wrong-group' : (before ? 'insert-before' : 'insert-after'));
+      }
+
+      function scrollAtEdge(state) {
+        if (state !== drag) return;
+        state.frame = 0;
+        const region = state.scroll;
+        const box = region.getBoundingClientRect();
+        const top = Math.max(box.top,0), bottom = Math.min(box.bottom,window.innerHeight);
+        if (state.x < box.left || state.x > box.right || state.y < top || state.y > bottom) return;
+        const step = state.y < top + 54 ? -12 : state.y > bottom - 54 ? 12 : 0;
+        const previous = region.scrollTop;
+        if (!step) return;
+        region.scrollTop += step;
+        if (region.scrollTop !== previous) {
+          targetAt(state);
+          state.frame = requestAnimationFrame(() => scrollAtEdge(state));
+        }
+      }
+
+      function move(event) {
+        const state = drag;
+        if (!state || state.id !== event.pointerId) return;
+        state.x = event.clientX;
+        state.y = event.clientY;
+        if (!state.ghost) {
+          if (Math.hypot(state.x-state.startX,state.y-state.startY) < 7) return;
+          skipClick = true;
+          const rect = state.node.getBoundingClientRect();
+          const ghost = state.node.cloneNode(true);
+          ghost.removeAttribute('data-switch');
+          ghost.removeAttribute('title');
+          ghost.setAttribute('aria-hidden','true');
+          ghost.tabIndex = -1;
+          ghost.classList.add('novel-drag-ghost');
+          ghost.style.width = Math.min(180,rect.width)+'px';
+          ghost.style.height = rect.height+'px';
+          root.appendChild(ghost);
+          state.ghost = ghost;
+          state.node.classList.add('moving');
+          grid.classList.add('sorting');
+          if (event.isTrusted) grid.setPointerCapture(state.id);
+        }
+        event.preventDefault();
+        state.ghost.style.transform = 'translate3d('+state.x+'px,'+state.y+'px,0) translate(-50%,-50%)';
+        targetAt(state);
+        if (!state.frame) state.frame = requestAnimationFrame(() => scrollAtEdge(state));
+      }
+
+      function release(event) {
+        const state = drag;
+        if (!state || event.pointerId !== state.id) return;
+        if (state.ghost) {
+          state.x = event.clientX;
+          state.y = event.clientY;
+          targetAt(state);
+        }
+        cancel();
+        if (!state.ghost || !state.target || state.node === state.target) return;
+        if (state.node.dataset.enabled !== state.target.dataset.enabled) {
+          notify('已关闭的平台固定在后面，请在同一组内拖动');
+          return;
+        }
+        onMove(state.node,state.target);
+      }
+
+      root.addEventListener('pointerdown',event=>{
+        if (!event.isPrimary || event.button !== 0) return;
+        cancel();
+        skipClick = false;
+        const node = event.target.closest('.novel-item[data-switch]');
+        if (!node || !grid.contains(node) || node.disabled || grid.dataset.sortable !== 'true') return;
+        // 触屏只抓住图标。名称与空白区域保留浏览器原生滚动及点击。
+        if (event.pointerType === 'touch' && !event.target.closest('.novel-symbol,.shelf-icon,.novel-check')) return;
+        const listeners = new AbortController();
+        const opts = {signal:listeners.signal};
+        drag = {node,nodes:items(),id:event.pointerId,startX:event.clientX,startY:event.clientY,
+          listeners,scroll:root.closest('.main'),frame:0};
+        document.addEventListener('pointermove',move,opts);
+        document.addEventListener('pointerup',release,opts);
+        document.addEventListener('pointercancel',cancel,opts);
+        grid.addEventListener('lostpointercapture',event=>{
+          if (event.target === grid && event.pointerId === drag?.id) cancel();
+        },opts);
+        window.addEventListener('blur',cancel,opts);
+        window.addEventListener('pagehide',cancel,opts);
+        window.addEventListener('resize',cancel,opts);
+        document.addEventListener('visibilitychange',cancel,opts);
+        document.addEventListener('keydown',e=>{ if (e.key==='Escape') cancel(); },opts);
+      });
+      root.addEventListener('click',event=>{
+        if (skipClick && event.detail) {
+          event.preventDefault();
+          skipClick = false;
+          return;
+        }
+        const node = event.target.closest('button[data-switch]');
+        if (node && !node.disabled && !drag) onSwitch(node);
+      });
+      grid.addEventListener('keydown',event=>{
+        const node = event.target.closest('.novel-item[data-switch]');
+        if ((!event.ctrlKey && !event.metaKey) || !node || node.disabled || drag || grid.dataset.sortable !== 'true') return;
+        const group = items().filter(item=>item.dataset.enabled === node.dataset.enabled);
+        const pos = group.indexOf(node);
+        const next = {ArrowLeft:pos-1,ArrowRight:pos+1,ArrowUp:pos-3,ArrowDown:pos+3,
+          Home:0,End:group.length-1}[event.key];
+        if (!Number.isInteger(next)) return;
+        event.preventDefault();
+        if (!event.repeat && next !== pos && group[next]) onMove(node, group[next], true);
+      });
+      return cancel;
+    }
+
     // 只在确认无账号时显示操作说明。加载、错误和已有账号仍显示各平台的实时状态。
     function accountGuide(platform) {
       const paths = {

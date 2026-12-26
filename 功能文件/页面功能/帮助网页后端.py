@@ -168,7 +168,7 @@ async def 机器人作用域中间件(request: web.Request, handler: Any) -> web
     if not 路径.startswith("/api/"):
         with 绑定机器人作用域(""):
             return await handler(request)
-    if 路径.startswith(("/api/qq-reader-auth/app-login", "/api/zhihu-auth")):
+    if 路径 == "/api/novel-order" or 路径.startswith(("/api/qq-reader-auth/app-login", "/api/zhihu-auth")):
         request = request.clone(client_max_size=8192)
     elif 路径 in {"/api/zlibrary-accounts/manage", "/api/zlibrary-accounts/import"}:
         request = request.clone(client_max_size=128 * 1024)
