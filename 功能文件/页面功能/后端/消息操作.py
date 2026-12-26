@@ -501,6 +501,7 @@ async def _处理消息发送(request: web.Request) -> JSON结果:
                     "ok": False,
                     "error": str(结果.get("message") or "发送失败"),
                     "outcome_unknown": bool(结果.get("outcome_unknown")),
+                    **({"qq_receipt": True} if 结果.get("qq_receipt") is True else {}),
                 },
                 status=409,
             )

@@ -239,7 +239,11 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
         业务码 = (字段["err_code"], 字段["code"])
         码 = next((值 for 值 in 业务码 if 值 and 值 != "0"), None)
         if stage == "announces" and "11253" in 业务码:
-            码 = "11253"
+            from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 选择QQ官方说明码
+
+            # 群资源不存在等明确的业务码优先，未识别的子码仍可用 11253 提示核对白名单。
+            说明码 = 选择QQ官方说明码(字段, "group_announces")
+            码 = "11253" if 说明码 in ("11253", "40012010") else 说明码 or 码
         状态 = int(字段["http_status"]) if 字段["http_status"] else None
         结果 = _受控失败(chat_id, appid, stage, 状态, int(码) if 码 is not None else None, error_type=type(exc).__name__)
         if stage == "member" and method == "GET":
@@ -662,8 +666,8 @@ def _群身份查询诊断(异常):
     return 诊断
 
 
-def 群成员资料失败提示(诊断):
-    """仅用于独立的群成员资料查询，不参与成员移除。"""
+def 群成员资料失败提示(诊断, *, 查询机器人=False):
+    """区分成员资料查询与撤回前的机器人状态查询，仅用于提示。"""
     from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明
 
     上次 = 诊断.get("last_failure") if 诊断.get("reason") == "query_cooldown" else None
@@ -676,7 +680,7 @@ def 群成员资料失败提示(诊断):
         "response_too_large": "返回数据超出上限",
     }.get(详情.get("reason"))
     if not 说明:
-        说明 = 获取QQ官方异常说明(详情, "group_member")
+        说明 = 获取QQ官方异常说明(详情, "group_bot_state" if 查询机器人 else "group_member")
     if 详情 is not 诊断:
         说明 = "上次查询失败，" + 说明
     剩余 = 诊断.get("retry_after")
@@ -685,7 +689,7 @@ def 群成员资料失败提示(诊断):
         分钟, 秒 = divmod(余数, 60)
         时长 = " ".join(f"{值} {单位}" for 值, 单位 in ((小时, "小时"), (分钟, "分"), (秒, "秒")) if 值)
         说明 += f"，{时长}后可重试"
-    return f"群成员资料读取失败。{说明}"
+    return ("机器人群内状态查询失败。" if 查询机器人 else "群成员资料读取失败。") + 说明
 
 
 def _本地移除保护(chat_id, appid, 目标, 锚点):

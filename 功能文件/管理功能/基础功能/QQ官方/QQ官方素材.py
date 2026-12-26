@@ -61,11 +61,17 @@ def _限制成功素材缓存() -> None:
 
 
 class QQ素材错误(RuntimeError):
-    def __init__(self, stage: str, status: int | None = None, code: int | None = None, *, unknown: bool = False):
+    def __init__(
+        self, stage: str, status: int | None = None, code: int | None = None,
+        *, err_code: int | str | None = None, unknown: bool = False,
+    ):
         self.stage = stage
         状态, 业务码 = 获取QQ官方错误码(status), 获取QQ官方错误码(code)
         self.status = int(状态) if 状态 is not None and 100 <= int(状态) <= 599 else None
         self.code = int(业务码) if 业务码 is not None else None
+        # code 沿用既有的首个非零码，另保留不同的 err_code 供说明查询。
+        扩展码 = 获取QQ官方错误码(err_code)
+        self.err_code = int(扩展码) if 扩展码 not in (None, "0", 业务码) else None
         self.unknown = unknown
         self.description = 获取QQ官方异常说明(self, "material_" + stage if stage in {"prepare", "complete"} else "")
         super().__init__(self.description)
@@ -121,7 +127,9 @@ async def _读取响应(响应: Any, 阶段: str) -> dict[str, Any]:
         业务码 = int(数字码)
         break
     if not 200 <= 响应.status < 300 or 业务码 is not None:
-        raise QQ素材错误(阶段, 响应.status, 业务码, unknown=响应.status >= 500)
+        raise QQ素材错误(
+            阶段, 响应.status, 业务码, err_code=结果.get("err_code"), unknown=响应.status >= 500,
+        )
     return 结果
 
 
@@ -213,7 +221,10 @@ async def 获取Markdown图片(http: Any, appid: str, 数据: bytes) -> dict[str
         return copy.deepcopy(已存)
     未知 = _结果未知素材.get(键)
     if isinstance(未知, dict):
-        raise QQ素材错误(未知.get("stage", "unknown_result"), 未知.get("status"), 未知.get("code"), unknown=True)
+        raise QQ素材错误(
+            未知.get("stage", "unknown_result"), 未知.get("status"), 未知.get("code"),
+            err_code=未知.get("err_code"), unknown=True,
+        )
     任务 = _素材上传任务.get(键)
     if 任务 is None:
         # 每个新上传都先占用一个未知结果预算；这样同时在途任务即使全部
@@ -235,7 +246,10 @@ async def 获取Markdown图片(http: Any, appid: str, 数据: bytes) -> dict[str
                 raise
             except QQ素材错误 as 异常:
                 if 异常.unknown:
-                    _结果未知素材[键] = {"stage": 异常.stage, "status": 异常.status, "code": 异常.code}
+                    _结果未知素材[键] = {
+                        "stage": 异常.stage, "status": 异常.status, "code": 异常.code,
+                        "err_code": getattr(异常, "err_code", None),
+                    }
                 raise
             finally:
                 if _素材上传任务.get(键) is asyncio.current_task():

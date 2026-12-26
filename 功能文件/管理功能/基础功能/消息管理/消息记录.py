@@ -53,7 +53,9 @@ except Exception as 导入异常:
     logger.warning("消息记录存储模块加载失败：错误类型=%s", type(导入异常).__name__)
 
 from 功能文件.管理功能.基础功能.消息管理.消息工具 import 是本地系统消息
-from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import QQ官方重试策略, 获取QQ官方异常说明, 提取QQ官方错误字段
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import (
+    QQ官方重试策略, 获取QQ官方异常说明, 获取QQ已受理消息说明, 提取QQ官方错误字段,
+)
 from 功能文件.管理功能.基础功能.QQ官方 import QQ官方频率限制
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方频率限制 import QQ官方限流错误
 
@@ -7462,7 +7464,7 @@ def _群资料失败需记录(异常: Exception) -> bool:
     return True
 
 
-def _群信息异常摘要(异常: Exception) -> dict[str, str]:
+def _群信息异常摘要(异常: Exception, 阶段: str = "") -> dict[str, str]:
     """提取群资料请求的受控诊断字段，避免日志只剩 ServerError。"""
     类型 = type(异常).__name__
     原文 = getattr(异常, "msgs", None) or str(异常)
@@ -7515,6 +7517,9 @@ def _群信息异常摘要(异常: Exception) -> dict[str, str]:
         分类 = "unknown"
         文本 = "群资料请求失败，保留原成员状态"
 
+    if (阶段 and 分类 in {"http_error", "business_error", "access_denied", "unknown"}
+            and any(字段[键] not in ("", "0") for 键 in ("err_code", "code"))):
+        文本 += "，" + 获取QQ官方异常说明(字段, 阶段)
     return {
         "error_type": 类型,
         "category": 分类,
@@ -7672,7 +7677,7 @@ async def _查询群机器人状态(
         移除状态 = _处理群资料查询移除(会话标识, appid, 异常, 请求代次, 阶段="bot_state")
         if 移除状态 is not None:
             return 移除状态
-        详情 = _群信息异常摘要(异常)
+        详情 = _群信息异常摘要(异常, "group_bot_state")
         logger.warning(
             "消息记录群机器人状态查询失败：stage=bot_state, group_id=%s, appid=%s, "
             "error_type=%s, category=%s, http_status=%s, code=%s, err_code=%s, detail=%s",
@@ -8417,10 +8422,10 @@ async def 查询群禁言状态(
             if isinstance(异常, _群资料查询冷却中):
                 return {**_复制群禁言状态(群禁言状态缓存.get(缓存键), cached=True),
                     "pending": True}
-            详情 = _群信息异常摘要(异常)
+            详情 = _群信息异常摘要(异常, "group_mute_get")
             logger.warning(
                 "消息记录群禁言状态查询失败：stage=restrict_chat_setting, "
-                "group_id=%s, appid=%s, error_type=%s, category=%s, http_status=%s, code=%s, err_code=%s, cooldown=%s",
+                "group_id=%s, appid=%s, error_type=%s, category=%s, http_status=%s, code=%s, err_code=%s, detail=%s, cooldown=%s",
                 会话标识,
                 appid,
                 详情["error_type"],
@@ -8428,6 +8433,7 @@ async def 查询群禁言状态(
                 详情["http_status"] or "unknown",
                 详情["code"] or "unknown",
                 详情["err_code"] or "unknown",
+                详情["detail"],
                 群禁言状态失败冷却秒,
             )
             失败状态 = dict(现有) if isinstance(现有, dict) else {}
@@ -8828,7 +8834,7 @@ async def 刷新群信息(
         移除状态 = _处理群资料查询移除(会话标识, appid, exc, 状态代次, 阶段="group_info")
         if 移除状态 is not None and 移除状态.get("status") == "removed":
             return _构造已移除群摘要(会话标识, appid=appid)
-        详情 = _群信息异常摘要(exc)
+        详情 = _群信息异常摘要(exc, "group_info")
         logger.warning(
             "消息记录群信息刷新失败：stage=group_info, group_id=%s, appid=%s, "
             "error_type=%s, category=%s, http_status=%s, code=%s, err_code=%s, detail=%s, cooldown=%s",
@@ -10687,7 +10693,7 @@ async def 发送消息(
         内容 = _规范全体成员提及(内容)
         图片前文本 = _规范全体成员提及(图片前文本)
         图片后文本 = _规范全体成员提及(图片后文本)
-    # QQ 官方被动消息 msg_id 2 分钟时效：优先用近期收到的消息 ID 被动发送
+    # 控制台仅选取近期消息 ID，不据本地选取窗口推断平台的实际回复期限。
     本地最近时间 = 获取本地最近消息时效(会话标识, 会话类型, appid)
     近期消息ID = ""
     if 本地最近时间 and int(time.time()) - 本地最近时间 <= 100:
@@ -10701,15 +10707,21 @@ async def 发送消息(
     elif 发送方式 == "passive":
         被动ID = 近期消息ID or ""
     else:
-        # 默认：仅用 2 分钟时效内的近期 msg_id 被动发送；无近期消息时尝试主动推送（全量群可用）
+        # 默认先用近期消息 ID，没有可用消息时再检查主动推送权限。
         被动ID = 近期消息ID or ""
     事件ID = 自定义ID if 发送方式 == "custom_event_id" else ""
     实际使用主动消息 = not 被动ID and not 事件ID
+
+    def 群主动消息受限提示(允许: bool | None) -> str:
+        if 允许 is False:
+            return "无法主动发言，请核对机器人是否在群内以及群主动发言开关"
+        return "暂时无法确认群主动发言权限，请刷新群信息"
+
     if 实际使用主动消息:
         if 权限会话类型 == "group":
             查询权限 = await 查询群主动消息权限(会话标识, appid)
             if 查询权限 is not True:
-                return {"ok": False, "message": "发送失败：主动消息权限未开启"}
+                return {"ok": False, "message": 群主动消息受限提示(查询权限)}
         elif 主动消息是否允许(会话标识, 权限会话类型, appid) is False:
             return {"ok": False, "message": "发送失败：主动消息权限未开启"}
     消息体: dict[str, Any] = {
@@ -10821,12 +10833,13 @@ async def 发送消息(
                     if (isinstance(素材异常, QQ官方素材.QQ素材错误)
                             and 素材异常.unknown):
                         raise
+                    素材字段 = 提取QQ官方错误字段(素材异常)
+                    素材阶段 = 素材异常.stage if isinstance(素材异常, QQ官方素材.QQ素材错误) else "request"
                     logger.warning(
-                        "QQ官方图片素材上传失败，回退自建图床：阶段=%s，HTTP状态=%s，错误码=%s，原因=%s",
-                        getattr(素材异常, "stage", "request"),
-                        getattr(素材异常, "status", None) or "none",
-                        getattr(素材异常, "code", None) or "none",
-                        获取QQ官方异常说明(素材异常, "material_" + getattr(素材异常, "stage", "")),
+                        "QQ官方图片素材上传失败，回退自建图床：阶段=%s，HTTP状态=%s，code=%s，err_code=%s，原因=%s",
+                        素材阶段, 素材字段["http_status"] or "none",
+                        素材字段["code"] or "none", 素材字段["err_code"] or "none",
+                        获取QQ官方异常说明(素材字段, "material_" + 素材阶段),
                     )
             if not Markdown图片地址:
                 图片配置 = 机器人作用域.获取机器人配置(当前插件配置, appid)
@@ -10842,6 +10855,13 @@ async def 发送消息(
         except asyncio.CancelledError:
             raise
         except Exception as 素材异常:
+            if QQ官方素材 is not None and isinstance(素材异常, QQ官方素材.QQ素材错误) and 素材异常.unknown:
+                logger.warning(
+                    "QQ官方图片素材结果待确认：阶段=%s，HTTP状态=%s，code=%s，err_code=%s，原因=%s",
+                    素材异常.stage, 素材异常.status, 素材异常.code,
+                    getattr(素材异常, "err_code", None), 素材异常.description,
+                )
+                return {"ok": False, "message": "图片上传结果未确认，请核对后再操作", "outcome_unknown": True}
             logger.warning(
                 "图片上传流程失败：阶段=%s，HTTP状态=%s，错误类型=%s",
                 getattr(素材异常, "stage", "request"), getattr(素材异常, "status", None) or "none",
@@ -11030,7 +11050,11 @@ async def 发送消息(
         会话类型 = str(会话缓存.get("chat_type") or "group")
     发送群状态代次 = 群机器人状态代次.get(_群作用域缓存键(会话标识, appid), 0)
 
-    def _群资源失败结果(异常: Exception) -> dict[str, Any] | None:
+    def _发送中止结果(异常: Exception) -> dict[str, Any] | None:
+        # 无成功消息 ID 时不记为已送达，已受理的回执也不显示重发入口。
+        已受理 = 获取QQ已受理消息说明(提取QQ官方错误字段(异常))
+        if 已受理:
+            return {"ok": False, "message": 已受理, "outcome_unknown": True, "qq_receipt": True}
         移除状态 = (_处理群失效成员状态(会话标识, appid, 异常, 发送群状态代次)
                 if 会话类型 == "group" else None)
         if 移除状态 is None:
@@ -11058,9 +11082,9 @@ async def 发送消息(
         if 实际使用主动消息:
             记录主动消息权限(会话标识, 权限会话类型, True, appid)
     except Exception as exc:
-        资源失败结果 = _群资源失败结果(exc)
-        if 资源失败结果 is not None:
-            return 资源失败结果
+        中止结果 = _发送中止结果(exc)
+        if 中止结果 is not None:
+            return 中止结果
         if QQ发送结果未知(exc):
             return {"ok": False, "message": "发送结果暂不明确，请刷新确认，勿重复发送", "outcome_unknown": True}
         if 实际使用主动消息 and 主动消息无权限(exc):
@@ -11086,16 +11110,16 @@ async def 发送消息(
             if 权限会话类型 == "group":
                 查询权限 = await 查询群主动消息权限(会话标识, appid)
                 if 查询权限 is not True:
-                    return {"ok": False, "message": "发送失败：主动消息权限未开启"}
+                    return {"ok": False, "message": 群主动消息受限提示(查询权限)}
             elif 主动消息是否允许(会话标识, 权限会话类型, appid) is False:
                 return {"ok": False, "message": "发送失败：主动消息权限未开启"}
             try:
                 结果 = await 提交QQ消息(_http, route, 消息体, appid)
                 记录主动消息权限(会话标识, 权限会话类型, True, appid)
             except Exception as 重试异常:
-                资源失败结果 = _群资源失败结果(重试异常)
-                if 资源失败结果 is not None:
-                    return 资源失败结果
+                中止结果 = _发送中止结果(重试异常)
+                if 中止结果 is not None:
+                    return 中止结果
                 if QQ发送结果未知(重试异常):
                     return {"ok": False, "message": "发送结果暂不明确，请刷新确认，勿重复发送", "outcome_unknown": True}
                 if 主动消息无权限(重试异常):
@@ -11152,10 +11176,10 @@ async def 发送消息(
         if 结果未知:
             return {"ok": False, "message": "发送结果暂不明确，请刷新确认，勿重复发送", "outcome_unknown": True}
         if 错误分类 == "reply_expired":
-            return {"ok": False, "message": "发送失败：被动消息ID已过期，请先在目标会话发一条新消息后 2 分钟内重试", "outcome_unknown": False}
+            return {"ok": False, "message": "原消息已过期，请在目标会话发送新消息后再回复", "outcome_unknown": False}
         return {
             "ok": False,
-            "message": "发送失败：" + 获取QQ官方异常说明(
+            "message": 获取QQ官方异常说明(
                 当前发送异常, "user_messages" if 会话类型 == "user" else "group_messages",
             ),
             "outcome_unknown": False,
@@ -11354,11 +11378,7 @@ async def 撤回消息(
             from 功能文件.管理功能.群聊功能 import 群聊设置
 
             诊断 = 群聊设置._群身份查询诊断(exc)
-            原因字段 = 诊断.get("last_failure") or 诊断
-            if "11253" in (原因字段.get("code"), 原因字段.get("err_code")):
-                提示 = "未提交撤回，机器人未开通机器人群内状态查询权限（11253），请向 QQ 平台申请"
-            else:
-                提示 = "未提交撤回，" + 群聊设置.群成员资料失败提示(诊断)
+            提示 = "未提交撤回，" + 群聊设置.群成员资料失败提示(诊断, 查询机器人=True)
         elif 阶段 == "message":
             提示 = "未能读取消息归属，请刷新消息后重试"
         elif 阶段 == "session" or 原因 == "authentication_missing":

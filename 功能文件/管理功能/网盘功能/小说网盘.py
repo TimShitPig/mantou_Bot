@@ -19,7 +19,7 @@ from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 i
 from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
 from 功能文件.管理功能.基础功能.插件运行 import 机器人作用域
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import (
-    获取QQ官方异常说明, 提取QQ官方错误字段,
+    获取QQ官方异常说明, 获取QQ已受理消息说明, 提取QQ官方错误字段,
 )
 from 功能文件.管理功能.网盘功能 import UC网盘, 夸克网盘, 百度网盘, 网盘Cookie
 from 功能文件.管理功能.网盘功能 import 交付计时, 网盘状态
@@ -720,7 +720,7 @@ async def _直接发送小说文件(event: Any, 交付结果: dict[str, Any]) ->
     压缩任务: asyncio.Task[None] | None = None
     阶段 = "init"
     状态码 = None
-    业务码 = None
+    发送诊断 = None
     try:
         if not 是QQ官方机器人(event):
             raise ValueError("unsupported_platform")
@@ -737,7 +737,7 @@ async def _直接发送小说文件(event: Any, 交付结果: dict[str, Any]) ->
         for 使用压缩包 in (False, True):
             文件名 = str(Path(原文件名).with_suffix(".zip")) if 使用压缩包 else 原文件名
             发送路径 = 路径
-            状态码 = 业务码 = None
+            状态码 = 发送诊断 = None
             if 使用压缩包:
                 阶段 = "archive"
                 压缩路径 = 文件缓存.创建临时缓存文件("mantou-novel-", ".zip")
@@ -786,12 +786,21 @@ async def _直接发送小说文件(event: Any, 交付结果: dict[str, Any]) ->
                             and re.fullmatch(r"-?[0-9]{1,12}", str(值))), None)
                 码有效 = all(type(值) in (int, str) and 值 in (0, "0") for 值 in 码字段)
                 if not 200 <= 状态码 < 300 or not 码有效 or not isinstance(返回.get("id"), str) or not 返回["id"]:
-                    # 完整官方失败响应才允许改发 ZIP；超时、断流和响应不明不重试。
+                    # 诊断保留两种错误码，是否改发 ZIP 仍用原有的明确拒绝条件。
+                    发送诊断 = 提取QQ官方错误字段(返回)
+                    发送诊断["http_status"] = 状态码
+                    已受理 = 获取QQ已受理消息说明(发送诊断)
+                    if 已受理:
+                        logger.info(
+                            "小说文件发送待确认，停止补发：http_status=%s, code=%s, err_code=%s, reason=%s",
+                            状态码, 发送诊断["code"], 发送诊断["err_code"], 已受理,
+                        )
+                        return {"sent": False, "fallback_text": "", "error": "文件发送结果待确认，请先查看群消息"}
                     if not 使用压缩包 and not 200 <= 状态码 < 300 and 状态码 not in (401, 403, 429) and 业务码 not in (None, 0) and not 返回.get("id"):
                         logger.warning(
-                            "小说原文件发送被拒绝，尝试压缩包：http_status=%s, code=%s, reason=%s",
-                            状态码, 业务码,
-                            获取QQ官方异常说明({"http_status": 状态码, "code": 业务码}, "group_messages"),
+                            "小说原文件发送被拒绝，尝试压缩包：http_status=%s, code=%s, err_code=%s, reason=%s",
+                            状态码, 发送诊断["code"], 发送诊断["err_code"],
+                            获取QQ官方异常说明(发送诊断, "group_messages"),
                         )
                         continue
                     raise ValueError("send_unconfirmed")
@@ -807,11 +816,9 @@ async def _直接发送小说文件(event: Any, 交付结果: dict[str, Any]) ->
             logger.warning("小说文件发送记账失败：error_type=%s", type(异常).__name__)
         return {"sent": True, "fallback_text": "", "error": ""}
     except Exception as 异常:
-        错误字段 = 提取QQ官方错误字段(异常)
+        错误字段 = 发送诊断 or 提取QQ官方错误字段(异常)
         if 状态码 is not None:
             错误字段["http_status"] = 状态码
-        if 业务码 is not None:
-            错误字段["code"] = 业务码
         logger.warning(
             "小说文件直发失败：stage=%s, http_status=%s, code=%s, err_code=%s, error_type=%s, reason=%s",
             阶段, 错误字段["http_status"], 错误字段["code"], 错误字段["err_code"], type(异常).__name__,

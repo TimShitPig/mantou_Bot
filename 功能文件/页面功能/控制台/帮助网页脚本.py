@@ -8149,7 +8149,13 @@
           entry.error = error;
           if (msgMatchesCurrent(chatType, chatId, payload.appid)) {
             renderOptimisticMessages(chatId);
-            toast(outcomeUnknown ? '发送结果暂不明确，请刷新确认，勿重复发送' : '发送失败，点击感叹号重试');
+            // 只使用本插件发送接口明确返回的受控提示，网络异常和未知结果不展示原文。
+            const detail = error?.status === 409 && error.data?.ok === false
+              && (backendOutcome === false || error.data.qq_receipt === true)
+              && typeof error.data.error === 'string' ? error.data.error : '';
+            if (detail) toast(detail, 4000);
+            else if (outcomeUnknown) toast('发送结果暂不明确，请刷新确认，勿重复发送');
+            else toast('发送失败，点击感叹号重试');
           }
           return;
         }
