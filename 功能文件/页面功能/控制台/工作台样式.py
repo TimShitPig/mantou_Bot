@@ -22,7 +22,7 @@
       min-height:100vh; min-height:100dvh; isolation:isolate;
     }
     .shell::before {
-      content:""; position:fixed; inset:0; z-index:-1; pointer-events:none;
+      content:""; position:fixed; inset:0 0 0 var(--sidebar-width,0px); z-index:-1; pointer-events:none;
       background:linear-gradient(var(--library-haze),var(--library-haze)),var(--library) center/cover no-repeat,var(--sky-start);
       --library-haze:#e4f0ff3d;
     }
@@ -105,8 +105,8 @@
     .studio-exit:hover { background:var(--primary-soft); color:var(--primary); }
 
     /* 所有入口只有一个链接。窄屏的后四项在同一导航内向上展开。 */
-    .studio-nav { display:flex; align-items:center; }
     .studio-nav {
+      display:flex; align-items:center;
       position:fixed; z-index:20; left:50%; transform:translateX(-50%); bottom:var(--dock-bottom);
       padding:0.375rem 0.625rem; border-radius:28px; gap:0.1875rem;
       border:1px solid var(--glass-edge); background:var(--glass); box-shadow:var(--stage-shadow);
@@ -211,7 +211,8 @@
 
     .shell:has(:is(#page-pans,.studio-system):not([hidden]))::before {
       --veil:#f0faff12;
-      inset:50% auto auto 50%; transform:translate(-50%,-50%); width:max(100vw,183dvh); height:max(100dvh,54.5vw);
+      inset:50% auto auto calc(50% + var(--sidebar-width,0px) / 2); transform:translate(-50%,-50%);
+      width:max(100vw - var(--sidebar-width,0px),183dvh); height:max(100dvh,(100vw - var(--sidebar-width,0px)) * .545);
       --landscape:url("./horizons.webp");
       background:linear-gradient(var(--veil),var(--veil)),var(--landscape) center top/100% auto no-repeat;
     }
@@ -226,52 +227,93 @@
     body:not(.messages-workspace) .main:has(:is(#page-pans,.studio-system):not([hidden])) {
       display:grid; align-items:safe center; padding-block:0.375rem 0.875rem;
     }
-    /* 桌面将八个工作区和身份操作排在同一个顶栏。窄平板允许导航占第二行。 */
+    /* 桌面侧栏与工作区分列。品牌、机器人和账号操作固定，短窗口只滚动中间的导航。 */
     @media (min-width:761px) {
       body { --top-height:clamp(76px,4.1rem,144px); --dock-space:0px; --studio-space:clamp(15px,1.4vw,54px); }
-      html { scroll-padding-block:var(--top-height) 1rem; }
+      html { scroll-padding-block:1rem; }
+      .shell:not(.bot-picker-open) {
+        --top-height:0px; --sidebar-width:clamp(174px,13.5vw,274px);
+        --rail-pad:clamp(10px,.92vw,22px); --rail-text:clamp(15px,1.17vw,23px);
+        grid-template-areas:"top main"; grid-template-columns:var(--sidebar-width) minmax(0,1fr);
+        grid-template-rows:minmax(0,1fr); overflow:hidden;
+      }
       .shell:not(.bot-picker-open) > .topbar {
-        padding-inline:var(--studio-space); gap:clamp(.5rem,1.15vw,2rem);
-        border-bottom:1px solid var(--glass-edge); background:color-mix(in srgb,var(--panel) 88%,transparent);
-        backdrop-filter:blur(28px) saturate(135%); box-shadow:0 4px 21px #142e5416;
+        display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto;
+        min-height:0; align-items:stretch; gap:0; padding:0 var(--rail-pad);
+        background:color-mix(in srgb,var(--panel) 96%,transparent); border-right:1px solid var(--glass-edge);
+        box-shadow:4px 0 21px #142e5414; backdrop-filter:blur(22px) saturate(120%);
       }
       .shell:not(.bot-picker-open) .studio-brand {
-        gap:.42rem; padding:0; border:none; background:none; box-shadow:none; backdrop-filter:none;
+        display:grid; justify-content:start; align-content:center; grid-template-columns:auto minmax(0,1fr);
+        padding:clamp(14px,2.2dvh,32px) .45vw; gap:1px clamp(7px,.63vw,14px);
+        background:none; box-shadow:none; backdrop-filter:none; border:0; border-bottom:1px solid var(--line); border-radius:0;
       }
-      .shell:not(.bot-picker-open) .topbar .mantou-brand { font-size:1.06rem; gap:.31rem; }
-      .shell:not(.bot-picker-open) .topbar .mantou-brand strong { font-size:1.06rem; white-space:nowrap; }
-      .shell:not(.bot-picker-open) .topbar .mantou-mark { width:2.21rem; }
-      .shell:not(.bot-picker-open) .topbar .version-badge { font-size:.7rem; padding:.12rem .4rem; line-height:1.3; }
-      .shell:not(.bot-picker-open) .top-actions { gap:.39rem; min-width:0; }
-      .shell:not(.bot-picker-open) :is(.admin-chip,.theme-toggle-button,.studio-robot) {
-        height:max(44px,2.56rem); border-color:transparent; box-shadow:none; backdrop-filter:none;
-        border-radius:.85rem; padding:.18rem .38rem; background:transparent;
+      .shell:not(.bot-picker-open) .mantou-brand { display:contents; }
+      .shell:not(.bot-picker-open) .topbar .mantou-mark { grid-row:1 / 3; width:clamp(37px,3.12vw,64px); }
+      .shell:not(.bot-picker-open) .mantou-brand strong { font-size:clamp(18px,1.37vw,27px); white-space:nowrap; }
+      .shell:not(.bot-picker-open) .version-badge {
+        grid-column:2; font-size:clamp(12px,.86vw,17px); line-height:1.4; border:0; padding:0; background:none; color:var(--muted);
       }
-      .shell:not(.bot-picker-open) .studio-robot { padding-inline:.35rem .13rem; gap:.4rem; }
-      .shell:not(.bot-picker-open) .studio-robot-name { max-width:6.1rem; }
-      .shell:not(.bot-picker-open) .studio-robot strong { font-size:.82rem; }
-      .shell:not(.bot-picker-open) .theme-toggle-button { width:max(44px,2.3rem); }
-      .shell:not(.bot-picker-open) .studio-exit { height:2.25rem; padding:.42rem; }
-      .shell:not(.bot-picker-open) .studio-bot-avatar,.shell:not(.bot-picker-open) .topbar .admin-avatar { width:1.98rem; height:1.98rem; }
-      .shell:not(.bot-picker-open) .top-actions :is(.admin-chip,.theme-toggle-button):hover { background:var(--primary-soft); }
-      .shell:not(.bot-picker-open) .topbar #admin-name,.shell:not(.bot-picker-open) .admin-chevron,
-      .shell:not(.bot-picker-open) .studio-exit span {
-        position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
-      }
-      .studio-nav {
-        position:static; transform:none; align-self:stretch; justify-content:center; flex:1;
-        min-width:0; border:0; background:none; box-shadow:none; backdrop-filter:none; padding:0; gap:.1rem;
+      .shell:not(.bot-picker-open) .studio-nav {
+        position:static; z-index:0; transform:none; min-height:0; align-items:stretch; flex-direction:column;
+        gap:clamp(4px,.75dvh,11px); padding:clamp(12px,1.9dvh,32px) 0; overflow:auto;
+        overscroll-behavior:contain; scroll-padding:8px; background:none; box-shadow:none;
+        border:0; border-radius:0; backdrop-filter:none;
       }
       .studio-nav a {
-        height:100%; min-height:0; width:auto; flex:1 1 auto; flex-direction:row; gap:.25rem; padding:0 .33rem;
-        font-size:clamp(16px,1.23vw,1.06rem); border-radius:0; --dock-icon:clamp(29px,2.58vw,2.4rem);
+        flex:none; flex-direction:row; justify-content:flex-start; width:100%; gap:clamp(11px,1vw,22px);
+        min-height:clamp(45px,6.65dvh,82px); padding:4px clamp(12px,1.14vw,27px);
+        --dock-icon:clamp(30px,min(2.65vw,4.8dvh),56px); font-size:var(--rail-text);
+        border-radius:clamp(12px,.98vw,20px); outline-offset:-3px;
       }
-      .studio-nav a[aria-current="page"] { color:var(--primary); background:linear-gradient(0deg,var(--primary-soft),transparent 90%); }
-      .studio-nav a[aria-current="page"]::after { left:13%; right:13%; bottom:0; height:.17rem; border-radius:1rem 1rem 0 0; }
-      .studio-nav .studio-item-art { margin:0; filter:drop-shadow(0 .1rem .14rem #11326320); }
-      .studio-nav a[aria-current="page"] .studio-item-art { transform:scale(1.09); }
+      .studio-nav a[aria-current="page"] { color:var(--primary-dark); background:var(--primary-soft); }
+      .studio-nav a[aria-current="page"]::after {
+        inset:25% auto 25% 0; width:clamp(3px,.25vw,5px); height:auto; border-radius:0 8px 8px 0;
+      }
+      .studio-nav .studio-item-art { margin:0; filter:drop-shadow(0 2px 3px #1132631c); }
+      .studio-nav a[aria-current="page"] .studio-item-art { transform:scale(1.05); }
+      .shell:not(.bot-picker-open) .top-actions {
+        display:grid; grid-template-columns:minmax(0,1fr) auto; gap:clamp(6px,1dvh,14px) 2px;
+        padding:clamp(10px,1.65dvh,25px) 0; border-top:1px solid var(--line); min-width:0;
+      }
+      .shell:not(.bot-picker-open) :is(.admin-chip,.theme-toggle-button,.studio-robot) {
+        height:clamp(44px,3.15vw,64px); border:0; box-shadow:none; backdrop-filter:none;
+        border-radius:12px; background:none; font-size:clamp(14px,1.02vw,20px);
+      }
+      .shell:not(.bot-picker-open) .studio-robot {
+        grid-column:1 / -1; justify-content:flex-start; padding:0 0 0 5px; gap:clamp(6px,.56vw,13px);
+      }
+      .shell:not(.bot-picker-open) .studio-robot-name { flex:1; max-width:none; }
+      .shell:not(.bot-picker-open) .studio-robot strong { font-size:inherit; }
+      .shell:not(.bot-picker-open) .studio-robot small { font-size:clamp(12px,.84vw,17px); gap:.45em; }
+      .shell:not(.bot-picker-open) .studio-robot small::before { height:.54em; width:.54em; }
+      .shell:not(.bot-picker-open) .studio-exit {
+        height:100%; width:clamp(36px,2.9vw,55px); padding:0; border-radius:12px; background:none; flex:none;
+      }
+      .shell:not(.bot-picker-open) .studio-exit span {
+        position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+      }
+      .shell:not(.bot-picker-open) .top-actions :is(.studio-exit,.theme-toggle-button) svg { width:1.4em; height:1.4em; }
+      .shell:not(.bot-picker-open) .studio-bot-avatar,.shell:not(.bot-picker-open) .admin-avatar {
+        flex:none; width:clamp(32px,2.35vw,46px); height:clamp(32px,2.35vw,46px); font-size:inherit;
+      }
+      .shell:not(.bot-picker-open) .theme-control { grid-area:2 / 2; }
+      .shell:not(.bot-picker-open) .theme-toggle-button { width:clamp(44px,3.15vw,64px); }
+      .shell:not(.bot-picker-open) .admin-menu { grid-area:2 / 1; min-width:0; }
+      .shell:not(.bot-picker-open) .admin-chip {
+        justify-content:flex-start; width:100%; min-width:0; padding:0 5px; gap:clamp(6px,.56vw,13px);
+      }
+      .shell:not(.bot-picker-open) #admin-name { min-width:0; max-width:none; }
+      .shell:not(.bot-picker-open) .admin-chevron { flex:none; width:.47em; height:.47em; margin:3px 0 0 auto; transform:rotate(225deg); }
+      .shell:not(.bot-picker-open) [aria-expanded="true"] .admin-chevron { transform:rotate(45deg); margin:0 0 3px auto; }
+      .shell:not(.bot-picker-open) .admin-popover {
+        top:auto; left:0; right:auto; bottom:calc(100% + 8px); width:max(235px,11.5rem);
+        max-height:calc(100dvh - 96px); overflow:auto; overscroll-behavior:contain;
+      }
+      .shell:not(.bot-picker-open) .top-actions :is(.studio-exit:hover,.admin-chip:hover,.admin-chip[aria-expanded="true"],.theme-toggle-button:hover) {
+        background:var(--primary-soft); color:var(--primary-dark);
+      }
       body:not(.msg-mobile-chat-view):has(#console-dock:not([hidden])) > #toast { bottom:1.4rem; }
-      body.messages-workspace .shell { height:100dvh; overflow:hidden; }
       body.messages-workspace .main { padding:.5rem var(--studio-space) .6rem; }
       /* 消息区已有完整插画，外围只留天空色，分栏间隙给列表缩放手柄。 */
       body.messages-workspace .shell::before {
@@ -289,29 +331,46 @@
       .messages-workspace .msg-list-resizer { right:calc(-1 * var(--msg-pane-gap)); width:var(--msg-pane-gap); }
       .messages-workspace .msg-list-resizer::before { left:50%; width:3px; }
     }
-    @media (min-width:1051px) and (max-width:1500px) {
-      .shell:not(.bot-picker-open) .studio-brand { flex-direction:column; gap:.08rem; align-items:flex-start; }
-      .shell:not(.bot-picker-open) .topbar .mantou-brand strong { font-size:.92rem; }
-      .shell:not(.bot-picker-open) .topbar .mantou-mark { width:1.86rem; }
-      .shell:not(.bot-picker-open) .topbar .version-badge { align-self:center; margin-left:1.1rem; background:transparent; padding:0; border:none; }
-      .shell:not(.bot-picker-open) .studio-bot-avatar { display:none; }
-      .shell:not(.bot-picker-open) .studio-robot-name { max-width:4.3rem; }
-      .shell:not(.bot-picker-open) .top-actions { gap:.12rem; }
-    }
-    @media (min-width:1051px) and (max-width:1240px) {
-      .studio-nav a { flex-direction:column; gap:.1rem; --dock-icon:1.6rem; }
-      .shell:not(.bot-picker-open) > .topbar { gap:.35rem; }
-    }
-    @media (min-width:761px) and (max-width:1050px) {
-      .shell:not(.bot-picker-open) { --top-height:6.02rem; }
-      .shell:not(.bot-picker-open) > .topbar {
-        display:grid; grid-template-columns:auto minmax(0,1fr); grid-template-rows:3.05rem 1fr; gap:0;
+    @media (min-width:761px) and (max-width:1099px) {
+      .shell:not(.bot-picker-open) { --sidebar-width:90px; --rail-pad:6px; --rail-text:13px; --studio-space:12px; }
+      .shell:not(.bot-picker-open) .studio-brand { display:flex; flex-direction:column; padding:10px 0; gap:2px; }
+      .shell:not(.bot-picker-open) .mantou-brand strong { font-size:14px; }
+      .shell:not(.bot-picker-open) .topbar .mantou-mark { width:34px; }
+      .shell:not(.bot-picker-open) .topbar .version-badge { font-size:11px; }
+      .shell:not(.bot-picker-open) .studio-nav { gap:4px; padding:10px 0; }
+      .studio-nav a {
+        --dock-icon:clamp(24px,3.5dvh,35px); flex-direction:column; justify-content:center;
+        padding:3px 0; min-height:clamp(51px,7dvh,74px); gap:2px;
       }
-      .shell:not(.bot-picker-open) .top-actions { grid-area:1 / 2; justify-self:end; }
-      .studio-nav { grid-column:1 / -1; border-top:1px solid var(--line); }
-      .studio-nav a { font-size:.84rem; --dock-icon:1.53rem; padding:0; }
-      .shell:not(.bot-picker-open) .studio-brand { font-size:.93rem; }
-      body.messages-workspace { --studio-space:12px; }
+      .shell:not(.bot-picker-open) .top-actions {
+        grid-template-columns:1fr 1fr; gap:4px 0; padding:8px 0;
+      }
+      .shell:not(.bot-picker-open) .studio-robot { flex-direction:column; gap:0; height:auto; padding:0; }
+      .shell:not(.bot-picker-open) .studio-robot-name { justify-items:center; width:100%; gap:2px; }
+      .shell:not(.bot-picker-open) .studio-robot strong { max-width:100%; min-width:0; font-size:12px; }
+      .shell:not(.bot-picker-open) .studio-exit { width:100%; height:36px; }
+      .shell:not(.bot-picker-open) .studio-bot-avatar,.shell:not(.bot-picker-open) .admin-chevron { display:none; }
+      .shell:not(.bot-picker-open) .admin-chip,.shell:not(.bot-picker-open) .theme-toggle-button {
+        width:100%; padding:0; justify-content:center; gap:0;
+      }
+      .shell:not(.bot-picker-open) #admin-name {
+        position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+      }
+    }
+    @media (min-width:761px) and (max-height:640px) {
+      .shell:not(.bot-picker-open) .studio-brand,.shell:not(.bot-picker-open) .studio-nav { padding-block:7px; }
+      .shell:not(.bot-picker-open) .top-actions { padding-block:6px; row-gap:1px; }
+      .shell:not(.bot-picker-open) .studio-nav { gap:2px; }
+      .studio-nav a { min-height:42px; --dock-icon:28px; }
+    }
+    @media (min-width:761px) and (max-width:1099px) and (max-height:699px) {
+      .shell:not(.bot-picker-open) .studio-nav { gap:4px; }
+      .studio-nav a { flex-direction:row; min-height:42px; --dock-icon:22px; gap:4px; }
+    }
+    @media (min-width:761px) and (max-width:1099px) and (max-height:585px) {
+      .shell:not(.bot-picker-open) .topbar .mantou-mark { display:none; }
+      .shell:not(.bot-picker-open) .studio-nav { gap:2px; }
+      .studio-nav a { min-height:40px; }
     }
     @media (max-width:760px) {
       body {

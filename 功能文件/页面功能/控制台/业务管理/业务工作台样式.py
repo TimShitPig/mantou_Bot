@@ -190,7 +190,7 @@
     }
 
     @media (min-width:901px) and (min-aspect-ratio:6/5) {
-      .shell:has(#page-bot:not([hidden]) .is-archive)::before { top:var(--top-height); background-position:center,calc(36% - 9vw) 20%; }
+      .shell:has(#page-bot:not([hidden]) .is-archive)::before { background-position:center,calc(36% - 9vw) 20%; }
     }
     @media (max-width:1210px) {
       .shell:has(#page-bot:not([hidden]) .is-archive)::before { background-position:center,calc(24% - 7.3vw) 32%; }
@@ -1392,6 +1392,13 @@
       #page-novels .studio-novel-control h3 { font-size:0.875rem; }
       .novel-inscription { gap:9px; }
       .novel-leaf { gap:0 7px; }
+    }
+    @media (min-width:761px) and (max-width:1000px) {
+      .novel-masthead { grid-template-columns:1.08fr .92fr 1.1fr; }
+      .novel-inscription { --stamp-size:clamp(38px,5.6vw,52px); }
+      #page-novels .novel-inscription h2 { font-size:1rem; letter-spacing:.02em; }
+      .novel-leaf { gap:0 4px; padding-inline:3%; }
+      .novel-item strong { font-size:clamp(12.5px,1.62vw,15px); }
     }
     @media (max-width:760px) {
       .studio-novel-grid { padding:2px 3px 11px; --stamp-size:44px; }

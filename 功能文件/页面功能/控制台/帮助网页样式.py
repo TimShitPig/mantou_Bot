@@ -960,7 +960,6 @@
              @media (max-width:900px) {
                .msg-shell { height:auto; min-height:620px; grid-template-columns:1fr; }
                .msg-panel.chat-list-panel { min-height:280px; max-height:38vh; }
-               .msg-list-resizer { display:none; }
                .msg-shell.msg-list-collapsed { grid-template-columns:1fr; }
                .msg-shell.msg-list-collapsed .chat-list-panel { min-height:38px; max-height:38px; }
                .msg-shell.msg-list-collapsed .chat-list-panel > :not(.msg-list-collapse) { display:none; }

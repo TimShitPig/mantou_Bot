@@ -448,7 +448,16 @@
         $('page-title').textContent = meta[0]; $('page-subtitle').textContent = meta[1];
         document.querySelectorAll('[data-page]').forEach((node) => { node.hidden = node.dataset.page !== next; });
         syncRuntimePolling();
-        document.querySelectorAll('.studio-nav [data-view]').forEach((node) => { const active = node.dataset.view === next; node.classList.toggle('active', active); node.setAttribute('aria-current', active ? 'page' : 'false'); });
+        const nav = $('console-dock');
+        nav.querySelectorAll('[data-view]').forEach(node => {
+          const active = node.dataset.view === next;
+          node.classList.toggle('active', active);
+          node.setAttribute('aria-current', active ? 'page' : 'false');
+        });
+        // 快捷入口、浏览器前进后退也要在短侧栏中露出当前页。
+        if (!compactMessageViewport.matches && previousView !== next && nav.scrollHeight > nav.clientHeight) {
+          nav.querySelector('[aria-current="page"]')?.scrollIntoView({block:'nearest'});
+        }
         $('page-eyebrow').textContent = `${window.msgBotProfile?.username || '机器人'} / ${next === 'dashboard' ? '管理台' : '功能页面'}`;
         if (next !== 'messages' && previousView === 'messages') setMsgMobileChatOpen(false);
         if (next === 'messages') {
@@ -3727,7 +3736,7 @@
           document.body.classList.add('msg-resizing');
         };
         listResizer?.addEventListener('pointerdown', (event) => {
-          if (window.matchMedia?.('(max-width: 900px)').matches) return;
+          if (compactMessageViewport.matches) return;
           const left = shell.getBoundingClientRect().left;
           finishPointer(event, (nextEvent) => {
             applyMsgLayout({...msgLayout, listWidth:nextEvent.clientX - left}, false);
@@ -3735,7 +3744,7 @@
         });
         composerResizer?.addEventListener('pointerdown', (event) => {
           // 移动端使用自动高度布局；禁止无效拖动改写桌面端保存值。
-          if (window.matchMedia?.('(max-width: 760px)').matches) return;
+          if (compactMessageViewport.matches) return;
           const bottom = shell.getBoundingClientRect().bottom;
           finishPointer(event, (nextEvent) => {
             applyMsgLayout({...msgLayout, composerHeight:bottom - nextEvent.clientY, composerCollapsed:false}, false);

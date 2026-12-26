@@ -131,9 +131,6 @@
         linear-gradient(100deg,color-mix(in srgb,var(--sky-start) 65%,transparent),transparent 30%),
         var(--scene) center 23% / cover no-repeat, var(--sky-start);
     }
-    @media (min-width:1025px) and (min-aspect-ratio:6/5) {
-      .shell:has(#page-dashboard:not([hidden])):not(.bot-picker-open)::before { top:var(--top-height); }
-    }
     .shell .studio-brand {
       padding:0.3125rem 1rem 0.3125rem 0.5rem; background:var(--glass); border:1px solid var(--glass-edge);
       box-shadow:var(--stage-shadow); border-radius:32px; backdrop-filter:blur(18px);
@@ -242,13 +239,15 @@
     /* 竖屏在人物下方展开清单，窄屏不把正文叠在脸上。 */
     @media (max-aspect-ratio:6/5),(max-width:599px) {
       .shell:has(#page-dashboard:not([hidden])):not(.bot-picker-open)::before {
-        position:absolute; inset:0 0 auto; height:var(--portrait-height);
+        position:absolute; inset:0 0 auto var(--sidebar-width,0px); height:var(--portrait-height);
         background:linear-gradient(to top,var(--bg),transparent 37%),var(--scene) center top / cover no-repeat,var(--sky-start);
       }
-      body:not(.messages-workspace) .shell:has(#page-dashboard:not([hidden])):not(.bot-picker-open) {
-        height:auto; min-height:100dvh; grid-template-rows:var(--top-height) 1fr var(--dock-space);
+      @media (max-width:760px) {
+        body:not(.messages-workspace) .shell:has(#page-dashboard:not([hidden])):not(.bot-picker-open) {
+          height:auto; min-height:100dvh; grid-template-rows:var(--top-height) 1fr var(--dock-space);
+        }
+        body:not(.messages-workspace) .shell:has(#page-dashboard:not([hidden])):not(.bot-picker-open) .main { overflow:visible; }
       }
-      body:not(.messages-workspace) .shell:has(#page-dashboard:not([hidden])):not(.bot-picker-open) .main { overflow:visible; }
       .shell:has(#page-dashboard:not([hidden])) {
         position:relative; --portrait-height:clamp(460px,62vw,680px);
       }
@@ -317,8 +316,10 @@
     /* 横屏手机和缩短的嵌入窗口依旧在首屏提供常用操作。 */
     @media (min-width:600px) and (max-height:689px) and (aspect-ratio > 6/5),
            (min-width:761px) and (max-width:980px) and (aspect-ratio > 6/5) {
-      .shell:has(#page-dashboard:not([hidden])):not(.bot-picker-open) {
-        --top-height:60px; --dock-icon:34px; --dock-space:81px; --dock-bottom:8px;
+      @media (max-width:760px) {
+        .shell:has(#page-dashboard:not([hidden])):not(.bot-picker-open) {
+          --top-height:60px; --dock-icon:34px; --dock-space:81px; --dock-bottom:8px;
+        }
       }
       .studio-dashboard:not([hidden]) { padding:6px 0; grid-template-columns:minmax(0,1fr) clamp(224px,30vw,318px); }
       .dash-welcome { margin:0; max-width:33vw; }
@@ -337,12 +338,14 @@
       .dash-snap { padding:9px 10px; margin-top:7px; border-radius:12px; }
       .dash-snap h3 { font-size:0.8125rem; }
       .dash-resources { margin:8px 0; gap:7px; }
-      .dash-uptime { padding-top:7px; }
+      .dash-uptime { padding-top:7px; flex-wrap:wrap; }
       .dash-resources > div,.dash-uptime { font-size:0.75rem; }
     }
     @media (min-width:600px) and (max-height:485px) and (aspect-ratio > 6/5) {
-      .shell:has(#page-dashboard:not([hidden])):not(.bot-picker-open) {
-        --top-height:57px; --dock-space:74px; --dock-icon:29px;
+      @media (max-width:760px) {
+        .shell:has(#page-dashboard:not([hidden])):not(.bot-picker-open) {
+          --top-height:57px; --dock-space:74px; --dock-icon:29px;
+        }
       }
       .shell:has(#page-dashboard:not([hidden])):not(.bot-picker-open)::before {
         background-position:center,center,center 18%;
@@ -357,6 +360,5 @@
       .dash-actions a { padding:0 12px; }
       .dash-actions svg { display:none; }
       .dash-service > svg { width:11px; }
-      .dash-uptime { flex-wrap:wrap; }
     }
 """
