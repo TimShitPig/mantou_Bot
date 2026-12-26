@@ -333,19 +333,19 @@ async def _处理晋江网页扫码开始(request: web.Request) -> JSON结果:
     所有者 = 核心._扫码所有者(状态["session"])
     代次 = secrets.token_urlsafe(16)
     核心.晋江扫码启动代次[所有者] = 代次
-    await _取消晋江网页扫码所有者(状态["session"], 取消启动=False)
-    状态.update(
-        {
-            "owner": 所有者,
-            "generation": 代次,
-            "client": 晋江小说.晋江扫码登录客户端(),
-            "status": "waiting",
-            "updated_at": time.time(),
-            "expires_at": time.time() + 60,
-        }
-    )
     已登记 = False
     try:
+        await _取消晋江网页扫码所有者(状态["session"], 取消启动=False)
+        状态.update(
+            {
+                "owner": 所有者,
+                "generation": 代次,
+                "client": 晋江小说.晋江扫码登录客户端(),
+                "status": "waiting",
+                "updated_at": time.time(),
+                "expires_at": time.time() + 60,
+            }
+        )
         if not _晋江扫码仍有效(状态):
             return 核心._控制台错误(409, "扫码会话已更新")
         结果 = await asyncio.wait_for(状态["client"].start(), timeout=30)
@@ -365,10 +365,13 @@ async def _处理晋江网页扫码开始(request: web.Request) -> JSON结果:
         return 核心._控制台错误(502, "晋江二维码获取失败，请稍后重试")
     finally:
         if not 已登记:
-            try:
-                await 状态["client"].close()
-            except Exception:
-                pass
+            if 核心.晋江扫码启动代次.get(所有者) == 代次:
+                核心.晋江扫码启动代次.pop(所有者, None)
+            if "client" in 状态:
+                try:
+                    await 状态["client"].close()
+                except Exception:
+                    pass
 
 
 async def _处理晋江网页扫码状态(request: web.Request) -> JSON结果:

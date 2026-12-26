@@ -657,31 +657,60 @@ def 获取控制台认证指纹(配置: Any) -> str:
     return hashlib.sha256(文本.encode("utf-8")).hexdigest()
 
 
+async def _关闭旧登录操作(旧操作: list[tuple[Any, tuple[str, ...]]]) -> None:
+    for 移除, 参数 in 旧操作:
+        try:
+            await 移除(*参数)
+        except Exception as exc:
+            logger.warning("控制台旧登录清理失败：错误类型=%s", type(exc).__name__)
+
+
 def 同步控制台会话认证(配置: Any) -> bool:
     """仅相同凭据及数据库的热重载保留登录；签名从不返回网页或日志。"""
-    from .后端 import QQ阅读账号, 晋江账号, 消息查询, 起点账号
+    from .后端 import QQ阅读账号, 晋江账号, 消息查询, 起点账号, 网盘管理
 
-    global 控制台会话认证指纹
+    global 控制台会话认证指纹, QQ阅读App登录服务代次
     新指纹 = 获取控制台认证指纹(配置)
     一致 = bool(控制台会话认证指纹) and hmac.compare_digest(控制台会话认证指纹, 新指纹)
     if not 一致:
         消息查询.清理消息列表缓存()
+        _聊天清理确认会话.clear()
+        夸克扫码启动代次.clear()
         QQ阅读扫码启动代次.clear()
         起点扫码启动代次.clear()
         QQ阅读App登录代次.clear()
         晋江扫码启动代次.clear()
-        try:
-            asyncio.get_running_loop().create_task(QQ阅读账号._取消全部QQ阅读网页扫码())
-            for scan_id in list(起点扫码会话):
-                asyncio.get_running_loop().create_task(起点账号._移除起点扫码会话(scan_id))
-            asyncio.get_running_loop().create_task(QQ阅读账号._取消全部QQ阅读App登录())
-            asyncio.get_running_loop().create_task(晋江账号._取消全部晋江网页扫码())
-        except RuntimeError:
-            pass
+        # 先使在途操作失效。异步关闭只针对旧标识，不能清掉紧接着发起的新扫码。
+        QQ阅读App登录服务代次 += 1
+        旧操作 = [
+            (移除, (编号,))
+            for 会话表, 移除 in (
+                (夸克网页扫码会话, 网盘管理._移除夸克网页扫码会话),
+                (QQ阅读网页扫码会话, QQ阅读账号._移除QQ阅读网页扫码会话),
+                (起点扫码会话, 起点账号._移除起点扫码会话),
+                (晋江网页扫码会话, 晋江账号._移除晋江网页扫码会话),
+            )
+            for 编号 in 会话表
+        ]
+        旧操作.extend(
+            (QQ阅读账号._移除QQ阅读App登录会话, (所有者, 状态["operation_id"]))
+            for 所有者, 状态 in QQ阅读App登录会话.items()
+        )
+        if 旧操作:
+            try:
+                循环 = asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                任务 = 循环.create_task(_关闭旧登录操作(旧操作), name="控制台旧登录清理")
+                控制台后台任务.add(任务)
+                任务.add_done_callback(控制台后台任务.discard)
         控制台会话.clear()
         控制台会话身份.clear()
         控制台会话最后持久化.clear()
         控制台会话恢复排除.clear()
+        _待过期退出标记.clear()
+        扫码所有者会话.clear()
         插件视图媒体令牌.clear()
     控制台会话认证指纹 = 新指纹
     return 一致
@@ -752,6 +781,7 @@ def _读取持久化控制台会话(配置: Any) -> dict[str, tuple[float, str]]
 
 
 _上次会话清理 = 0.0
+_待过期退出标记: dict[str, float] = globals().get("_待过期退出标记", {})
 
 
 def _清理控制台会话(目标: str = "") -> None:
@@ -766,36 +796,51 @@ def _清理控制台会话(目标: str = "") -> None:
     for 令牌, (会话, 到期) in tuple(插件视图媒体令牌.items()):
         if 到期 <= 截止时间 or 控制台会话.get(会话, 0) <= 截止时间:
             插件视图媒体令牌.pop(令牌, None)
-    for scan_id, 扫码状态 in list(夸克网页扫码会话.items()):
-        if (
-            扫码状态.get("status") in {"success", "expired", "cancelled", "error"}
-            and 截止时间 - float(扫码状态.get("updated_at") or 0) > 300
-        ):
-            夸克网页扫码会话.pop(scan_id, None)
-    for scan_id, 状态 in list(QQ阅读网页扫码会话.items()):
-        if 状态.get("status") in {"success", "expired", "cancelled", "error", "relogin_rejected"} and 截止时间 - float(状态.get("updated_at") or 0) > 300:
-            QQ阅读网页扫码会话.pop(scan_id, None)
-    for scan_id, 状态 in list(起点扫码会话.items()):
-        if 状态.get("status") in {"success", "expired", "cancelled", "error"} and 截止时间 - float(状态.get("updated_at") or 0) > 300:
-            起点扫码会话.pop(scan_id, None)
-            if 起点扫码启动代次.get(状态["owner"]) == 状态["generation"]:
-                起点扫码启动代次.pop(状态["owner"], None)
-    for scan_id, 状态 in list(晋江网页扫码会话.items()):
-        if 状态.get("status") in {"success", "expired", "cancelled", "error"} and 截止时间 - float(状态.get("updated_at") or 0) > 300:
-            晋江网页扫码会话.pop(scan_id, None)
-    for 会话值, 到期时间 in list(控制台会话.items()):
+    from .后端 import 消息操作, 消息查询
+
+    消息操作._清理聊天确认令牌()
+    消息查询.释放空闲快照()
+    for 已退出, 原到期时间 in tuple(_待过期退出标记.items()):
+        if 原到期时间 <= 截止时间:
+            _释放会话排除(已退出)
+    for 会话表, 代次表 in (
+        (夸克网页扫码会话, 夸克扫码启动代次), (QQ阅读网页扫码会话, QQ阅读扫码启动代次),
+        (起点扫码会话, 起点扫码启动代次), (晋江网页扫码会话, 晋江扫码启动代次),
+    ):
+        for scan_id, 状态 in tuple(会话表.items()):
+            if 状态.get("status") not in {"success", "expired", "cancelled", "error", "relogin_rejected"}:
+                continue
+            任务 = 状态.get("task")
+            if (任务 and not 任务.done()) or 截止时间 - float(状态.get("updated_at") or 0) <= 300:
+                continue
+            会话表.pop(scan_id, None)
+            所有者 = 状态.get("owner")
+            if 代次表.get(所有者) == 状态.get("generation"):
+                代次表.pop(所有者, None)
+    到期列表 = []
+    for 会话值, 到期时间 in tuple(控制台会话.items()):
         if 到期时间 <= 截止时间:
             控制台会话恢复排除.add(会话值)
             控制台会话.pop(会话值, None)
             控制台会话身份.pop(会话值, None)
             控制台会话最后持久化.pop(会话值, None)
-            任务 = asyncio.create_task(_清理过期会话资源(会话值, 获取控制台会话配置快照()))
-            控制台后台任务.add(任务)
-            任务.add_done_callback(控制台后台任务.discard)
+            到期列表.append(会话值)
+    if 到期列表:
+        # 即使尚未开始就被停机流程取消，待清理的会话也不能永久占用内存。
+        def 回收完成(任务: asyncio.Task[Any]) -> None:
+            控制台后台任务.discard(任务)
+            for 剩余 in 到期列表:
+                _释放会话排除(剩余)
+                _清理会话资源(剩余)
+
+        任务 = asyncio.create_task(_清理过期会话资源(到期列表, 获取控制台会话配置快照()), name="控制台过期会话回收")
+        控制台后台任务.add(任务)
+        任务.add_done_callback(回收完成)
 
 
 def _释放会话排除(会话值: str) -> None:
     # 如果后台恢复还持有旧快照，须等它完成合并后才释放本次退出标记。
+    _待过期退出标记.pop(会话值, None)
     任务 = 控制台会话恢复任务
     if 任务 is not None and not 任务.done():
         任务.add_done_callback(lambda _: 控制台会话恢复排除.discard(会话值))
@@ -804,6 +849,10 @@ def _释放会话排除(会话值: str) -> None:
 
 
 def _清理会话资源(会话值: str) -> None:
+    摘要 = hashlib.sha256(会话值.encode()).hexdigest()
+    for 令牌, 项 in tuple(_聊天清理确认会话.items()):
+        if 项.get("owner") == 摘要:
+            _聊天清理确认会话.pop(令牌, None)
     for 所有者, 会话 in tuple(扫码所有者会话.items()):
         if 会话 == 会话值:
             扫码所有者会话.pop(所有者, None)
@@ -812,13 +861,18 @@ def _清理会话资源(会话值: str) -> None:
             插件视图媒体令牌.pop(令牌, None)
 
 
-async def _清理过期会话资源(会话值: str, 配置快照: dict[str, Any]) -> None:
-    try:
-        await _终止会话扫码(会话值)
-        if await _控制台线程执行(_删除持久化控制台会话, 会话值, 配置快照):
+async def _清理过期会话资源(会话列表: list[str], 配置快照: dict[str, Any]) -> None:
+    # 一批会话只创建一个清理任务。已过有效期的记录即使删除失败也不能被恢复。
+    while 会话列表:
+        会话值 = 会话列表.pop()
+        try:
+            await _终止会话扫码(会话值)
+            await _控制台线程执行(_删除持久化控制台会话, 会话值, 配置快照)
+        except Exception as exc:
+            logger.debug("控制台过期会话回收失败：错误类型=%s", type(exc).__name__)
+        finally:
             _释放会话排除(会话值)
-    finally:
-        _清理会话资源(会话值)
+            _清理会话资源(会话值)
 
 
 async def _终止会话扫码(会话值: str) -> None:
@@ -1032,16 +1086,19 @@ async def _处理控制台登录(request: web.Request) -> web.Response | 传输.
 async def _处理控制台退出(request: web.Request) -> web.Response:
 
     会话值 = _取得请求会话(request)
-    配置快照 = 获取控制台会话配置快照()
-    if 会话值:
+    到期时间 = 控制台会话.pop(会话值, None)
+    if 到期时间 is not None:
+        配置快照 = 获取控制台会话配置快照()
         控制台会话恢复排除.add(会话值)
-    控制台会话.pop(会话值, None)
-    控制台会话身份.pop(会话值, None)
-    控制台会话最后持久化.pop(会话值, None)
-    await _终止会话扫码(会话值)
-    if await _控制台线程执行(_删除持久化控制台会话, 会话值, 配置快照):
-        _释放会话排除(会话值)
-    _清理会话资源(会话值)
+        _待过期退出标记[会话值] = 到期时间
+        控制台会话身份.pop(会话值, None)
+        控制台会话最后持久化.pop(会话值, None)
+        try:
+            await _终止会话扫码(会话值)
+            if await _控制台线程执行(_删除持久化控制台会话, 会话值, 配置快照):
+                _释放会话排除(会话值)
+        finally:
+            _清理会话资源(会话值)
     响应 = web.json_response({"ok": True})
     响应.del_cookie(控制台会话Cookie名, path="/")
     return 响应

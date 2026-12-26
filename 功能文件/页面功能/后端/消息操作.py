@@ -35,8 +35,6 @@ def _清理聊天确认令牌() -> None:
     for 令牌, 项 in list(核心._聊天清理确认会话.items()):
         if 项["expires"] <= 现在 or 项["auth"] != 核心.控制台会话认证指纹:
             核心._聊天清理确认会话.pop(令牌, None)
-    while len(核心._聊天清理确认会话) >= 128:
-        核心._聊天清理确认会话.pop(next(iter(核心._聊天清理确认会话)))
 
 
 async def _读取聊天清理请求(request: web.Request) -> tuple[dict[str, Any] | None, JSON结果 | None]:
@@ -95,6 +93,8 @@ async def _处理聊天清理预览(request: web.Request) -> JSON结果:
         for 键, 项 in list(核心._聊天清理确认会话.items()):
             if 项["owner"] == 所有者 and 项["appid"] == appid:
                 核心._聊天清理确认会话.pop(键, None)
+        while len(核心._聊天清理确认会话) >= 128:
+            核心._聊天清理确认会话.pop(next(iter(核心._聊天清理确认会话)))
         令牌 = secrets.token_urlsafe(32)
         核心._聊天清理确认会话[令牌] = {
             "owner": 所有者,

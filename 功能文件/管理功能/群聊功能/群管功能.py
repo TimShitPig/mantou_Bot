@@ -112,6 +112,18 @@ QQ官方机器人权限锁: asyncio.Lock | None = None
 )
 
 
+def _写入短期群缓存(表: dict, 键: tuple, 值: bool, 有效期: float, 上限: int) -> None:
+    # 覆盖时移到末尾，按写入时间从最早一项开始清理，不扫描所有活跃群。
+    现在 = time.monotonic()
+    表.pop(键, None)
+    while 表:
+        首项 = next(iter(表))
+        if len(表) < 上限 and 现在 - 表[首项][0] < 有效期:
+            break
+        表.pop(首项, None)
+    表[键] = (现在, bool(值))
+
+
 def 获取群开关状态键(群号: Any) -> str:
     """把官方群标识转换成运行状态表中的稳定键。"""
     群号文本 = str(群号 or "").strip()
@@ -209,7 +221,7 @@ def 读取群广告开关(配置: Any, 群号: Any) -> bool:
         状态 = 广告开关状态默认值
     with 广告开关缓存锁:
         if 广告开关缓存.get(缓存键) is 缓存项:
-            广告开关缓存[缓存键] = (time.monotonic(), 状态)
+            _写入短期群缓存(广告开关缓存, 缓存键, 状态, 广告开关缓存有效期秒数, 4096)
     return 状态
 
 
@@ -233,7 +245,7 @@ def 写入群广告开关(配置: Any, 群号: Any, 开启: bool) -> bool:
         )
         return False
     with 广告开关缓存锁:
-        广告开关缓存[(共享业务缓存键(配置), 状态键)] = (time.monotonic(), bool(开启))
+        _写入短期群缓存(广告开关缓存, (共享业务缓存键(配置), 状态键), 开启, 广告开关缓存有效期秒数, 4096)
     return True
 
 
@@ -1278,13 +1290,7 @@ async def 获取QQ官方群操作身份(
             raise QQ官方群操作错误("identity_unknown")
         身份 = {"appid": appid, "group_id": 群号, "http": http, "token": http._token,
                 "bot_openid": 编号, "bot_role": 角色, "checked_at": time.monotonic(), "database_key": 数据库键}
-        现在 = time.monotonic()
-        for 键, 缓存 in list(QQ官方机器人权限缓存.items()):
-            if 现在 - 缓存[0] >= QQ官方机器人权限缓存秒数:
-                QQ官方机器人权限缓存.pop(键, None)
-        while len(QQ官方机器人权限缓存) >= 2048:
-            QQ官方机器人权限缓存.pop(next(iter(QQ官方机器人权限缓存)))
-        QQ官方机器人权限缓存[(id(bot), 群号)] = (现在, 角色 in {"owner", "admin"})
+        _写入短期群缓存(QQ官方机器人权限缓存, (id(bot), 群号), 角色 in {"owner", "admin"}, QQ官方机器人权限缓存秒数, 2048)
     身份.update(member_openid="", member_role="", member_bot=None, self_message=False)
     if 成员标识:
         if not isinstance(成员标识, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", 成员标识):
@@ -1400,7 +1406,7 @@ async def QQ官方机器人具备群管权限(
                 type(exc).__name__,
             )
             角色 = "unknown"
-        QQ官方机器人权限缓存[缓存键] = (time.monotonic(), 允许)
+        _写入短期群缓存(QQ官方机器人权限缓存, 缓存键, 允许, QQ官方机器人权限缓存秒数, 2048)
         if not 允许:
             logger.debug(
                 "QQ官方机器人群管权限不足：group_id=%s, member_role=%s",

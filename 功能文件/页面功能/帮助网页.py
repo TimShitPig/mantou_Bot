@@ -200,11 +200,31 @@ async def _等待控制台会话恢复(request: web.Request, handler: Any) -> we
     return await handler(request)
 
 
+async def _维护后台状态(app: web.Application):
+    async def 定时清理() -> None:
+        while True:
+            await asyncio.sleep(60)
+            if 后端.网页服务启动状态 is not True:
+                continue
+            try:
+                后端._清理控制台会话()
+            except Exception as exc:
+                logger.warning("控制台临时状态清理失败：错误类型=%s", type(exc).__name__)
+
+    任务 = asyncio.create_task(定时清理(), name="控制台空闲资源回收")
+    try:
+        yield
+    finally:
+        任务.cancel()
+        await asyncio.gather(任务, return_exceptions=True)
+
+
 def 创建应用() -> web.Application:
     app = web.Application(
         client_max_size=300 * 1024 * 1024,
         middlewares=[_等待控制台会话恢复, _限制保存密码请求, _压缩控制台响应, 后端.机器人作用域中间件, _媒体代理跨域],
     )
+    app.cleanup_ctx.append(_维护后台状态)
     _注册路由(app)
     return app
 
@@ -279,6 +299,10 @@ async def _关闭服务资源(服务: 帮助网页服务 | None, 保留会话: b
         await 收尾(操作)
     if 服务 is not None:
         await 收尾(服务.runner.cleanup)
+    # 已提交的清理事务不能在重载期间取消，也不能由新一代服务接管旧内存边界。
+    if 后端._聊天清理执行任务:
+        await asyncio.gather(*tuple(后端._聊天清理执行任务), return_exceptions=True)
+    后端._聊天清理确认会话.clear()
     await 收尾(媒体服务.关闭媒体代理会话)
     await 收尾(任务调度.关闭控制台执行器)
     后端.释放旧查询资源()

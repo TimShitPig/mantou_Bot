@@ -273,12 +273,13 @@ async def _移除夸克网页扫码会话(scan_id: str, 所有者: str | None = 
     return True
 
 
-async def _取消夸克网页扫码所有者(所有者: str) -> None:
+async def _取消夸克网页扫码所有者(所有者: str, 取消启动: bool = True) -> None:
     if not 所有者:
         return
     所有者摘要集合 = 核心._待取消扫码所有者(所有者)
-    for 摘要 in 所有者摘要集合:
-        核心.夸克扫码启动代次.pop(摘要, None)
+    if 取消启动:
+        for 摘要 in 所有者摘要集合:
+            核心.夸克扫码启动代次.pop(摘要, None)
     for scan_id, 状态 in list(核心.夸克网页扫码会话.items()):
         if 状态.get("owner") in 所有者摘要集合:
             await _移除夸克网页扫码会话(scan_id, 状态.get("owner"))
@@ -298,60 +299,71 @@ async def _处理夸克网页扫码开始(request: web.Request) -> JSON结果:
     if not 核心._数据库会话可用():
         return 核心._控制台错误(409, "数据库未配置，扫码账号不能保存")
 
+    from 功能文件.管理功能.网盘功能 import 网盘Cookie
+
     会话值 = 核心._取得请求会话(request)
-    await _取消夸克网页扫码所有者(会话值)
     所有者 = 核心._扫码所有者(会话值)
     代次 = secrets.token_urlsafe(16)
     核心.夸克扫码启动代次[所有者] = 代次
-    from 功能文件.管理功能.网盘功能 import 网盘Cookie
+    客户端 = None
+    已登记 = False
 
-    客户端 = 网盘Cookie.夸克扫码登录客户端()
+    def 仍有效() -> bool:
+        return (
+            核心.夸克扫码启动代次.get(所有者) == 代次
+            and 核心.网页服务启动状态 is not False
+            and 核心._请求已授权(request)
+        )
+
     try:
+        await _取消夸克网页扫码所有者(会话值, 取消启动=False)
+        if not 仍有效():
+            return 核心._控制台错误(409, "扫码会话已结束")
+        客户端 = 网盘Cookie.夸克扫码登录客户端()
         Token, 登录地址 = await 客户端.获取登录二维码()
         图片字节 = await asyncio.to_thread(网盘Cookie.生成夸克登录二维码, 登录地址)
-    except Exception as exc:
-        阶段 = str(getattr(exc, "阶段", "qr"))
-        核心.logger.warning(
-            "帮助控制台夸克二维码获取失败：阶段=%s，错误类型=%s",
-            阶段,
-            type(exc).__name__,
-        )
-        try:
-            await 客户端.关闭()
-        except Exception as close_exc:
-            核心.logger.debug("帮助控制台夸克扫码会话关闭失败：错误类型=%s", type(close_exc).__name__)
-        return 核心._控制台错误(502, "夸克二维码获取失败，请稍后重试")
-
-    if 核心.夸克扫码启动代次.get(所有者) != 代次 or 核心.控制台会话.get(会话值, 0) <= time.time():
-        await 客户端.关闭()
-        return 核心._控制台错误(409, "扫码会话已结束")
-    scan_id = secrets.token_urlsafe(24)
-    状态: dict[str, Any] = {
-        "owner": 所有者,
-        "session": 会话值,
-        "appid": 获取当前机器人AppID(),
-        "config": 核心.获取控制台会话配置快照(),
-        "generation": 代次,
-        "client": 客户端,
-        "token": Token,
-        "status": "waiting",
-        "updated_at": time.time(),
-        "index": 0,
-    }
-    核心.夸克网页扫码会话[scan_id] = 状态
-    状态["task"] = asyncio.create_task(_运行夸克网页扫码(scan_id))
-    图片编码 = base64.b64encode(图片字节).decode("ascii")
-    return JSON结果(
-        {
-            "ok": True,
-            "scan_id": scan_id,
-            "qr_image": f"data:image/png;base64,{图片编码}",
+        if not 仍有效():
+            return 核心._控制台错误(409, "扫码会话已结束")
+        图片编码 = base64.b64encode(图片字节).decode("ascii")
+        scan_id = secrets.token_urlsafe(24)
+        状态: dict[str, Any] = {
+            "owner": 所有者,
+            "session": 会话值,
+            "appid": 获取当前机器人AppID(),
+            "config": 核心.获取控制台会话配置快照(),
+            "generation": 代次,
+            "client": 客户端,
+            "token": Token,
             "status": "waiting",
-            "message": _夸克网页扫码状态文案("waiting"),
-            "expires_in": 300,
-        },
-        headers={"Cache-Control": "no-store"},
-    )
+            "updated_at": time.time(),
+            "index": 0,
+        }
+        核心.夸克网页扫码会话[scan_id] = 状态
+        状态["task"] = asyncio.create_task(_运行夸克网页扫码(scan_id))
+        已登记 = True
+        return JSON结果(
+            {
+                "ok": True,
+                "scan_id": scan_id,
+                "qr_image": f"data:image/png;base64,{图片编码}",
+                "status": "waiting",
+                "message": _夸克网页扫码状态文案("waiting"),
+                "expires_in": 300,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    except Exception as exc:
+        核心.logger.warning("帮助控制台夸克二维码获取失败：错误类型=%s", type(exc).__name__)
+        return 核心._控制台错误(502, "夸克二维码获取失败，请稍后重试")
+    finally:
+        if not 已登记:
+            if 核心.夸克扫码启动代次.get(所有者) == 代次:
+                核心.夸克扫码启动代次.pop(所有者, None)
+            if 客户端 is not None:
+                try:
+                    await 客户端.关闭()
+                except Exception as exc:
+                    核心.logger.debug("夸克扫码会话关闭失败：错误类型=%s", type(exc).__name__)
 
 
 async def _处理夸克网页扫码状态(request: web.Request) -> JSON结果:

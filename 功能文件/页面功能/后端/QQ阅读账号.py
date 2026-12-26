@@ -330,23 +330,24 @@ async def _处理QQ阅读网页扫码开始(request: web.Request) -> JSON结果:
     所有者 = 核心._扫码所有者(会话值)
     代次 = secrets.token_urlsafe(16)
     核心.QQ阅读扫码启动代次[所有者] = 代次
-    await _取消QQ阅读网页扫码所有者(会话值, 取消启动=False)
-    状态: dict[str, Any] = {
-        "owner": 所有者,
-        "session": 会话值,
-        "appid": 获取当前机器人AppID(),
-        "generation": 代次,
-        "auth": 核心.控制台会话认证指纹,
-        "config": 核心.获取控制台会话配置快照(),
-        "client": QQ阅读.QQ阅读扫码登录客户端(),
-        "status": "waiting",
-        "target_account_id": 账号ID,
-        "updated_at": time.time(),
-        "expires_at": time.time() + 300,
-    }
-    客户端 = 状态["client"]
+    客户端 = None
     已登记 = False
     try:
+        await _取消QQ阅读网页扫码所有者(会话值, 取消启动=False)
+        状态: dict[str, Any] = {
+            "owner": 所有者,
+            "session": 会话值,
+            "appid": 获取当前机器人AppID(),
+            "generation": 代次,
+            "auth": 核心.控制台会话认证指纹,
+            "config": 核心.获取控制台会话配置快照(),
+            "client": QQ阅读.QQ阅读扫码登录客户端(),
+            "status": "waiting",
+            "target_account_id": 账号ID,
+            "updated_at": time.time(),
+            "expires_at": time.time() + 300,
+        }
+        客户端 = 状态["client"]
         if not _QQ阅读扫码仍有效(状态):
             return 核心._控制台错误(409, "扫码会话已更新")
         图片 = await 客户端.获取登录二维码()
@@ -367,10 +368,13 @@ async def _处理QQ阅读网页扫码开始(request: web.Request) -> JSON结果:
         return 核心._控制台错误(502, "QQ阅读二维码获取失败，请稍后重试")
     finally:
         if not 已登记:
-            try:
-                await 客户端.关闭()
-            except Exception:
-                pass
+            if 核心.QQ阅读扫码启动代次.get(所有者) == 代次:
+                核心.QQ阅读扫码启动代次.pop(所有者, None)
+            if 客户端 is not None:
+                try:
+                    await 客户端.关闭()
+                except Exception:
+                    pass
 
 
 async def _处理QQ阅读网页扫码状态(request: web.Request) -> JSON结果:

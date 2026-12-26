@@ -64,6 +64,13 @@ def _查询版本(appid: str) -> object:
     return _机器人版本.get(appid, _服务版本)
 
 
+def 释放空闲快照() -> None:
+    截止 = time.monotonic() - 90
+    for 键, 快照 in tuple(消息列表缓存.items()):
+        if 快照.时间 < 截止:
+            消息列表缓存.pop(键, None)
+
+
 def 失效当前机器人列表(*, 仅保留行摘要: bool = False) -> None:
     清理消息列表缓存(appid=获取当前机器人AppID(), 仅保留行摘要=仅保留行摘要)
 

@@ -91,6 +91,9 @@ async def _写入主题偏好(用户: str, 主题: str) -> bool:
     if not 用户 or not isinstance(主题, str) or 主题 not in {"dark", "light"}:
         return False
     key = _主题存储键(用户)
+    _THEME_PREFERENCES.pop(key, None)
+    while len(_THEME_PREFERENCES) >= 512:
+        _THEME_PREFERENCES.pop(next(iter(_THEME_PREFERENCES)))
     _THEME_PREFERENCES[key] = 主题
     setter = getattr(_PLUGIN_STORAGE_OWNER, "put_kv_data", None)
     if not callable(setter):
@@ -118,7 +121,17 @@ def _清理取消请求() -> None:
         _CANCELLED_REQUESTS.update(保留)
 
 
+_下次用户清理 = 0.0
+
+
 def _有效会话(用户: str) -> str:
+    global _下次用户清理
+    if time.monotonic() >= _下次用户清理:
+        _下次用户清理 = time.monotonic() + 60
+        现在 = time.time()
+        for 名, 记录 in tuple(_USER_SESSIONS.items()):
+            if 记录[1] <= 现在 and _USER_SESSIONS.get(名) is 记录:
+                _USER_SESSIONS.pop(名, None)
     当前 = _USER_SESSIONS.get(用户)
     if not 当前:
         return ""
