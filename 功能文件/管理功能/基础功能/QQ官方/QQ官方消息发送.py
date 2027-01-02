@@ -252,29 +252,48 @@ async def _提交一次(http: Any, route: Any, payload: dict[str, Any], appid: s
             结果 = json.loads(内容)
         except (ValueError, UnicodeError, RecursionError):
             raise QQ消息发送错误(状态, reason="invalid_json") from None
-        if not isinstance(结果, dict):
+        return _校验发送回执(结果, 状态)
+
+
+async def 提交新版QQ消息(api: Any, 目标: str, 群聊: bool, 消息体: dict[str, Any]) -> dict[str, Any]:
+    """AstrBot 4.31 的插件 API 由 qqbot 管理认证和请求，提交后只核验回执。"""
+    from qqbot.errors import APIError
+
+    try:
+        if 群聊:
+            结果 = await api.post_group_message(group_openid=目标, **消息体)
+        else:
+            结果 = await api.post_c2c_message(openid=目标, **消息体)
+    except APIError as 异常:
+        原因 = "business_error" if 200 <= 异常.status < 300 else "http_error"
+        raise QQ消息发送错误(异常.status, 异常.code, reason=原因) from None
+    return _校验发送回执(结果, 200)
+
+
+def _校验发送回执(结果: Any, 状态: int) -> dict[str, Any]:
+    if not isinstance(结果, dict):
+        raise QQ消息发送错误(状态, reason="invalid_response")
+    错误 = QQ消息发送错误(状态, 结果.get("code"), 结果.get("err_code"))
+    if (结果.get("id") and (错误.code or 错误.err_code)) or any(
+        原值 is not None and 原值 != "" and _数字(原值) is None
+        for 原值 in (结果.get("code"), 结果.get("err_code"))
+    ):
+        raise QQ消息发送错误(状态, reason="invalid_response")
+    # 冲突的业务码不能触发分段、主动改发或凭证刷新。
+    if (错误.code and 错误.err_code and 错误.code != 错误.err_code
+            and (错误.code >= 10000000 or 40054007 in (错误.code, 错误.err_code))):
+        raise QQ消息发送错误(状态, reason="invalid_response")
+    if not 200 <= 状态 < 300:
+        raise 错误
+    for 原值 in (结果.get("code"), 结果.get("err_code")):
+        if (原值 is None or (type(原值) is int and 原值 == 0)
+                or (type(原值) is str and 原值 in ("", "0"))):
+            continue
+        数字码 = 获取QQ官方错误码(原值)
+        if 数字码 is None or 数字码 == "0":
             raise QQ消息发送错误(状态, reason="invalid_response")
-        错误 = QQ消息发送错误(状态, 结果.get("code"), 结果.get("err_code"))
-        if (结果.get("id") and (错误.code or 错误.err_code)) or any(
-            原值 is not None and 原值 != "" and _数字(原值) is None
-            for 原值 in (结果.get("code"), 结果.get("err_code"))
-        ):
-            raise QQ消息发送错误(状态, reason="invalid_response")
-        # 冲突的业务码不能触发分段、主动改发或凭证刷新。
-        if (错误.code and 错误.err_code and 错误.code != 错误.err_code
-                and (错误.code >= 10000000 or 40054007 in (错误.code, 错误.err_code))):
-            raise QQ消息发送错误(状态, reason="invalid_response")
-        if not 200 <= 状态 < 300:
-            raise 错误
-        for 原值 in (结果.get("code"), 结果.get("err_code")):
-            if (原值 is None or (type(原值) is int and 原值 == 0)
-                    or (type(原值) is str and 原值 in ("", "0"))):
-                continue
-            数字码 = 获取QQ官方错误码(原值)
-            if 数字码 is None or 数字码 == "0":
-                raise QQ消息发送错误(状态, reason="invalid_response")
-            raise QQ消息发送错误(状态, 错误.code, 错误.err_code, reason="business_error")
-        消息ID = 结果.get("id")
-        if not isinstance(消息ID, str) or not 消息ID.strip() or len(消息ID) > 512:
-            raise QQ消息发送错误(状态, reason="invalid_response")
-        return 结果
+        raise QQ消息发送错误(状态, 错误.code, 错误.err_code, reason="business_error")
+    消息ID = 结果.get("id")
+    if not isinstance(消息ID, str) or not 消息ID.strip() or len(消息ID) > 512:
+        raise QQ消息发送错误(状态, reason="invalid_response")
+    return 结果

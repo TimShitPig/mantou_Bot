@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import random
 import re
 import time
 from typing import Any, Callable, Iterator
@@ -17,7 +18,7 @@ from 功能文件.管理功能.基础功能.插件运行.权限工具 import (
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明
 
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方消息发送 import (
-    提交QQ消息, 提取QQ消息错误字段, QQ消息错误分类, 被动回复已过期,
+    提交QQ消息, 提交新版QQ消息, 提取QQ消息错误字段, QQ消息错误分类, 被动回复已过期,
 )
 
 
@@ -1147,34 +1148,11 @@ async def 发送Markdown键盘消息(
     bot = getattr(event, "bot", None)
     api = getattr(bot, "api", None) if bot else None
     _http = getattr(api, "_http", None) if api else None
-    if _http is None:
-        logger.warning(
-            f"[帮助MD键盘] 无法获取 _http，bot={type(bot).__name__ if bot else None}，api={type(api).__name__ if api else None}"
-        )
-        return False
-
-    发送AppID = str(getattr(getattr(_http, "_token", None), "app_id", "") or "").strip()
+    新版客户端 = _http is None and bot is not None and getattr(api, "_client", None) is bot
+    身份来源 = bot if 新版客户端 else getattr(_http, "_token", None)
+    发送AppID = str(getattr(身份来源, "app_id", "") or "")
     if not re.fullmatch(r"[0-9]{4,32}", 发送AppID):
         logger.warning("QQ官方Markdown发送失败：stage=init, reason=identity_missing")
-        return False
-
-    async def 提交消息(消息体: dict[str, Any]) -> Any:
-        当前AppID = str(getattr(getattr(_http, "_token", None), "app_id", "") or "").strip()
-        if 当前AppID != 发送AppID:
-            raise RuntimeError("QQ官方认证身份已变化")
-        return await 提交QQ消息(_http, route, 消息体, 发送AppID)
-
-    try:
-        import random as _random
-
-        import botpy.http as _botpy_http
-
-        Route = _botpy_http.Route
-    except Exception as e:
-        logger.warning(
-            "QQ官方Markdown发送失败：stage=init, reason=dependency_missing, error_type=%s",
-            type(e).__name__,
-        )
         return False
 
     消息对象 = getattr(event, "message_obj", None)
@@ -1200,7 +1178,7 @@ async def 发送Markdown键盘消息(
         "content": "",
         "msg_type": 2,
         "markdown": {"content": md文本},
-        "msg_seq": _random.randint(1, 10000),
+        "msg_seq": random.randint(1, 10000),
     }
     if 键盘 is not None:
         消息体["keyboard"] = {"content": 统一QQ按钮样式(键盘)}
@@ -1254,23 +1232,38 @@ async def 发送Markdown键盘消息(
             logger.debug(
                 "QQ官方Markdown发送诊断：stage=permissions, reason=permissions_unknown, target_type=group"
             )
-    if 群openid:
-        route = Route(
-            "POST", "/v2/groups/{group_openid}/messages", group_openid=群openid
-        )
-        if 被动事件ID is not None:
-            消息体["event_id"] = 被动事件ID
-        elif 消息ID and not 主动发送:
-            消息体["msg_id"] = 消息ID
-    elif 用户openid:
-        route = Route("POST", "/v2/users/{openid}/messages", openid=用户openid)
-        if 被动事件ID is not None:
-            消息体["event_id"] = 被动事件ID
-        elif 消息ID and not 主动发送:
-            消息体["msg_id"] = 消息ID
-    else:
-        logger.warning("[帮助MD键盘] 无法获取 group_openid 和 user_openid")
+    if not QQ官方成员OpenID规则.fullmatch(目标会话):
+        logger.warning("QQ官方Markdown发送失败：stage=init, reason=invalid_target")
         return False
+    if 被动事件ID is not None:
+        消息体["event_id"] = 被动事件ID
+    elif 消息ID and not 主动发送:
+        消息体["msg_id"] = 消息ID
+
+    if not 新版客户端:
+        try:
+            from botpy.http import Route
+        except ImportError:
+            logger.warning("QQ官方Markdown发送失败：stage=init, reason=dependency_missing")
+            return False
+        if 群openid:
+            route = Route("POST", "/v2/groups/{group_openid}/messages", group_openid=群openid)
+        else:
+            route = Route("POST", "/v2/users/{openid}/messages", openid=用户openid)
+
+    async def 提交消息(内容: dict[str, Any]) -> dict[str, Any]:
+        if (getattr(event, "bot", None) is not bot or getattr(bot, "api", None) is not api
+                or str(getattr(身份来源, "app_id", "")) != 发送AppID
+                or 获取群openid同步(event) != 群openid
+                or (not 群openid and 获取用户openid同步(event) != 用户openid)):
+            raise RuntimeError("QQ官方发送身份或会话已变化")
+        if 新版客户端:
+            if getattr(api, "_client", None) is not bot:
+                raise RuntimeError("QQ官方认证客户端已变化")
+            return await 提交新版QQ消息(api, 目标会话, bool(群openid), 内容)
+        if getattr(api, "_http", None) is not _http or _http._token is not 身份来源:
+            raise RuntimeError("QQ官方认证通道已变化")
+        return await 提交QQ消息(_http, route, 内容, 发送AppID)
 
     回复模式 = "event" if 被动事件ID is not None else "proactive" if 实际主动发送 else "message"
     记录文本 = md文本 if 记录展示文本 is None else 记录展示文本
@@ -1338,7 +1331,7 @@ async def 发送Markdown键盘消息(
                 记录文本 = 降级文本 if 记录展示文本 is None else (清空QQ官方书名作者(记录展示文本) or 记录展示文本)
                 降级消息体 = dict(消息体)
                 降级消息体["markdown"] = {"content": 降级文本}
-                降级消息体["msg_seq"] = _random.randint(1, 10000)
+                降级消息体["msg_seq"] = random.randint(1, 10000)
                 消息体 = 降级消息体
                 try:
                     降级结果 = await 提交消息(降级消息体)
