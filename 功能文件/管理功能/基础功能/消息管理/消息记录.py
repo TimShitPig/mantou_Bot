@@ -57,7 +57,9 @@ from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import (
     QQ官方重试策略, 获取QQ官方异常说明, 获取QQ已受理消息说明, 提取QQ官方错误字段,
 )
 from 功能文件.管理功能.基础功能.QQ官方 import QQ官方频率限制
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方资料通道 import 群资料路由, 获取新版资料通道
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方频率限制 import QQ官方限流错误
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取QQ客户端认证AppID
 
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方消息发送 import (
     主动消息权限被拒绝, 被动回复已过期, 被动回复ID无效, 获取QQ认证状态, QQ退避等待, QQ调用时限,
@@ -6364,10 +6366,10 @@ def _读取已配置QQ官方机器人(上下文: Any = None) -> list[dict[str, A
     return 结果
 
 
-def _QQ官方配置映射() -> dict[str, dict[str, Any]]:
+def _QQ官方配置映射(上下文: Any = None) -> dict[str, dict[str, Any]]:
     """同一 AppID 有多条配置时，与机器人选择页一致，优先启用项。"""
     结果: dict[str, dict[str, Any]] = {}
-    for 配置 in _读取已配置QQ官方机器人():
+    for 配置 in _读取已配置QQ官方机器人(上下文):
         appid = 配置["appid"]
         if appid not in 结果 or 配置["enable"]:
             结果[appid] = 配置
@@ -6380,13 +6382,19 @@ def _通道认证AppID(http: Any) -> str:
 
 
 def _已加载机器人认证AppID(平台: Any) -> str:
-    通道 = 获取HTTP通道(平台)
-    return _通道认证AppID(通道[1]) if 通道 is not None else ""
+    return 获取QQ客户端认证AppID(_读取字段(平台, "client"))
 
 
 def _QQ官方平台状态(平台: Any) -> str:
     状态值 = _读取字段(平台, "status")
-    return str(_读取字段(状态值, "value", 状态值) or "unknown").strip().casefold()
+    状态 = str(_读取字段(状态值, "value", 状态值) or "unknown").strip().casefold()
+    客户端 = _读取字段(平台, "client")
+    if 状态 == "running" and _读取字段(客户端, "closed") is True:
+        return "stopped"
+    连接 = _读取字段(客户端, "websocket")
+    if 状态 == "running" and _读取字段(连接, "running") is True and _读取字段(连接, "ready") is False:
+        return "pending"
+    return 状态
 
 
 def 获取已配置机器人AppID列表(上下文: Any = None) -> list[str]:
@@ -6450,12 +6458,36 @@ def 获取HTTP通道(平台实例: Any = None) -> tuple[Any, Any] | None:
     return api, _http
 
 
+def _获取群资料通道(客户端: Any) -> Any:
+    """只读资料通道不能当作旧 SDK 的通用发送、上传或群管客户端。"""
+    http = _读取字段(_读取字段(客户端, "api"), "_http")
+    return http if http is not None else 获取新版资料通道(客户端)
+
+
 async def _读取机器人公开资料(平台实例: Any, appid: str) -> dict[str, str]:
     """资料按真实认证 AppID 隔离；失败只短暂冷却，不写六小时空缓存。"""
-    if not appid or _平台实例appid(平台实例) != appid:
+    客户端 = _读取字段(平台实例, "client")
+    api = _读取字段(客户端, "api")
+
+    def 仍匹配() -> bool:
+        配置 = _读取字段(平台实例, "config")
+        配置号 = str(_读取字段(配置, "appid") or _读取字段(配置, "app_id") or "").strip()
+        当前配置 = _QQ官方配置映射().get(appid)
+        return (
+            _读取字段(平台实例, "client") is 客户端 and _读取字段(客户端, "api") is api
+            and _已加载机器人认证AppID(平台实例) == appid
+            and _读取字段(客户端, "closed") is not True
+            and _读取字段(配置, "enable") is not False and (not 配置号 or 配置号 == appid)
+            and (当前配置 is None or 当前配置["enable"])
+            and any(项 is 平台实例 for 项 in _读取平台实例列表(当前插件上下文))
+        )
+
+    if not appid or _已加载机器人认证AppID(平台实例) != appid:
         return {}
     锁 = 机器人资料请求锁.setdefault(appid, asyncio.Lock())
     async with 锁:
+        if not 仍匹配():
+            return {}
         当前时间 = time.time()
         已缓存 = 机器人资料缓存.get(appid)
         旧资料 = dict(已缓存[1]) if 已缓存 and 已缓存[1].get("appid") == appid else {}
@@ -6463,16 +6495,13 @@ async def _读取机器人公开资料(平台实例: Any, appid: str) -> dict[st
             return 旧资料
         if 当前时间 < 机器人资料失败冷却.get(appid, 0):
             return 旧资料
-        通道 = 获取HTTP通道(平台实例)
-        if 通道 is None:
-            return 旧资料
-        _, _http = 通道
         try:
-            from botpy.http import Route
-
             async with _机器人资料请求信号量:
-                响应 = await asyncio.wait_for(_http.request(Route("GET", "/users/@me")), timeout=5)
-            if _平台实例appid(平台实例) != appid:
+                if not 仍匹配():
+                    return {}
+                # qq-botpy 和新版 QQOfficialPluginAPI 都提供 GET /users/@me。
+                响应 = await asyncio.wait_for(api.me(), timeout=5)
+            if not 仍匹配():
                 return {}
             资料 = {
                 "appid": appid,
@@ -6487,6 +6516,8 @@ async def _读取机器人公开资料(平台实例: Any, appid: str) -> dict[st
             机器人资料失败冷却.pop(appid, None)
             return 资料
         except Exception as 异常:
+            if not 仍匹配():
+                return {}
             机器人资料失败冷却[appid] = 当前时间 + 30
             字段 = 提取QQ官方错误字段(异常)
             logger.debug(
@@ -6502,7 +6533,9 @@ async def 获取机器人资料(appid: str = "") -> dict[str, str]:
     平台实例 = 获取QQ官方平台(appid=appid)
     if 平台实例 is None:
         return {}
-    实际AppID = _平台实例appid(平台实例)
+    实际AppID = _已加载机器人认证AppID(平台实例)
+    if appid and 实际AppID != appid:
+        return {}
     return await _读取机器人公开资料(平台实例, 实际AppID)
 
 
@@ -7143,8 +7176,8 @@ async def 处理群机器人变更事件(客户端: Any, 事件名: str, 数据:
         "group_bot_proactive_msg_change", "group_bot_recv_scope_change",
     ):
         return False
-    http = _读取字段(_读取字段(客户端, "api"), "_http")
-    appid = str(_读取字段(_读取字段(http, "_token"), "app_id") or "").strip()
+    http = _获取群资料通道(客户端)
+    appid = _通道认证AppID(http)
     群号 = _群资料标识(数据.get("group_openid"))
     目标 = _群资料标识(数据.get("member_openid" if 事件名 == "group_member_role_change" else "bot_openid"))
     时间 = 数据.get("timestamp")
@@ -7610,9 +7643,7 @@ async def _查询群机器人状态(
         return 现有
     请求时序: dict[str, float] = {}
     try:
-        from botpy.http import Route
-
-        路由 = Route("GET", "/v2/groups/{group_openid}/bot_state", group_openid=会话标识)
+        路由 = 群资料路由(会话标识, "bot_state")
         # 同一 GET 可由其他入口先发起，必须检查实际请求创建时的代次。
         # 复核若先等到旧请求，只补一次新查询，仍走同一合并、冷却和限流入口。
         for _ in range(2 if 复核时间 else 1):
@@ -7731,17 +7762,16 @@ def _获取群信息appid(会话标识: str, appid: str = "", *, 允许实例补
         return ""
     平台列表 = [平台 for 平台 in _读取平台实例列表(当前插件上下文) if _是QQ官方平台(平台)]
     if len(平台列表) == 1:
-        通道 = 获取HTTP通道(平台列表[0])
-        if 通道 is not None:
-            return str(getattr(getattr(通道[1], "_token", None), "app_id", "") or "").strip()
+        return _已加载机器人认证AppID(平台列表[0])
     return ""
 
 
-def _可用群资料通道表() -> dict[str, Any]:
+def _可用群资料通道表(上下文: Any = None) -> dict[str, Any]:
     """只投影可查询的认证通道。停用的机器人仍可查看本地历史和配置。"""
-    配置映射 = _QQ官方配置映射()
+    上下文 = 上下文 if 上下文 is not None else 当前插件上下文
+    配置映射 = _QQ官方配置映射(上下文)
     通道表: dict[str, Any] = {}
-    for 平台 in _读取平台实例列表(当前插件上下文):
+    for 平台 in _读取平台实例列表(上下文):
         if not _是QQ官方平台(平台):
             continue
         if _QQ官方平台状态(平台) in {"disabled", "stopped", "pending", "error"}:
@@ -7749,10 +7779,10 @@ def _可用群资料通道表() -> dict[str, Any]:
         实例配置 = _读取字段(平台, "config")
         if _读取字段(实例配置, "enable") is False:
             continue
-        通道 = 获取HTTP通道(平台)
-        if 通道 is None:
+        http = _获取群资料通道(_读取字段(平台, "client"))
+        if http is None:
             continue
-        appid = _通道认证AppID(通道[1])
+        appid = _通道认证AppID(http)
         if not appid:
             continue
         配置 = 配置映射.get(appid)
@@ -7761,7 +7791,7 @@ def _可用群资料通道表() -> dict[str, Any]:
         配置号 = str(_读取字段(实例配置, "appid") or _读取字段(实例配置, "app_id") or "").strip()
         if 配置号 and 配置号 != appid:
             continue
-        通道表.setdefault(appid, 通道[1])
+        通道表.setdefault(appid, http)
     return 通道表
 
 
@@ -7917,7 +7947,7 @@ async def _读取群资料官方响应(
 
 async def _请求群资料GET(
     http: Any, route: Any, *, 请求实现: Any = None, 用户资料AppID: str = "",
-    请求时序: dict[str, float] | None = None, 群资料AppID: str = "",
+    请求时序: dict[str, float] | None = None, 群资料AppID: str = "", 校验通道: Any = None,
 ) -> Any:
     """同一 Token、对象和端点合并在途 GET；强制刷新也遵守失败冷却。"""
     if getattr(route, "path", "") == "/v2/groups/{group_openid}/members/{member_openid}":
@@ -7929,7 +7959,9 @@ async def _请求群资料GET(
     if 请求实现 is not None:
         if 请求时序 is not None:
             请求时序["started_at"] = time.time()
-        return await _执行群资料认证GET(http, route, 请求实现=请求实现, 群资料AppID=群资料AppID)
+        return await _执行群资料认证GET(
+            http, route, 请求实现=请求实现, 群资料AppID=群资料AppID, 校验通道=校验通道,
+        )
     用户资料 = getattr(route, "path", "") == _用户资料端点
     if 用户资料:
         if not 用户资料AppID or 用户资料AppID != str(getattr(http._token, "app_id", "") or "").strip():
@@ -7985,7 +8017,9 @@ async def _请求群资料GET(
 
     async def 执行() -> Any:
         try:
-            return await _执行群资料认证GET(http, route, 请求实现=请求实现, 群资料AppID=群资料AppID)
+            return await _执行群资料认证GET(
+                http, route, 请求实现=请求实现, 群资料AppID=群资料AppID, 校验通道=校验通道,
+            )
         except (_群资料查询冷却中, _群资料通道已变更):
             raise
         except Exception as 异常:
@@ -8019,7 +8053,9 @@ async def _请求群资料GET(
     return copy.deepcopy(await asyncio.shield(任务))
 
 
-async def _执行群资料认证GET(http: Any, route: Any, *, 请求实现: Any = None, 群资料AppID: str = "") -> Any:
+async def _执行群资料认证GET(
+    http: Any, route: Any, *, 请求实现: Any = None, 群资料AppID: str = "", 校验通道: Any = None,
+) -> Any:
     """只为幂等群资料 GET 续期一次，复用 SDK Token、会话及认证头。"""
     if str(getattr(route, "method", "")).upper() != "GET":
         raise ValueError("群资料认证重试仅接受 GET")
@@ -8028,10 +8064,10 @@ async def _执行群资料认证GET(http: Any, route: Any, *, 请求实现: Any 
     if getattr(route, "path", "") == _用户资料端点:
         超时 = min(10.0, 超时)
     async with asyncio.timeout(超时):
-        return await _读取认证资料(http, route, 请求实现, 群资料AppID)
+        return await _读取认证资料(http, route, 请求实现, 群资料AppID, 校验通道)
 
 
-async def _读取认证资料(http: Any, route: Any, 请求实现: Any, 群资料AppID: str) -> Any:
+async def _读取认证资料(http: Any, route: Any, 请求实现: Any, 群资料AppID: str, 校验通道: Any = None) -> Any:
     句柄 = QQ官方频率限制.当前限流句柄()
     状态 = 获取QQ认证状态(http)
     沙盒 = bool(getattr(http, "is_sandbox", False))
@@ -8039,7 +8075,8 @@ async def _读取认证资料(http: Any, route: Any, 请求实现: Any, 群资�
     def 核验通道() -> None:
         if (not QQ官方频率限制.限流句柄有效(句柄) or http._token is not 状态["token"]
                 or bool(getattr(http, "is_sandbox", False)) != 沙盒
-                or (群资料AppID and not 群资料通道可用(群资料AppID, http))):
+                or (群资料AppID and not 群资料通道可用(群资料AppID, http))
+                or (校验通道 is not None and not 校验通道())):
             raise _群资料通道已变更("群资料通道已停止或变更") from None
 
     退避次数 = 0
@@ -8208,7 +8245,7 @@ async def _读取群禁言官方状态(http: Any, 会话标识: str, appid: str)
         except QQ官方限流错误:
             raise _群禁言查询配额耗尽("禁言状态查询暂缓") from None
 
-    地址 = "https://api.sgroup.qq.com/v2/groups/" + _网址编码(会话标识, safe="") + "/restrict_chat_setting"
+    地址 = 群资料路由(会话标识, "restrict_chat_setting").url
     async with 会话.request(
         "GET", 地址, headers=请求头, allow_redirects=False,
         timeout=ClientTimeout(total=8, connect=3, sock_read=5),
@@ -8383,14 +8420,8 @@ async def 查询群禁言状态(
         if _http is None:
             return _复制群禁言状态(现有, cached=bool(现有))
         try:
-            from botpy.http import Route
-
             响应 = await _请求群资料GET(_http,
-                Route(
-                    "GET",
-                    "/v2/groups/{group_openid}/restrict_chat_setting",
-                    group_openid=会话标识,
-                ),
+                群资料路由(会话标识, "restrict_chat_setting"),
                 请求实现=lambda: _读取群禁言官方状态(_http, 会话标识, appid),
                 群资料AppID=appid,
             )
@@ -8693,8 +8724,6 @@ async def 刷新群信息(
     请求代次 = 群信息查询代次[缓存键]
     状态代次 = 群机器人状态代次.get(缓存键, 0)
     try:
-        from botpy.http import Route
-
         成员状态 = await _查询群机器人状态(会话标识, appid, 强制=强制)
         if (not 群资料通道可用(appid, _http) or not 群会话允许查询资料(会话标识, appid)
                 or 群信息查询代次.get(缓存键) != 请求代次):
@@ -8702,11 +8731,7 @@ async def 刷新群信息(
         状态代次 = 群机器人状态代次.get(缓存键, 0)
         if 成员状态.get("status") == "removed":
             return _构造已移除群摘要(会话标识, 已有, appid)
-        route = Route(
-            "GET",
-            "/v2/groups/{group_openid}/info",
-            group_openid=会话标识,
-        )
+        route = 群资料路由(会话标识, "info")
         结果 = await _请求群资料GET(_http, route, 群资料AppID=appid)
         if not 群资料通道可用(appid, _http):
             return None
@@ -12231,9 +12256,8 @@ def _平台实例appid(客户端: Any) -> str:
         _读取字段(客户端, "platform"),
     )
     for 对象 in 对象列表:
-        http = _读取字段(_读取字段(对象, "api"), "_http")
-        值 = str(_读取字段(_读取字段(http, "_token"), "app_id") or "").strip()
-        if re.fullmatch(r"[0-9]{4,32}", 值):
+        值 = 获取QQ客户端认证AppID(对象)
+        if 值:
             return 值
     for 对象 in (*对象列表, *(_读取字段(项, "config") for 项 in 对象列表)):
         for 字段名 in ("appid", "app_id"):

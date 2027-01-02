@@ -42,12 +42,22 @@ def 规范化机器人AppID(值: Any) -> str:
     return 文本 if re.fullmatch(r"[0-9]{4,32}", 文本) else ""
 
 
+def 获取QQ客户端认证AppID(客户端: Any) -> str:
+    """只认 SDK 绑定的身份。新版 QQOfficialPluginAPI 与客户端必须互相指向。"""
+    api = _字段(客户端, "api")
+    http = _字段(api, "_http")
+    if http is not None:
+        return 规范化机器人AppID(_字段(_字段(http, "_token"), "app_id"))
+    if 客户端 is not None and _字段(api, "_client") is 客户端:
+        return 规范化机器人AppID(_字段(客户端, "app_id"))
+    return ""
+
+
 def 获取事件机器人AppID(event: Any) -> str:
     """消息身份只来自实际认证客户端；平台显示名不参与。"""
     对象列表 = (event, _字段(event, "bot"), _字段(event, "client"), _字段(event, "platform"))
     for 对象 in 对象列表:
-        token = _字段(_字段(_字段(对象, "api"), "_http"), "_token")
-        appid = 规范化机器人AppID(_字段(token, "app_id"))
+        appid = 获取QQ客户端认证AppID(对象)
         if appid:
             return appid
     for 对象 in 对象列表:

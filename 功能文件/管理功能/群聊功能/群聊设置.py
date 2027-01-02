@@ -13,6 +13,7 @@ import aiohttp
 from astrbot.api import logger
 from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 from 功能文件.管理功能.基础功能.消息管理.消息工具 import 是本地系统消息
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方资料通道 import 群资料路由
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方频率限制 import QQ官方限流错误
 from 功能文件.管理功能.群聊功能 import 群管功能
 
@@ -61,22 +62,32 @@ def _取字段(对象, 字段):
     return 对象.get(字段) if isinstance(对象, dict) else getattr(对象, 字段, None)
 
 
-def _通道(chat_id, appid, 上下文=None):
+def _检查群作用域(chat_id, appid):
     if not _标识有效(chat_id) or not isinstance(appid, str):
-        return None, _错误("invalid_scope", "群标识或机器人参数无效", 400)
+        return _错误("invalid_scope", "群标识或机器人参数无效", 400)
     if not _AppID格式.fullmatch(appid):
-        return None, _错误("appid_missing", "请刷新群资料后重试", 400)
+        return _错误("appid_missing", "请刷新群资料后重试", 400)
     已知会话 = 消息记录._读取作用域会话缓存(chat_id, "group", appid) or {}
     已知 = 已知会话.get("appid")
     if 已知 and str(已知) != appid:
-        return None, _错误("appid_mismatch", "群聊与机器人不匹配", 400)
+        return _错误("appid_mismatch", "群聊与机器人不匹配", 400)
+    return None
+
+
+def _通道(chat_id, appid, 上下文=None, *, 仅资料=False):
+    错误 = _检查群作用域(chat_id, appid)
+    if 错误:
+        return None, 错误
     平台 = 消息记录.获取QQ官方平台(上下文=上下文, appid=appid)
     if 平台 is None or not 消息记录._是QQ官方平台(平台):
         return None, _错误("platform_missing", "QQ 官方机器人尚未就绪")
-    通道 = 消息记录.获取HTTP通道(平台)
-    if 通道 is None:
+    if 仅资料:
+        http = 消息记录._可用群资料通道表(上下文).get(appid)
+    else:
+        通道 = 消息记录.获取HTTP通道(平台)
+        http = 通道[1] if 通道 is not None else None
+    if http is None:
         return None, _错误("http_missing", "QQ 官方机器人尚未就绪")
-    http = 通道[1]
     # 获取QQ官方平台旧版有首平台回退，认证 Token 的 AppID 必须精确匹配。
     token = getattr(http, "_token", None)
     if str(getattr(token, "app_id", "")) != appid:
@@ -170,17 +181,16 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
     审批操作 = stage.startswith("group_approval_")
     try:
         if stage == "announces" and method == "GET":
-            from botpy.http import Route
             if path != f"/v2/groups/{chat_id}/announces":
                 return _错误("invalid_scope", "群公告目标不匹配", 400)
-            路由 = Route("GET", "/v2/groups/{group_openid}/announces", group_openid=chat_id)
+            路由 = 群资料路由(chat_id, "announces")
             分页 = (appid, params["cursor"], params["limit"])
 
             async def 读取公告():
                 return await 消息记录._读取群资料官方响应(http, 路由, 公告分页=分页)
 
             # 分页锁已按 AppID、群、游标、条数合并，不能再按不含游标的 URL 合并。
-            数据 = await 消息记录._请求群资料GET(http, 路由, 请求实现=读取公告)
+            数据 = await 消息记录._请求群资料GET(http, 路由, 请求实现=读取公告, 校验通道=校验授权)
             return {"ok": True, "data": 数据}
         if stage == "member" and method == "GET":
             from botpy.http import Route
@@ -231,6 +241,10 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
         raise
     except QQ官方限流错误:
         return _错误("rate_limited", "操作过于频繁，请稍后重试", 429)
+    except 消息记录._群资料通道已变更:
+        return _错误("stale_read", "机器人连接已变更，请刷新重试", 409)
+    except 消息记录._群资料认证冷却中:
+        return _错误("auth_cooldown", "机器人认证暂时不可用，请稍后再试", 502)
     except 群管功能.QQ官方群操作错误 as exc:
         return _错误(exc.reason, exc.message, 403)
     except Exception as exc:
@@ -331,14 +345,20 @@ def _清缓存(appid, chat_id):
 async def _分页读取(chat_id, appid, stage, path, 字段, cursor, limit, force, 上下文):
     if not _游标有效(cursor) or type(force) is not bool:
         return _错误("invalid_page", "分页参数无效", 400)
-    通道, 错误 = _通道(chat_id, appid, 上下文)
+    通道, 错误 = _通道(chat_id, appid, 上下文, 仅资料=stage == "announces")
     if 错误:
         return 错误
     appid, http = 通道
     key = (appid, chat_id, stage, cursor, limit)
+
+    def 通道仍有效():
+        return stage != "announces" or 消息记录._可用群资料通道表(上下文).get(appid) is http
+
     # 等锁时若同页已刷新，复用新结果，避免多个控制台依次重复请求。
     原缓存 = _读取缓存.get(key)
     async with _读取锁.setdefault(key, asyncio.Lock()):
+        if not 通道仍有效():
+            return _错误("stale_read", "机器人连接已变更，请刷新重试", 409)
         缓存 = _读取缓存.get(key)
         if 缓存 and (not force or 缓存 is not 原缓存) and time.monotonic() - 缓存[0] < (30 if 缓存[1].get("ok") else 15):
             return {**copy.deepcopy(缓存[1]), "cached": True}
@@ -346,8 +366,8 @@ async def _分页读取(chat_id, appid, stage, path, 字段, cursor, limit, forc
         if limit:
             参数["limit"] = limit
         代次 = _缓存代次.get((appid, chat_id), 0)
-        结果 = await _请求(chat_id, appid, http, stage, "GET", path, params=参数)
-        if _缓存代次.get((appid, chat_id), 0) != 代次:
+        结果 = await _请求(chat_id, appid, http, stage, "GET", path, params=参数, 校验授权=通道仍有效)
+        if _缓存代次.get((appid, chat_id), 0) != 代次 or not 通道仍有效():
             return _错误("stale_read", "群资料已更新，请刷新重试", 409)
         if 结果["ok"]:
             数据 = 结果["data"]
@@ -378,19 +398,25 @@ async def _分页读取(chat_id, appid, stage, path, 字段, cursor, limit, forc
 
 
 async def 获取群设置(chat_id, appid="", 上下文=None):
-    通道, 错误 = _通道(chat_id, appid, 上下文)
+    错误 = _检查群作用域(chat_id, appid)
     if 错误:
         return 错误
+    if appid not in 消息记录.获取已配置机器人AppID列表(上下文):
+        return _错误("platform_missing", "QQ 官方机器人尚未就绪")
+    # 基础资料只从本地读取，机器人断线时仍能查看已有群设置。
+    http = 消息记录._可用群资料通道表(上下文).get(appid)
+    在线 = http is not None and not getattr(http, "is_sandbox", False)
+
     def 读取本地():
         配置 = 消息记录.当前插件配置
         可保存 = 群管功能.群开关可持久化(配置)
         群信息 = 消息记录.获取缓存的群信息(chat_id, appid)
-        if 群信息.get("appid") not in (None, "", 通道[0]):
+        if 群信息.get("appid") not in (None, "", appid):
             return _错误("appid_mismatch", "群聊与机器人不匹配", 400)
         群简介 = 群信息.get("group_finger_memo")
         群分类 = 群信息.get("group_class_text")
         群标签 = 群信息.get("group_tags")
-        return {"ok": True, "can_manage": True, "available": True, "editable": True,
+        return {"ok": True, "can_manage": 在线, "available": 在线, "editable": 在线,
                 "remark": 消息记录.获取群备注(chat_id, appid), "group_qq": 消息记录.获取群QQ号(chat_id, appid),
                 "group_name": 消息记录._有效用户昵称(群信息.get("group_name") or 群信息.get("name")),
                 "group_avatar": 消息记录._群资料头像(群信息),

@@ -339,9 +339,15 @@ async def _调用群设置业务(数据: dict[str, Any], 函数名: str, 失败�
             原因 = 结果.get("reason")
             受控提示 = (
                 {
+                    "platform_missing": "QQ 官方机器人尚未加载，请检查 AstrBot 的平台状态",
+                    "http_missing": "QQ 官方机器人尚未连接，请在 AstrBot 启用并连接后再刷新",
+                    "appid_mismatch": "群聊与机器人身份不匹配，请重新选择机器人",
+                    "sandbox": "请使用正式环境的 QQ 官方机器人",
+                    "stale_read": "群资料或机器人连接已变更，请刷新重试",
                     "api_permission": "机器人尚未开通此群管理接口",
                     "group_permission": "请群主为机器人开启本群「移除群成员」权限",
                     "auth_expired": "机器人登录状态暂时失效，请稍后重试",
+                    "auth_cooldown": "机器人认证暂时不可用，请稍后再试",
                     "rate_limited": "操作过于频繁，请稍后重试",
                     "invalid_response": "群管理响应不完整",
                     "approval_unconfirmed": "审批操作结果未确认，请刷新策略后核对",
@@ -419,14 +425,20 @@ async def _调用群设置业务(数据: dict[str, Any], 函数名: str, 失败�
                     数据["appid"],
                     数据["chat_id"],
                 )
-            else:
+            elif 原因 != "auth_cooldown":
+                记录原因 = 原因 if 原因 in (
+                    "platform_missing", "http_missing", "appid_mismatch", "sandbox", "stale_read",
+                    "auth_mismatch", "api_permission", "auth_expired", "rate_limited",
+                    "invalid_response", "upstream_error", "scope_mismatch",
+                ) else "unknown"
                 核心.logger.warning(
-                    "帮助控制台群设置操作失败：阶段=%s，群标识=%s，appid=%s，本地HTTP状态=%s，业务码=%s",
+                    "帮助控制台群设置操作失败：阶段=%s，群标识=%s，appid=%s，本地HTTP状态=%s，业务码=%s，reason=%s",
                     函数名,
                     数据["chat_id"],
                     数据["appid"],
                     状态码,
                     错误码 if type(错误码) is int else "none",
+                    记录原因,
                 )
             return _群设置响应(
                 {**结果, "ok": False, "error": 受控提示, "message": 受控提示, **_群设置请求范围(数据)},
