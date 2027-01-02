@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from PIL import Image
+from yarl import URL
 
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方错误码, 获取QQ官方异常说明
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方频率限制 import QQ官方限流错误
@@ -76,12 +77,15 @@ class QQ素材错误(RuntimeError):
         self.description = 获取QQ官方异常说明(self, "material_" + stage if stage in {"prepare", "complete"} else "")
         super().__init__(self.description)
 
-def _校验认证(http: Any, appid: str) -> None:
-    当前 = str(getattr(getattr(http, "_token", None), "app_id", "") or "").strip()
-    if not re.fullmatch(r"[0-9]{4,32}", appid) or 当前 != appid:
+def _校验认证(http: Any, appid: str, 原令牌: Any = None) -> Any:
+    令牌 = getattr(http, "_token", None)
+    当前 = str(getattr(令牌, "app_id", "") or "").strip()
+    if (not re.fullmatch(r"[0-9]{4,32}", appid) or 当前 != appid
+            or (原令牌 is not None and 令牌 is not 原令牌)):
         raise QQ素材错误("auth_mismatch")
     if getattr(http, "is_sandbox", False):
         raise QQ素材错误("sandbox")
+    return 令牌
 
 
 def 读取图片资料(数据: bytes) -> dict[str, Any]:
@@ -133,21 +137,25 @@ async def _读取响应(响应: Any, 阶段: str) -> dict[str, Any]:
     return 结果
 
 
-async def _请求素材(http: Any, appid: str, 阶段: str, 请求体: dict[str, Any]) -> dict[str, Any]:
+async def _请求素材(
+    http: Any, appid: str, 阶段: str, 请求体: dict[str, Any], *, 原令牌: Any,
+) -> dict[str, Any]:
     if 阶段 not in {"prepare", "complete"}:
         raise QQ素材错误("invalid_operation")
-    _校验认证(http, appid)
+    _校验认证(http, appid, 原令牌)
     await http.check_session()
-    _校验认证(http, appid)
+    _校验认证(http, appid, 原令牌)
     请求头 = dict(getattr(http, "_headers", {}) or {})
-    访问令牌 = getattr(getattr(http, "_token", None), "access_token", None)
+    访问令牌 = getattr(原令牌, "access_token", None)
+    会话 = getattr(http, "_session", None)
     if (not isinstance(访问令牌, str) or not 访问令牌
+            or 会话 is None or getattr(会话, "closed", True)
             or 请求头.get("Authorization") != "QQBot " + 访问令牌
             or str(请求头.get("X-Union-Appid", "")) != appid):
         raise QQ素材错误("auth_mismatch")
     # SDK request() 可能包含连接重试；素材 POST 只提交一次。
     try:
-        async with http._session.request(
+        async with 会话.request(
             "POST", "https://api.bot.qq.com/v2/media-images/" + 阶段,
             json=请求体, headers=请求头, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=30),
         ) as 响应:
@@ -164,15 +172,18 @@ async def _请求素材(http: Any, appid: str, 阶段: str, 请求体: dict[str,
 
 async def 上传Markdown图片(http: Any, appid: str, 数据: bytes) -> dict[str, Any]:
     """申请、原字节 PUT、确认各提交一次；预签名地址只进入无认证的独立会话。"""
-    _校验认证(http, appid)
+    原令牌 = _校验认证(http, appid)
     资料 = await asyncio.to_thread(读取图片资料, 数据)
     MD5 = hashlib.md5(数据).hexdigest()
     准备 = await _请求素材(http, appid, "prepare", {
         "file_name": 资料["file_name"], "file_size": len(数据), "content_type": 资料["content_type"],
         "md5": MD5, "sha1": hashlib.sha1(数据).hexdigest(),
-    })
-    上传ID = str(准备.get("upload_id") or "")
-    地址 = str(准备.get("presigned_url") or "")
+    }, 原令牌=原令牌)
+    _校验认证(http, appid, 原令牌)
+    上传ID = 准备.get("upload_id")
+    地址 = 准备.get("presigned_url")
+    if not isinstance(上传ID, str) or not 上传ID.strip() or not isinstance(地址, str):
+        raise QQ素材错误("prepare_fields", unknown=True)
     try:
         解析 = urlsplit(地址)
         有效 = (解析.scheme == "https" and bool(re.fullmatch(
@@ -180,7 +191,7 @@ async def 上传Markdown图片(http: Any, appid: str, 数据: bytes) -> dict[str
             and 解析.username is None and 解析.password is None and 解析.port in (None, 443) and not 解析.fragment)
     except ValueError:
         有效 = False
-    if not 上传ID or not 有效:
+    if not 有效:
         raise QQ素材错误("prepare_fields", unknown=True)
     try:
         async with aiohttp.ClientSession(
@@ -189,20 +200,22 @@ async def 上传Markdown图片(http: Any, appid: str, 数据: bytes) -> dict[str
         ) as 客户端:
             if hasattr(客户端, "_retry_connection"):
                 客户端._retry_connection = False
-            async with 客户端.put(地址, data=数据, headers={"Content-Type": 资料["content_type"]}, allow_redirects=False) as 响应:
+            # SDK 的预签名查询串要求保持原始转义，避免 aiohttp 二次编码。
+            async with 客户端.put(URL(地址, encoded=True), data=数据, headers={"Content-Type": 资料["content_type"]}, allow_redirects=False) as 响应:
                 if not 200 <= 响应.status < 300:
                     # 5xx 可能发生在对象已收下数据之后；不得把它当成明确拒绝再发起另一条上传。
                     raise QQ素材错误("upload", 响应.status, unknown=响应.status >= 500)
                 ETag = str(响应.headers.get("ETag") or "").strip('"').lower()
-                if ETag and ETag != MD5:
-                    raise QQ素材错误("upload_etag", 响应.status)
+                if ETag != MD5:
+                    raise QQ素材错误("upload_etag", 响应.status, unknown=True)
     except asyncio.CancelledError:
         raise
     except QQ素材错误:
         raise
     except Exception:
         raise QQ素材错误("upload_unknown", unknown=True) from None
-    完成 = await _请求素材(http, appid, "complete", {"upload_id": 上传ID, "md5": MD5})
+    完成 = await _请求素材(http, appid, "complete", {"upload_id": 上传ID, "md5": MD5}, 原令牌=原令牌)
+    _校验认证(http, appid, 原令牌)
     引用, 图片ID, 有效期 = 完成.get("url"), 完成.get("image_id"), 完成.get("ttl")
     if (not isinstance(引用, str) or not re.fullmatch(r"qqbot-media://image/v1/[A-Za-z0-9._~%+=/-]+", 引用)
             or not isinstance(图片ID, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", 图片ID)

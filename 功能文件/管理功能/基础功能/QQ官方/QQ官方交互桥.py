@@ -5,6 +5,7 @@ import inspect
 import json
 from typing import Any
 
+from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取QQ客户端认证AppID
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明, 提取QQ官方错误字段
 
 
@@ -26,8 +27,8 @@ _群机器人变更事件 = (
     "group_bot_proactive_msg_change", "group_bot_recv_scope_change",
     "group_member_role_change", "group_bot_permission_change",
 )
-群成员加入桥版本 = 16
-帮助互动桥版本 = 2
+群成员加入桥版本 = 17
+帮助互动桥版本 = 3
 QQ官方语音Silk补丁版本 = 1
 当前插件上下文: Any = None
 平台同步任务: asyncio.Task | None = None
@@ -63,9 +64,9 @@ def _是QQ官方平台(平台实例: Any) -> bool:
         配置 = _读取字段(平台实例, "config")
         类型 = str(_读取字段(配置, "type") or "").strip().casefold()
         return (
-            名称 == "qq_official"
-            or 标识 == "qq_official"
-            or 类型 == "qq_official"
+            名称 in {"qq_official", "qqofficial"}
+            or 标识 in {"qq_official", "qqofficial"}
+            or 类型 in {"qq_official", "qqofficial"}
             or "qq 机器人官方" in 名称
         )
     except Exception:
@@ -151,6 +152,9 @@ def 安装QQ官方语音Silk兼容补丁() -> bool:
 
 
 def _提取按钮数据(交互: Any) -> str:
+    按钮 = _读取字段(交互, "button_data")
+    if isinstance(按钮, str) and 按钮:
+        return 按钮.strip()
     数据 = _读取字段(交互, "data")
     已解析 = _读取字段(数据, "resolved")
     值 = _读取字段(已解析, "button_data")
@@ -199,6 +203,20 @@ async def _回应交互(客户端: Any, 交互: Any, 状态码: int = 0) -> None
         )
 
 
+def _构造桥接消息(适配器模块: Any, 客户端: Any, 事件编号: Any, 数据: dict[str, Any]) -> Any:
+    群聊 = bool(数据.get("group_openid"))
+    if _读取字段(客户端.api, "_client") is 客户端:
+        # 新 SDK 的消息对象使用完整信封构造，外层 id 与内层消息/按钮编号独立。
+        消息类 = 适配器模块.GroupMessage if 群聊 else 适配器模块.C2CMessage
+        事件名 = "GROUP_MESSAGE_CREATE" if 群聊 else "C2C_MESSAGE_CREATE"
+        return 消息类({"op": 0, "t": 事件名, "id": 事件编号, "d": 数据}, 客户端)
+    消息类 = _读取字段(适配器模块, "PatchedGroupMessage" if 群聊 else "PatchedC2CMessage")
+    if 消息类 is None:
+        from botpy import message
+        消息类 = message.GroupMessage if 群聊 else message.C2CMessage
+    return 消息类(客户端.api, 事件编号, 数据)
+
+
 async def _投递帮助回调(客户端: Any, 交互: Any, 数据: str, 适配器模块: Any) -> None:
     """把原生回调包装成 AstrBot 内部消息，交由 main 的帮助回调分发处理。"""
     平台 = _读取字段(客户端, "platform")
@@ -230,16 +248,13 @@ async def _投递帮助回调(客户端: Any, 交互: Any, 数据: str, 适配�
     if 群号:
         原始数据["group_openid"] = 群号
         原始数据["author"] = {"member_openid": 用户, "username": ""}
-        消息类 = _读取字段(适配器模块, "PatchedGroupMessage")
-        if 消息类 is None:
-            from botpy.message import GroupMessage as 消息类  # type: ignore
-
-        原始消息 = 消息类(客户端.api, 事件编号, 原始数据)
+        原始消息 = _构造桥接消息(适配器模块, 客户端, 事件编号, 原始数据)
         解析结果 = await 平台._parse_from_qqofficial(
             原始消息,
             消息类型.GROUP_MESSAGE,
             force_group_mention=True,
         )
+        解析结果.group_id = 群号
         解析结果.session_id = 群号
         解析结果.message_id = _获取最近可回复消息ID(平台, 群号)
         记录场景 = getattr(平台, "remember_session_scene", None)
@@ -247,11 +262,7 @@ async def _投递帮助回调(客户端: Any, 交互: Any, 数据: str, 适配�
             记录场景(群号, "group")
     else:
         原始数据["author"] = {"user_openid": 用户, "username": ""}
-        消息类 = _读取字段(适配器模块, "PatchedC2CMessage")
-        if 消息类 is None:
-            from botpy.message import C2CMessage as 消息类  # type: ignore
-
-        原始消息 = 消息类(客户端.api, 事件编号, 原始数据)
+        原始消息 = _构造桥接消息(适配器模块, 客户端, 事件编号, 原始数据)
         解析结果 = await 平台._parse_from_qqofficial(
             原始消息,
             消息类型.FRIEND_MESSAGE,
@@ -266,7 +277,8 @@ async def _投递帮助回调(客户端: Any, 交互: Any, 数据: str, 适配�
     # 事件回复使用网关外层编号，不能使用按钮交互 id 或旧消息缓存。
     解析结果.mantou_help_callback = True
     解析结果.mantou_callback_event_id = 事件编号
-    平台.commit_event(平台.create_event(解析结果))
+    if _读取字段(平台, "client", 客户端) is 客户端:
+        平台.commit_event(平台.create_event(解析结果))
 
 
 def _开启互动事件(平台实例: Any) -> bool:
@@ -345,6 +357,16 @@ def _写入群聊事件解析器(容器: Any, 解析器名称: str, 解析器: A
 
 def _提取好友事件数据(原始事件: Any) -> dict[str, Any]:
     """仅展开事件包装，scene_param 只保留来源，不作为用户标识。"""
+    if not isinstance(原始事件, dict) and isinstance(_读取字段(原始事件, "raw"), dict):
+        原始 = _读取字段(原始事件, "raw_data")
+        if isinstance(原始, dict):
+            数据 = _提取好友事件数据(原始)
+            数据["openid"] = 原始.get("openid") or 原始.get("user_openid")
+            数据.pop("_mantou_event_id", None)
+            编号 = _读取字段(原始事件, "event_id")
+            if isinstance(编号, str) and 编号:
+                数据["_mantou_event_id"] = 编号
+            return 数据
     待查 = [(原始事件, 0)]
     已查: set[int] = set()
     结果: dict[str, Any] = {}
@@ -443,7 +465,8 @@ def _安装好友事件回调(客户端类: Any) -> None:
         async def 好友事件回调(self: Any, 原始事件: Any, _原=原回调, _事件名=事件名) -> Any:
             try:
                 from 功能文件.管理功能.基础功能.消息管理 import 消息记录
-                消息记录.排队好友关系事件(self, _提取好友事件数据(原始事件), _事件名)
+                appid = 获取QQ客户端认证AppID(self)
+                消息记录.排队好友关系事件({"app_id": appid} if appid else self, _提取好友事件数据(原始事件), _事件名)
             except Exception as 异常:
                 logger.warning("QQ官方好友事件入队失败：event=%s，错误类型=%s", _事件名, type(异常).__name__)
             if callable(_原):
@@ -645,6 +668,17 @@ def _开启群成员加入事件(平台实例: Any, 适配器模块: Any) -> boo
 
 
 def _提取群成员加入数据(原始事件: Any) -> dict[str, Any]:
+    # 新 SDK 的 Event.name 是事件类型，只有 raw_data 中的 name 才可能是成员昵称。
+    # 被动机器人欢迎只信外层信封编号，不能从内层业务数据补造。
+    if not isinstance(原始事件, dict) and isinstance(_读取字段(原始事件, "raw"), dict):
+        原始 = _读取字段(原始事件, "raw_data")
+        if isinstance(原始, dict):
+            数据 = _提取群成员加入数据(原始)
+            数据.pop("_mantou_event_id", None)
+            编号 = _读取字段(原始事件, "event_id")
+            if isinstance(编号, str) and 编号:
+                数据["_mantou_event_id"] = 编号
+            return 数据
     # SDK 可能保留原始字典，也可能把它包在对象的 raw_data/data/d 中。
     # 仅展开事件包装与成员容器，不从 operator 读取当事人的昵称和统一标识。
     展开数据: list[Any] = []
@@ -884,12 +918,8 @@ async def _投递群成员加入事件(
             "union_openid": 统一用户,
         },
     }
-    消息类 = _读取字段(适配器模块, "PatchedGroupMessage")
-    if 消息类 is None:
-        from botpy.message import GroupMessage as 消息类  # type: ignore
-
     消息类型 = _读取字段(适配器模块, "MessageType")
-    原始消息 = 消息类(客户端.api, 消息编号, 原始数据)
+    原始消息 = _构造桥接消息(适配器模块, 客户端, 消息编号, 原始数据)
     解析结果 = await 平台._parse_from_qqofficial(
         原始消息,
         消息类型.GROUP_MESSAGE,
@@ -900,6 +930,8 @@ async def _投递群成员加入事件(
     记录场景 = getattr(平台, "remember_session_scene", None)
     if callable(记录场景):
         记录场景(群号, "group")
+    if _读取字段(平台, "client", 客户端) is not 客户端:
+        return
     内部事件 = 平台.create_event(解析结果)
     from 功能文件.管理功能.群聊功能 import 群成员事件
 
@@ -931,6 +963,83 @@ def _移除旧群成员欢迎回调(客户端类: Any, 适配器类: Any) -> Non
             pass
 
 
+def _同步新版订阅(平台: Any, 模块: Any) -> None:
+    # Intents 是不可变的位掩码。仅在已启用群聊/私聊时附加群成员事件。
+    意图 = 平台.intents | 模块.Intents.INTERACTION
+    if 意图 & 模块.Intents.GROUP_AND_C2C_EVENT:
+        意图 |= 模块.Intents.GROUP_MEMBER_EVENT
+    平台.intents = 意图
+
+
+async def _处理新版互动(客户端: Any, 事件: Any, 数据: str, 模块: Any, appid: str) -> None:
+    if not 事件.needs_ack or not 事件.id:
+        return
+    场景匹配 = (
+        (事件.scene == "group" and 事件.group_openid and 事件.group_member_openid)
+        or (事件.scene == "c2c" and 事件.user_openid and not 事件.group_openid and not 事件.group_member_openid)
+    )
+    事件编号 = 事件.event_id
+    if (not 场景匹配 or (事件.application_id and 事件.application_id != appid)
+            or not isinstance(事件编号, str) or not 事件编号 or 事件编号.strip() != 事件编号
+            or any(ord(字符) < 32 or ord(字符) == 127 for 字符 in 事件编号)):
+        await 事件.ack(1)
+        return
+    await 事件.ack()
+    if 获取QQ客户端认证AppID(客户端) == appid and 客户端.platform.client is 客户端 and not 客户端.closed:
+        await _投递帮助回调(客户端, 事件, 数据, 模块)
+
+
+def _安装新版事件分发(模块: Any) -> None:
+    """SDK 在初始化时已绑定回调，两个传输都通过 _deliver 交付解析后的事件。"""
+    客户端类 = 模块.QQOfficialClient
+    适配器类 = 模块.QQOfficialPlatformAdapter
+    if getattr(客户端类._deliver, "_mantou_bridge", None) is _安装新版事件分发:
+        return
+    原分发 = getattr(客户端类._deliver, "_mantou_original", 客户端类._deliver)
+    原运行 = getattr(适配器类.run, "_mantou_original", 适配器类.run)
+    额外事件 = {
+        "friend_add", "friend_del", "group_member_add", "group_member_remove",
+        "group_add_robot", "group_del_robot", *_群机器人变更事件,
+    }
+
+    async def 运行(self: Any, *参数: Any, **关键字: Any) -> Any:
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+        if 消息记录._消息接收入队:
+            _同步新版订阅(self, 模块)
+        return await 原运行(self, *参数, **关键字)
+
+    async def 分发(self: Any, 事件: Any) -> Any:
+        from 功能文件.管理功能.基础功能.消息管理 import 消息记录
+        名称 = 事件.name.lower()
+        appid = 获取QQ客户端认证AppID(self)
+        if (not 消息记录._消息接收入队 or not appid or 事件.client is not self
+                or not _是QQ官方平台(self.platform)
+                or self.platform.client is not self or self.closed):
+            return await 原分发(self, 事件)
+        专属按钮 = False
+        try:
+            if 名称 == "interaction_create":
+                数据 = _提取按钮数据(事件)
+                专属按钮 = _是否帮助回调(数据) or _是否欢迎回调(数据)
+                if 专属按钮:
+                    await _处理新版互动(self, 事件, 数据, 模块, appid)
+            elif 名称 in 额外事件:
+                await getattr(self, "on_" + 名称)(事件)
+            else:
+                await 消息记录.处理新版QQ消息事件(事件, 名称, appid)
+        except Exception as 异常:
+            logger.warning("QQ官方事件处理失败：错误类型=%s", type(异常).__name__)
+        # 专属按钮已由插件确认和投递，防止宿主二次 ACK 或再提交 ButtonInteraction。
+        if not 专属按钮:
+            return await 原分发(self, 事件)
+
+    运行._mantou_original = 原运行
+    分发._mantou_original = 原分发
+    分发._mantou_bridge = _安装新版事件分发
+    适配器类.run = 运行
+    客户端类._deliver = 分发
+
+
 def 安装QQ官方帮助交互(上下文: Any = None) -> bool:
     """为 QQ 官方 WebSocket 适配器补齐原生帮助交互。
 
@@ -951,7 +1060,8 @@ def 安装QQ官方帮助交互(上下文: Any = None) -> bool:
     安装QQ官方语音Silk兼容补丁()
 
     适配器类 = getattr(适配器模块, "QQOfficialPlatformAdapter", None)
-    客户端类 = getattr(适配器模块, "botClient", None)
+    新版客户端类 = getattr(适配器模块, "QQOfficialClient", None)
+    客户端类 = 新版客户端类 or getattr(适配器模块, "botClient", None)
     if 适配器类 is None or 客户端类 is None:
         logger.warning("QQ官方帮助回调桥加载失败：适配器类或客户端类不存在")
         return False
@@ -959,10 +1069,13 @@ def 安装QQ官方帮助交互(上下文: Any = None) -> bool:
     _安装好友事件回调(客户端类)
     _安装群机器人变更回调(客户端类)
     # ConnectionState 构造时会复制 parse_* 方法，已有连接另在平台同步时补齐。
-    _注册群成员加入解析器(适配器模块)
+    if 新版客户端类 is None:
+        _注册群成员加入解析器(适配器模块)
+    else:
+        _安装新版事件分发(适配器模块)
     _移除旧群成员欢迎回调(客户端类, 适配器类)
     # 旧版只记录是否安装，热更新时需替换仍会打印翻页日志的回调。
-    if getattr(适配器类, "_mantou_帮助互动桥版本", 0) != 帮助互动桥版本:
+    if 新版客户端类 is None and getattr(适配器类, "_mantou_帮助互动桥版本", 0) != 帮助互动桥版本:
         from 功能文件.管理功能.基础功能.基础指令 import 帮助功能
 
         原互动回调 = getattr(客户端类, "on_interaction_create", None)
@@ -983,7 +1096,7 @@ def 安装QQ官方帮助交互(上下文: Any = None) -> bool:
                 if 数据 not in 帮助功能.静默翻页回调数据:
                     logger.info(f"QQ官方互动回调已投递：data={数据}")
             except Exception as 异常:
-                logger.warning(f"QQ官方互动回调投递失败：data={数据}, error={异常}")
+                logger.warning("QQ官方互动回调投递失败：error_type=%s", type(异常).__name__)
             return None
 
         客户端类.on_interaction_create = 新互动回调
@@ -1031,11 +1144,7 @@ def 安装QQ官方帮助交互(上下文: Any = None) -> bool:
                 事件数据 = _提取群成员加入数据(原始事件)
                 群号 = str(事件数据.get("group_openid") or "").strip()
                 if 群号:
-                    appid = str(
-                        _读取字段(self, "appid")
-                        or _读取字段(_读取字段(self, "platform"), "appid")
-                        or ""
-                    ).strip()
+                    appid = 获取QQ客户端认证AppID(self) or 消息记录._平台实例appid(self)
                     消息记录.标记群机器人已加入(群号, appid)
                 await _投递群成员加入事件(
                     self, 原始事件, 适配器模块, 事件类型="GROUP_ADD_ROBOT",
@@ -1107,6 +1216,11 @@ def 安装QQ官方帮助交互(上下文: Any = None) -> bool:
             if not _是QQ官方平台(平台实例):
                 continue
             找到官方适配器 = True
+            if 新版客户端类 is not None:
+                _同步新版订阅(平台实例, 适配器模块)
+                已启用帮助数量 += 1
+                已启用成员加入数量 += int(bool(平台实例.intents & 群成员事件意图位))
+                continue
             if _开启互动事件(平台实例):
                 已启用帮助数量 += 1
             if _开启群成员加入事件(平台实例, 适配器模块):

@@ -22,7 +22,7 @@ from datetime import datetime as _日期类
 from datetime import timedelta as _时间差
 from datetime import timezone as _时区类
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote as _网址编码
 from urllib.parse import urlsplit as _解析网址
 
@@ -57,13 +57,13 @@ from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import (
     QQ官方重试策略, 获取QQ官方异常说明, 获取QQ已受理消息说明, 提取QQ官方错误字段,
 )
 from 功能文件.管理功能.基础功能.QQ官方 import QQ官方频率限制
-from 功能文件.管理功能.基础功能.QQ官方.QQ官方资料通道 import 群资料路由, 获取新版资料通道
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方资料通道 import Route, 群资料路由, 获取QQ认证通道
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方频率限制 import QQ官方限流错误
 from 功能文件.管理功能.基础功能.插件运行.机器人作用域 import 获取QQ客户端认证AppID
 
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方消息发送 import (
     主动消息权限被拒绝, 被动回复已过期, 被动回复ID无效, 获取QQ认证状态, QQ退避等待, QQ调用时限,
-    提交QQ消息, QQ消息错误分类, QQ发送结果未知,
+    提交QQ消息, 单次上传QQ媒体, QQ消息错误分类, QQ发送结果未知,
 )
 
 消息记录版本 = 1
@@ -6440,6 +6440,11 @@ def _获取消息操作平台(appid: str = "") -> tuple[Any, str]:
     已配置 = _QQ官方配置映射().get(appid)
     if 已配置 and not 已配置["enable"]:
         return None, ""
+    配置 = _读取字段(平台, "config")
+    配置号 = str(_读取字段(配置, "appid") or _读取字段(配置, "app_id") or "").strip()
+    if (_QQ官方平台状态(平台) in {"disabled", "stopped", "pending", "error"}
+            or _读取字段(配置, "enable") is False or (配置号 and 配置号 != appid)):
+        return None, ""
     通道 = 获取HTTP通道(平台)
     if 通道 is None or str(_读取字段(_读取字段(通道[1], "_token"), "app_id") or "").strip() != appid:
         return None, ""
@@ -6452,16 +6457,10 @@ def 获取HTTP通道(平台实例: Any = None) -> tuple[Any, Any] | None:
         return None
     客户端 = _读取字段(平台实例, "client")
     api = _读取字段(客户端, "api")
-    _http = _读取字段(api, "_http")
+    _http = 获取QQ认证通道(客户端)
     if _http is None:
         return None
     return api, _http
-
-
-def _获取群资料通道(客户端: Any) -> Any:
-    """只读资料通道不能当作旧 SDK 的通用发送、上传或群管客户端。"""
-    http = _读取字段(_读取字段(客户端, "api"), "_http")
-    return http if http is not None else 获取新版资料通道(客户端)
 
 
 async def _读取机器人公开资料(平台实例: Any, appid: str) -> dict[str, str]:
@@ -7176,7 +7175,7 @@ async def 处理群机器人变更事件(客户端: Any, 事件名: str, 数据:
         "group_bot_proactive_msg_change", "group_bot_recv_scope_change",
     ):
         return False
-    http = _获取群资料通道(客户端)
+    http = 获取QQ认证通道(客户端)
     appid = _通道认证AppID(http)
     群号 = _群资料标识(数据.get("group_openid"))
     目标 = _群资料标识(数据.get("member_openid" if 事件名 == "group_member_role_change" else "bot_openid"))
@@ -7779,7 +7778,7 @@ def _可用群资料通道表(上下文: Any = None) -> dict[str, Any]:
         实例配置 = _读取字段(平台, "config")
         if _读取字段(实例配置, "enable") is False:
             continue
-        http = _获取群资料通道(_读取字段(平台, "client"))
+        http = 获取QQ认证通道(_读取字段(平台, "client"))
         if http is None:
             continue
         appid = _通道认证AppID(http)
@@ -9191,19 +9190,23 @@ async def 刷新私聊资料(会话标识: str, appid: str = "", *, 仅补缺名
         通道 = 获取HTTP通道(平台) if 认证AppID == 应用 else None
         if 通道 is not None:
             try:
-                from botpy.http import Route
-
                 数据库键, 好友 = _私聊资料身份(标识, 应用)
                 原令牌 = 通道[1]._token
+                原客户端 = _读取字段(平台, "client")
+
+                def 资料身份有效() -> bool:
+                    当前平台, 当前AppID = _获取消息操作平台(应用)
+                    return (
+                        当前平台 is 平台 and 当前AppID == 应用
+                        and _读取字段(平台, "client") is 原客户端 and 获取QQ认证通道(原客户端) is 通道[1]
+                        and 通道[1]._token is 原令牌
+                        and _私聊资料身份(标识, 应用) == (数据库键, 好友)
+                    )
+
                 查询时间 = int(time.time())
                 路由 = Route("GET", _用户资料端点, user_openid=标识)
-                响应 = await _请求群资料GET(通道[1], 路由, 用户资料AppID=应用)
-                当前平台, 当前AppID = _获取消息操作平台(应用)
-                if (
-                    当前平台 is 平台 and 当前AppID == 应用
-                    and getattr(通道[1], "_token", None) is 原令牌
-                    and _私聊资料身份(标识, 应用) == (数据库键, 好友)
-                ):
+                响应 = await _请求群资料GET(通道[1], 路由, 用户资料AppID=应用, 校验通道=资料身份有效)
+                if 资料身份有效():
                     新资料 = dict(_读取私聊官方资料(标识, 应用))
                     用户名 = 响应.get("username")
                     昵称 = _有效用户昵称(用户名, 标识) if isinstance(用户名, str) else ""
@@ -10227,26 +10230,24 @@ class _QQ媒体请求错误(RuntimeError):
         super().__init__(self.description)
 
 
-async def _请求QQ官方媒体(http: Any, route: Any, stage: str, **kwargs: Any) -> Any:
-    """原 SDK 请求只提交一次；按实际端点解释错误，不输出响应原文。"""
+async def _请求QQ官方媒体(
+    http: Any, route: Any, stage: str, *, json: dict[str, Any], 校验身份: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """按实际端点解释错误，SDK 自动重试不参与上传确认。"""
     try:
-        result = await http.request(route, **kwargs)
-        if isinstance(result, dict):
-            for key in ("code", "err_code"):
-                value = result.get(key)
-                if value is None or (type(value) is int and value == 0) or (type(value) is str and value in {"", "0"}):
-                    continue
-                raise _QQ媒体请求错误(stage, result)
-        return result
+        return await 单次上传QQ媒体(http, route, json, 校验身份=校验身份)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        error = exc if isinstance(exc, _QQ媒体请求错误) else _QQ媒体请求错误(stage, exc)
+        error = _QQ媒体请求错误(stage, exc)
         logger.warning(
             "QQ官方媒体请求失败：stage=%s, http_status=%s, code=%s, err_code=%s, reason=%s",
             stage, error.status, error.code, error.err_code, error.description,
         )
         raise error from None
+
+
+_QQ内联上传上限 = 5 * 1024 * 1024
 
 
 async def _上传媒体(
@@ -10258,10 +10259,9 @@ async def _上传媒体(
     文件类型: int = 1,
     文件字节: bytes | None = None,
     文件名: str = "",
+    *, 校验身份: Callable[[], bool] | None = None,
 ) -> str:
     """按 QQ 官方富媒体协议上传并返回 file_info。"""
-    from botpy.http import Route
-
     try:
         文件类型 = int(文件类型 or 4)
     except (TypeError, ValueError):
@@ -10281,20 +10281,20 @@ async def _上传媒体(
             文件大小, _ = await _等待媒体文件线程(_核对媒体文件, Path(地址))
             if 文件大小 <= 0:
                 return ""
-            if 文件大小 > 10 * 1024 * 1024:
-                return await _上传媒体分片(_http, 会话标识, 类型, 文件类型, 文件名, 文件路径=地址)
+            if 文件大小 > _QQ内联上传上限:
+                return await _上传媒体分片(_http, 会话标识, 类型, 文件类型, 文件名, 文件路径=地址, 校验身份=校验身份)
             def 读取小文件() -> bytes:
                 with Path(地址).open("rb") as 文件:
-                    return 文件.read(10 * 1024 * 1024 + 1)
+                    return 文件.read(_QQ内联上传上限 + 1)
             文件字节 = await _等待媒体文件线程(读取小文件)
-            if len(文件字节) > 10 * 1024 * 1024:
-                return await _上传媒体分片(_http, 会话标识, 类型, 文件类型, 文件名, 文件路径=地址)
+            if len(文件字节) > _QQ内联上传上限:
+                return await _上传媒体分片(_http, 会话标识, 类型, 文件类型, 文件名, 文件路径=地址, 校验身份=校验身份)
         except OSError:
             return ""
     if 文件字节 is not None:
         if len(文件字节) <= 0:
             return ""
-        if len(文件字节) <= 10 * 1024 * 1024:
+        if len(文件字节) <= _QQ内联上传上限:
             return await _上传媒体单请求(
                 _http,
                 会话标识,
@@ -10302,6 +10302,7 @@ async def _上传媒体(
                 文件类型,
                 文件名,
                 文件字节,
+                校验身份=校验身份,
             )
         return await _上传媒体分片(
             _http,
@@ -10310,6 +10311,7 @@ async def _上传媒体(
             文件类型,
             文件名,
             文件字节,
+            校验身份=校验身份,
         )
     if not (远程.startswith("http://") or 远程.startswith("https://")):
         return ""
@@ -10327,10 +10329,10 @@ async def _上传媒体(
             "/v2/groups/{group_openid}/files",
             group_openid=会话标识,
         )
-    结果 = await _请求QQ官方媒体(_http, route, "user_files" if 类型 == "user" else "group_files", json=payload)
-    if isinstance(结果, dict):
-        return str(结果.get("file_info") or "")
-    return ""
+    结果 = await _请求QQ官方媒体(
+        _http, route, "user_files" if 类型 == "user" else "group_files", json=payload, 校验身份=校验身份,
+    )
+    return 结果["file_info"]
 
 
 async def _上传媒体单请求(
@@ -10340,37 +10342,27 @@ async def _上传媒体单请求(
     文件类型: int,
     文件名: str,
     文件字节: bytes,
+    *, 校验身份: Callable[[], bool] | None = None,
 ) -> str:
     """按 QQ 官方适配器的小文件流程上传 file_data。"""
-    from botpy.http import Route
-
     payload: dict[str, Any] = {
         "file_data": base64.b64encode(文件字节).decode("ascii"),
         "file_type": 文件类型,
+        "file_name": 文件名,
         "srv_send_msg": False,
     }
-    if 文件名 and 文件类型 != 1:
-        payload["file_name"] = 文件名
     if 类型 == "user":
-        payload["openid"] = 会话标识
         route = Route("POST", "/v2/users/{openid}/files", openid=会话标识)
     else:
-        payload["group_openid"] = 会话标识
         route = Route(
             "POST",
             "/v2/groups/{group_openid}/files",
             group_openid=会话标识,
         )
-    try:
-        结果 = await _请求QQ官方媒体(_http, route, "user_files" if 类型 == "user" else "group_files", json=payload)
-    except _QQ媒体请求错误:
-        raise
-    except Exception as 异常:
-        logger.warning("消息记录小文件上传失败：错误类型=%s", type(异常).__name__)
-        return ""
-    if isinstance(结果, dict):
-        return str(结果.get("file_info") or "")
-    return ""
+    结果 = await _请求QQ官方媒体(
+        _http, route, "user_files" if 类型 == "user" else "group_files", json=payload, 校验身份=校验身份,
+    )
+    return 结果["file_info"]
 
 
 def _核对媒体文件(路径: Path) -> tuple[int, str]:
@@ -10400,6 +10392,52 @@ async def _等待媒体文件线程(函数: Any, *参数: Any) -> Any:
         raise
 
 
+def _解析QQ上传分片(预上传: dict[str, Any], 文件大小: int) -> list[tuple[int, int, int, Any]]:
+    """在 PUT 前核对完整覆盖范围。确认沿用平台序号，文件偏移始终从零算起。"""
+    from yarl import URL
+
+    def 整数(值: Any) -> int:
+        if type(值) is int or (isinstance(值, str) and re.fullmatch(r"[0-9]{1,16}", 值)):
+            return int(值)
+        raise ValueError("分片数字无效")
+
+    try:
+        块大小 = 整数(预上传.get("block_size", 5 * 1024 * 1024))
+        列表 = 预上传.get("parts")
+        if (块大小 <= 0 or not isinstance(列表, list) or not 列表
+                or len(列表) != (文件大小 + 块大小 - 1) // 块大小):
+            return []
+        索引 = {}
+        for 项 in 列表:
+            if not isinstance(项, dict):
+                return []
+            序号 = 整数(项.get("index", 项.get("part_index")))
+            if 序号 in 索引 or ("part_index" in 项 and 整数(项["part_index"]) != 序号):
+                return []
+            索引[序号] = 项
+        首号 = min(索引)
+        if 首号 not in (0, 1):
+            return []
+        结果 = []
+        for 偏移 in range(len(列表)):
+            序号 = 首号 + 偏移
+            项 = 索引[序号]
+            起点 = 偏移 * 块大小
+            长度 = min(文件大小 - 起点, 块大小)
+            if 整数(项.get("block_size", 块大小)) not in (块大小, 长度):
+                return []
+            地址 = 项.get("presigned_url") or 项.get("url")
+            if not isinstance(地址, str) or not 地址 or any(ord(c) <= 32 for c in 地址):
+                return []
+            目标 = URL(地址, encoded=True)
+            if 目标.scheme != "https" or not 目标.host or 目标.user is not None or 目标.fragment:
+                return []
+            结果.append((序号, 起点, 长度, 目标))
+        return 结果
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return []
+
+
 async def _上传媒体分片(
     _http: Any,
     会话标识: str,
@@ -10407,13 +10445,11 @@ async def _上传媒体分片(
     文件类型: int,
     文件名: str,
     文件字节: bytes | None = None,
-    *, 文件路径: str = "",
+    *, 文件路径: str = "", 校验身份: Callable[[], bool] | None = None,
 ) -> str:
     """执行官方 upload_prepare、分片 PUT、part_finish 和合并流程。"""
     if ClientSession is None or ClientTimeout is None:
         return ""
-    from botpy.http import Route
-
     块字节数 = 1024 * 1024
     源路径 = Path(文件路径) if 文件路径 else None
     初始状态 = None
@@ -10503,6 +10539,7 @@ async def _上传媒体分片(
         路由参数名 = "group_id"
     预上传 = await _请求QQ官方媒体(
         _http, 预上传路由, "user_upload_prepare" if 类型 == "user" else "group_upload_prepare",
+        校验身份=校验身份,
         json={
             "file_type": 文件类型,
             "file_size": str(文件大小),
@@ -10512,15 +10549,9 @@ async def _上传媒体分片(
             "md5_10m": 前十MBMD5,
         },
     )
-    if not isinstance(预上传, dict):
-        return ""
-    上传ID = str(预上传.get("upload_id") or "").strip()
-    分片列表 = 预上传.get("parts")
-    try:
-        默认分片大小 = max(1, int(预上传.get("block_size") or 5 * 1024 * 1024))
-    except (TypeError, ValueError):
-        默认分片大小 = 5 * 1024 * 1024
-    if not 上传ID or not isinstance(分片列表, list) or not 分片列表:
+    上传ID = 预上传.get("upload_id")
+    分片列表 = _解析QQ上传分片(预上传, 文件大小)
+    if not isinstance(上传ID, str) or not 上传ID.strip() or not 分片列表:
         return ""
     配置 = 预上传.get("upload_config") if isinstance(预上传.get("upload_config"), dict) else {}
     try:
@@ -10528,26 +10559,17 @@ async def _上传媒体分片(
     except (TypeError, ValueError):
         并发数 = 1
 
-    async def 上传一个分片(客户端: Any, 分片: dict[str, Any]) -> None:
-        if not isinstance(分片, dict):
-            raise RuntimeError("分片参数无效")
-        try:
-            分片序号 = int(分片.get("index"))
-        except (TypeError, ValueError):
-            raise RuntimeError("分片序号无效")
-        预签名地址 = str(分片.get("presigned_url") or 分片.get("url") or "").strip()
-        try:
-            分片大小 = max(1, int(分片.get("block_size") or 默认分片大小))
-        except (TypeError, ValueError):
-            分片大小 = 默认分片大小
-        起点 = 分片序号 * 默认分片大小
-        长度 = min(文件大小 - 起点, 分片大小)
-        if not 预签名地址 or 起点 < 0 or 起点 >= 文件大小 or 长度 <= 0:
-            raise RuntimeError("分片数据无效")
+    async def 上传一个分片(客户端: Any, 分片: tuple[int, int, int, Any]) -> None:
+        分片序号, 起点, 长度, 预签名地址 = 分片
         分片MD5 = await _等待媒体文件线程(分片摘要, 起点, 长度)
         for 次数 in range(3):
+            if 校验身份 is not None and not 校验身份():
+                raise RuntimeError("QQ 上传身份已变更")
             try:
-                async with 客户端.put(预签名地址, data=分片数据流(起点, 长度), headers={"Content-Length": str(长度)}) as 响应:
+                async with 客户端.put(
+                    预签名地址, data=分片数据流(起点, 长度),
+                    headers={"Content-Length": str(长度)}, allow_redirects=False,
+                ) as 响应:
                     if not 200 <= 响应.status < 300:
                         raise RuntimeError(f"分片上传 HTTP {响应.status}")
                 await _请求QQ官方媒体(
@@ -10557,6 +10579,7 @@ async def _上传媒体分片(
                         **{路由参数名: 会话标识},
                     ),
                     "user_upload_part_finish" if 类型 == "user" else "group_upload_part_finish",
+                    校验身份=校验身份,
                     json={
                         "upload_id": 上传ID,
                         "part_index": 分片序号,
@@ -10575,13 +10598,13 @@ async def _上传媒体分片(
 
     信号量 = asyncio.Semaphore(并发数)
 
-    async def 限制上传(客户端: Any, 分片: dict[str, Any]) -> None:
+    async def 限制上传(客户端: Any, 分片: tuple[int, int, int, Any]) -> None:
         async with 信号量:
             await 上传一个分片(客户端, 分片)
 
     async with ClientSession(
         timeout=ClientTimeout(total=300, connect=20, sock_read=300),
-        trust_env=False,
+        trust_env=False, cookie_jar=aiohttp.DummyCookieJar(),
     ) as 客户端:
         if hasattr(客户端, "_retry_connection"):
             客户端._retry_connection = False
@@ -10595,6 +10618,7 @@ async def _上传媒体分片(
             await asyncio.gather(*任务列表, return_exceptions=True)
     合并 = await _请求QQ官方媒体(
         _http, 合并路由, "user_files" if 类型 == "user" else "group_files",
+        校验身份=校验身份,
         json={
             "file_type": 文件类型,
             "file_name": 文件名,
@@ -10602,9 +10626,7 @@ async def _上传媒体分片(
             "srv_send_msg": False,
         },
     )
-    if isinstance(合并, dict):
-        return str(合并.get("file_info") or "")
-    return ""
+    return 合并["file_info"]
 
 
 def _规范化公网图片地址(地址: Any) -> str:
@@ -10707,7 +10729,21 @@ async def 发送消息(
     通道 = 获取HTTP通道(平台实例)
     if 通道 is None:
         return {"ok": False, "message": "QQ官方平台未加载"}
-    api, _http = 通道
+    _, _http = 通道
+    原客户端 = _读取字段(平台实例, "client")
+    原令牌 = _http._token
+    数据库键 = _群成员状态上下文()[1]
+    清理代次 = _会话清理代次(会话标识, appid, 会话类型)
+
+    def 发送身份有效() -> bool:
+        当前平台, 当前AppID = _获取消息操作平台(appid)
+        return (
+            当前平台 is 平台实例 and 当前AppID == appid
+            and _读取字段(平台实例, "client") is 原客户端 and 获取QQ认证通道(原客户端) is _http
+            and _http._token is 原令牌 and _群成员状态上下文()[1] == 数据库键
+            and _会话清理代次(会话标识, appid, 会话类型) == 清理代次
+        )
+
     有全体提及 = any("<qqbot-at-everyone />" in _规范全体成员提及(值) for 值 in (内容, 图片前文本, 图片后文本))
     if 有全体提及:
         if 会话类型 != "group":
@@ -10848,6 +10884,8 @@ async def 发送消息(
 
                 素材原图 = await _等待媒体文件线程(_读取素材原图)
             if 素材原图 and len(素材原图) <= QQ官方素材.图片大小上限:
+                if not 发送身份有效():
+                    return {"ok": False, "message": "机器人或会话已变更，请重新选择"}
                 try:
                     图片结果 = await QQ官方素材.获取Markdown图片(_http, appid, 素材原图)
                     Markdown图片地址 = 图片结果["url"]
@@ -10867,6 +10905,8 @@ async def 发送消息(
                         获取QQ官方异常说明(素材字段, "material_" + 素材阶段),
                     )
             if not Markdown图片地址:
+                if not 发送身份有效():
+                    return {"ok": False, "message": "机器人或会话已变更，请重新选择"}
                 图片配置 = 机器人作用域.获取机器人配置(当前插件配置, appid)
                 基础设置 = 图片配置.get("basic_settings", {}) if isinstance(图片配置, dict) else {}
                 上传密码 = 基础设置.get("image_host_token", "") if isinstance(基础设置, dict) else ""
@@ -11004,6 +11044,7 @@ async def 发送消息(
                 文件类型=1,
                 文件字节=图片字节,
                 文件名=图片文件名,
+                校验身份=发送身份有效,
             )
         except _QQ媒体请求错误 as 异常:
             return {"ok": False, "message": "上传失败：" + 异常.description}
@@ -11034,6 +11075,7 @@ async def 发送消息(
                     int(媒体文件类型 or 1),
                     媒体字节,
                     媒体文件名,
+                    校验身份=发送身份有效,
                 )
             except _QQ媒体请求错误 as 异常:
                 return {"ok": False, "message": "上传失败：" + 异常.description}
@@ -11075,11 +11117,52 @@ async def 发送消息(
         会话类型 = str(会话缓存.get("chat_type") or "group")
     发送群状态代次 = 群机器人状态代次.get(_群作用域缓存键(会话标识, appid), 0)
 
+    async def 保存已确认发送(结果: dict[str, Any]) -> dict[str, Any]:
+        响应ID = 结果["id"]
+        if not 发送身份有效():
+            return {"ok": True, "message_id": 响应ID}
+        await _保存本地发送媒体记录()
+        if not 发送身份有效():
+            _清理图床本地来源(图床本地来源)
+            return {"ok": True, "message_id": 响应ID}
+        展示内容 = str(内容 or "").replace(图片占位标记, "").strip() if 图文内容 else 内容
+        if 消息体.get("msg_type") == 7 and (有本地图片 or 图片公开地址):
+            清理文本 = str(内容 or "").replace(图片占位标记, "").strip()
+            展示内容 = "[图片]" if not 清理文本 else "[图片] " + 清理文本
+        if 类型 == "media":
+            展示内容 = f"[{_普通媒体记录().get('type') or '文件'}]"
+        elif 类型 == "ark":
+            展示内容 = "[ARK卡片] " + 展示内容
+        elif 类型 == "card":
+            展示内容 = "[图文卡片] " + 展示内容
+        媒体记录 = None
+        if 图文内容:
+            媒体记录 = _图片媒体记录()
+        elif 消息体.get("msg_type") == 7 and (有本地图片 or 图片公开地址):
+            媒体记录 = _图片媒体记录()
+        elif 类型 == "media":
+            媒体记录 = _普通媒体记录()
+        记录 = 记录发送消息(
+            会话标识,
+            会话类型 or "group",
+            展示内容 or "（空消息）",
+            appid,
+            消息ID=响应ID,
+            自身REFIDX=_提取发送响应REFIDX(结果),
+            引用ID=引用消息ID,
+            媒体=媒体记录,
+            发送时间=_提取发送响应时间(结果),
+        )
+        _安排图床消息归档(记录, 本地来源=图床本地来源, 已上传结果=已上传图床结果)
+        return {"ok": True, "message_id": 响应ID, "message": _图床发送返回记录(记录)}
+
     def _发送中止结果(异常: Exception) -> dict[str, Any] | None:
         # 无成功消息 ID 时不记为已送达，已受理的回执也不显示重发入口。
         已受理 = 获取QQ已受理消息说明(提取QQ官方错误字段(异常))
         if 已受理:
             return {"ok": False, "message": 已受理, "outcome_unknown": True, "qq_receipt": True}
+        if not 发送身份有效():
+            return {"ok": False, "message": "机器人或会话已变更，请核对原会话", "outcome_unknown": QQ发送结果未知(异常)}
         移除状态 = (_处理群失效成员状态(会话标识, appid, 异常, 发送群状态代次)
                 if 会话类型 == "group" else None)
         if 移除状态 is None:
@@ -11093,8 +11176,6 @@ async def 发送消息(
         return {"ok": False, "message": 提示}
 
     try:
-        from botpy.http import Route
-
         if 会话类型 == "user":
             route = Route("POST", "/v2/users/{openid}/messages", openid=会话标识)
         else:
@@ -11103,8 +11184,8 @@ async def 发送消息(
                 "/v2/groups/{group_openid}/messages",
                 group_openid=会话标识,
             )
-        结果 = await 提交QQ消息(_http, route, 消息体, appid)
-        if 实际使用主动消息:
+        结果 = await 提交QQ消息(_http, route, 消息体, appid, 校验身份=发送身份有效)
+        if 实际使用主动消息 and 发送身份有效():
             记录主动消息权限(会话标识, 权限会话类型, True, appid)
     except Exception as exc:
         中止结果 = _发送中止结果(exc)
@@ -11139,8 +11220,9 @@ async def 发送消息(
             elif 主动消息是否允许(会话标识, 权限会话类型, appid) is False:
                 return {"ok": False, "message": "发送失败：主动消息权限未开启"}
             try:
-                结果 = await 提交QQ消息(_http, route, 消息体, appid)
-                记录主动消息权限(会话标识, 权限会话类型, True, appid)
+                结果 = await 提交QQ消息(_http, route, 消息体, appid, 校验身份=发送身份有效)
+                if 发送身份有效():
+                    记录主动消息权限(会话标识, 权限会话类型, True, appid)
             except Exception as 重试异常:
                 中止结果 = _发送中止结果(重试异常)
                 if 中止结果 is not None:
@@ -11163,39 +11245,7 @@ async def 发送消息(
                     字段["err_code"] if 字段["err_code"] is not None else "unknown",
                 )
             else:
-                if isinstance(结果, dict) and 结果.get("id"):
-                    响应ID = str(结果.get("id") or "")
-                    await _保存本地发送媒体记录()
-                    展示内容 = str(内容 or "").replace(图片占位标记, "").strip() if 图文内容 else 内容
-                    if 消息体.get("msg_type") == 7 and (有本地图片 or 图片公开地址):
-                        清理文本 = str(内容 or "").replace(图片占位标记, "").strip()
-                        展示内容 = "[图片]" if not 清理文本 else "[图片] " + 清理文本
-                    if 类型 == "media":
-                        展示内容 = f"[{_普通媒体记录().get('type') or '文件'}]"
-                    elif 类型 == "ark":
-                        展示内容 = "[ARK卡片] " + 展示内容
-                    elif 类型 == "card":
-                        展示内容 = "[图文卡片] " + 展示内容
-                    媒体记录 = None
-                    if 图文内容:
-                        媒体记录 = _图片媒体记录()
-                    elif 消息体.get("msg_type") == 7 and (有本地图片 or 图片公开地址):
-                        媒体记录 = _图片媒体记录()
-                    elif 类型 == "media":
-                        媒体记录 = _普通媒体记录()
-                    记录 = 记录发送消息(
-                        会话标识,
-                        会话类型 or "group",
-                        展示内容 or "（空消息）",
-                        appid,
-                        消息ID=响应ID,
-                        自身REFIDX=_提取发送响应REFIDX(结果),
-                        引用ID=引用消息ID,
-                        媒体=媒体记录,
-                        发送时间=_提取发送响应时间(结果),
-                    )
-                    _安排图床消息归档(记录, 本地来源=图床本地来源, 已上传结果=已上传图床结果)
-                    return {"ok": True, "message_id": 响应ID, "message": _图床发送返回记录(记录)}
+                return await 保存已确认发送(结果)
         错误分类 = QQ消息错误分类(当前发送异常)
         结果未知 = QQ发送结果未知(当前发送异常)
         if 结果未知:
@@ -11210,42 +11260,7 @@ async def 发送消息(
             "outcome_unknown": False,
         }
 
-    响应ID = ""
-    if isinstance(结果, dict):
-        响应ID = str(结果.get("id") or "")
-    elif 结果 is not None:
-        响应ID = str(getattr(结果, "id", None) or "")
-    await _保存本地发送媒体记录()
-    展示内容 = str(内容 or "").replace(图片占位标记, "").strip() if 图文内容 else 内容
-    if 消息体.get("msg_type") == 7 and (有本地图片 or 图片公开地址):
-        清理文本 = str(内容 or "").replace(图片占位标记, "").strip()
-        展示内容 = "[图片]" if not 清理文本 else "[图片] " + 清理文本
-    if 类型 == "media":
-        展示内容 = f"[{_普通媒体记录().get('type') or '文件'}]"
-    elif 类型 == "ark":
-        展示内容 = "[ARK卡片] " + 展示内容
-    elif 类型 == "card":
-        展示内容 = "[图文卡片] " + 展示内容
-    媒体记录 = None
-    if 图文内容:
-        媒体记录 = _图片媒体记录()
-    elif 消息体.get("msg_type") == 7 and (有本地图片 or 图片公开地址):
-        媒体记录 = _图片媒体记录()
-    elif 类型 == "media":
-        媒体记录 = _普通媒体记录()
-    记录 = 记录发送消息(
-        会话标识,
-        会话类型 or "group",
-        展示内容 or "（空消息）",
-        appid,
-        消息ID=响应ID,
-        自身REFIDX=_提取发送响应REFIDX(结果),
-        引用ID=引用消息ID,
-        媒体=媒体记录,
-        发送时间=_提取发送响应时间(结果),
-    )
-    _安排图床消息归档(记录, 本地来源=图床本地来源, 已上传结果=已上传图床结果)
-    return {"ok": True, "message_id": 响应ID, "message": _图床发送返回记录(记录)}
+    return await 保存已确认发送(结果)
 
 
 async def _读取撤回操作记录(会话标识: str, 消息ID: str, appid: str, 类型: str) -> dict[str, Any] | None:
@@ -11337,7 +11352,8 @@ async def 撤回消息(
 
     def 校验作用域():
         if (_群成员状态上下文()[1] != 固定数据库键 or _读取字段(平台, "client") is not bot
-                or _读取字段(_读取字段(bot, "api"), "_http") is not http
+                or _获取消息操作平台(appid)[0] is not 平台
+                or 获取QQ认证通道(bot) is not http
                 or http._token is not 令牌 or str(令牌.app_id) != appid or http.is_sandbox != 沙箱):
             raise 群管功能.QQ官方群操作错误("scope_mismatch")
         if _会话清理代次(会话标识, appid, 会话类型) != 清理代次:
@@ -11809,11 +11825,26 @@ def _安装消息撤回事件挂钩(客户端类: Any) -> bool:
     return True
 
 
+async def 处理新版QQ消息事件(事件: Any, 名称: str, appid: str) -> None:
+    """只记录群聊和 C2C 的原始消息，保留 SDK 结构化后会填默认值的字段。"""
+    数据 = 事件.raw_data
+    if 名称 in {"group_at_message_create", "group_message_create", "c2c_message_create"}:
+        类型 = "user" if 名称 == "c2c_message_create" else "group"
+        # 固定到达时的认证身份，避免后续队列读取已替换的 client。
+        _排队收到消息({"app_id": appid}, 数据, 类型)
+    elif 名称 in _撤回事件名称:
+        # 频道/频道私信删除事件没有对应的群或 C2C 目标，不能按消息编号跨会话猜测。
+        消息 = 数据.get("message") if isinstance(数据.get("message"), dict) else 数据
+        群号 = 消息.get("group_openid") or 数据.get("group_openid")
+        用户 = 消息.get("user_openid") or 数据.get("user_openid")
+        消息ID = 消息.get("message_id") or 消息.get("msg_id") or 消息.get("id")
+        if isinstance(消息ID, str) and bool(群号) != bool(用户) and _群资料标识(群号 or 用户):
+            await _异步标记会话撤回(群号 or 用户, 消息ID, appid, "group" if 群号 else "user")
+
+
 def _安装消息事件挂钩() -> bool:
     """为 QQ 官方 botClient 包装消息事件回调，把收到的消息写入缓存。"""
     global _挂钩已安装, _消息事件挂钩版本
-    if _挂钩已安装 and _消息事件挂钩版本 >= 5 and _消息撤回事件挂钩版本 >= 1:
-        return True
     try:
         from astrbot.core.platform.sources.qqofficial import (
             qqofficial_platform_adapter as 适配器模块,
@@ -11821,6 +11852,18 @@ def _安装消息事件挂钩() -> bool:
     except Exception as 异常:
         logger.warning("消息记录挂钩加载失败：错误类型=%s", type(异常).__name__)
         return False
+    if getattr(适配器模块, "QQOfficialClient", None) is not None:
+        # 统一在交互桥接入，避免 on_group_at_message_create 转调普通消息时重复入队。
+        from 功能文件.管理功能.基础功能.QQ官方 import QQ官方交互桥
+        if not getattr(适配器模块.QQOfficialClient._deliver, "_mantou_original", None):
+            if not QQ官方交互桥.安装QQ官方帮助交互(当前插件上下文):
+                return False
+        _挂钩已安装 = True
+        _消息事件挂钩版本 = 6
+        return True
+    _修补botpy昵称()
+    if _挂钩已安装 and _消息事件挂钩版本 >= 5 and _消息撤回事件挂钩版本 >= 1:
+        return True
     客户端类 = getattr(适配器模块, "botClient", None)
     if 客户端类 is None:
         return False
@@ -12185,6 +12228,146 @@ def _包装发送方法(发送方法: Any) -> Any:
     return 新发送
 
 
+_新版发送回执 = globals().get("_新版发送回执") or contextvars.ContextVar("mantou_qq_receipt", default=None)
+
+
+def _新版发送目标(对象: Any, 会话: Any) -> tuple[str, str]:
+    if 会话 is not None:
+        # _send_session_chunk 收到的是适配器已解析好的投递目标，不再次拆分下划线。
+        目标 = 会话.session_id
+        场景 = 对象._session_scene.get(目标)
+        if 场景 in {"dm", "guild", "channel"}:
+            return "", ""
+        if "GROUP" in str(会话.message_type).upper():
+            return (目标, "group") if 场景 == "group" else ("", "")
+        return 目标, "user"
+    消息 = 对象.message_obj.raw_message
+    if 消息.name in {"GROUP_MESSAGE_CREATE", "GROUP_AT_MESSAGE_CREATE"}:
+        return 消息.group_openid, "group"
+    if 消息.name == "C2C_MESSAGE_CREATE":
+        return 消息.sender_id, "user"
+    if 消息.name == "INTERACTION_CREATE":
+        if 消息.scene == "group":
+            return 消息.group_openid, "group"
+        if 消息.scene == "c2c":
+            return 消息.user_openid, "user"
+    return "", ""
+
+
+async def _记录新版发送分段(对象: Any, 消息链: Any, 原调用: Any, *, 会话: Any = None, 流: Any = None) -> Any:
+    """以每段实际回执记账。适配器跳过投递、审核中及失败的段均无成功编号。"""
+    if not _消息接收入队:
+        return await 原调用()
+    客户端属性 = "client" if 会话 is not None else "bot"
+    本地来源 = {}
+    try:
+        客户端 = getattr(对象, 客户端属性)
+        appid = 获取QQ客户端认证AppID(客户端)
+        目标, 类型 = _新版发送目标(对象, 会话)
+        数据库键 = _群成员状态上下文()[1]
+        内容 = _链提取文本(消息链)
+        媒体, 原来源 = _链提取媒体及来源(消息链)
+        本地来源 = await _准备图床本地来源(原来源)
+    except Exception as 异常:
+        logger.debug("QQ官方分段发送资料提取失败：错误类型=%s", type(异常).__name__)
+        return await 原调用()
+
+    if (getattr(对象, 客户端属性) is not 客户端 or 获取QQ客户端认证AppID(客户端) != appid
+            or (会话 is None and getattr(对象.message_obj.raw_message, "_client", 客户端) is not 客户端)):
+        _清理图床本地来源(本地来源)
+        raise RuntimeError("QQ 官方发送客户端已变更")
+
+    # 主动发送的返回值为 None，适配器只在收到回执后调用 _extract_message_id。
+    # 按任务捕获原回执，避免读取并发收发共用的最后消息 ID。
+    作用域 = {"platform": 对象, "receipt": None}
+    令牌 = _新版发送回执.set(作用域)
+    try:
+        try:
+            结果 = await 原调用()
+        except BaseException:
+            _清理图床本地来源(本地来源)
+            raise
+    finally:
+        _新版发送回执.reset(令牌)
+
+    try:
+        回执 = 作用域["receipt"] if 会话 is not None else 结果
+        编号 = _提取发送响应消息ID(回执)
+        if (not appid or not 目标 or not 编号 or not _消息接收入队
+                or any(_读取字段(回执, 字段) not in (None, "", 0, "0") for 字段 in ("code", "err_code"))
+                or 获取QQ客户端认证AppID(客户端) != appid or getattr(对象, 客户端属性) is not 客户端
+                or _群成员状态上下文()[1] != 数据库键):
+            return 结果
+        if 流 is not None and 类型 == "user" and not 媒体:
+            # 仅普通 C2C 文本会使用增量帧。每个分段独立持有其已确认的正文。
+            片段 = 流.setdefault("_mantou_text", [])
+            片段.extend(getattr(项, "text", "") for 项 in _链消息段列表(消息链))
+            if 流.get("state") != 10:
+                return 结果
+            内容 = "".join(流.pop("_mantou_text")).strip()
+        if 内容 or 媒体:
+            记录 = 记录发送消息(
+                目标, 类型, 内容 or "（媒体消息）", appid, 消息ID=编号,
+                自身REFIDX=_提取发送响应REFIDX(回执), 发送时间=_提取发送响应时间(回执),
+                来源="bot_session" if 会话 is not None else "bot_event", 媒体=媒体,
+            )
+            if _安排图床消息归档(记录, 本地来源=本地来源):
+                本地来源 = {}
+    except Exception as 异常:
+        logger.warning("QQ官方分段发送记录失败：错误类型=%s", type(异常).__name__)
+    finally:
+        _清理图床本地来源(本地来源)
+    return 结果
+
+
+def _安装新版发送挂钩(适配器类: Any, 事件类: Any) -> bool:
+    if all(getattr(方法, "__mantou_installer__", None) is _安装新版发送挂钩 for 方法 in (
+        事件类._post_send_one, 适配器类._send_session_chunk, 适配器类._extract_message_id,
+    )):
+        return True
+    原事件 = _发送挂钩原方法(事件类._post_send_one)
+    原主动 = _发送挂钩原方法(适配器类._send_session_chunk)
+    原提取 = _发送挂钩原方法(适配器类._extract_message_id)
+    if not all(callable(方法) for 方法 in (原事件, 原主动, 原提取)):
+        return False
+
+    async def 事件发送(self, message_to_send, stream=None):
+        return await _记录新版发送分段(
+            self, message_to_send, lambda: 原事件(self, message_to_send, stream), 流=stream,
+        )
+
+    async def 主动发送(self, session, message_chain, msg_id):
+        return await _记录新版发送分段(
+            self, message_chain, lambda: 原主动(self, session, message_chain, msg_id), 会话=session,
+        )
+
+    def 提取编号(self, ret):
+        编号 = 原提取(self, ret)
+        作用域 = _新版发送回执.get()
+        if 编号 and 作用域 is not None and 作用域["platform"] is self:
+            作用域["receipt"] = ret
+        return 编号
+
+    # 热升级移除原先包在整条消息外的挂钩，每个实际发送分段只计一次。
+    for 类, 名 in ((适配器类, "send_by_session"), (事件类, "_post_send")):
+        方法 = getattr(类, 名, None)
+        if getattr(方法, "__mantou_record_after_send__", False):
+            原入口 = _发送挂钩原方法(方法)
+            if callable(原入口):
+                setattr(类, 名, 原入口)
+    for 类, 名, 新方法, 原方法 in (
+        (事件类, "_post_send_one", 事件发送, 原事件),
+        (适配器类, "_send_session_chunk", 主动发送, 原主动),
+        (适配器类, "_extract_message_id", 提取编号, 原提取),
+    ):
+        新方法.__mantou_record_after_send__ = True
+        新方法.__mantou_record_original__ = 原方法
+        新方法.__mantou_record_version__ = 5
+        新方法.__mantou_installer__ = _安装新版发送挂钩
+        setattr(类, 名, 新方法)
+    return True
+
+
 def _安装消息发送挂钩() -> bool:
     """包装平台发送入口，把机器人发送的消息写入缓存。
 
@@ -12201,6 +12384,10 @@ def _安装消息发送挂钩() -> bool:
         )
 
         适配器类 = getattr(适配器模块, "QQOfficialPlatformAdapter", None)
+        事件类 = getattr(事件模块, "QQOfficialMessageEvent", None)
+        if getattr(适配器模块, "QQOfficialClient", None) is not None:
+            _发送挂钩已安装 = _安装新版发送挂钩(适配器类, 事件类)
+            return _发送挂钩已安装
         if 适配器类 is not None:
             原发送 = getattr(适配器类, "send_by_session", None)
             新发送 = _包装发送方法(原发送)
@@ -12209,7 +12396,6 @@ def _安装消息发送挂钩() -> bool:
                 已包装 += 1
             if getattr(getattr(适配器类, "send_by_session", None), "__mantou_record_version__", 0) == 4:
                 已就绪 += 1
-        事件类 = getattr(事件模块, "QQOfficialMessageEvent", None)
         if 事件类 is not None:
             原发送 = getattr(事件类, "_post_send", None)
             新发送 = _包装事件发送(原发送)
@@ -12321,7 +12507,6 @@ def 安装消息记录(上下文: Any = None, 配置: Any = None) -> bool:
         _未读待写.安排转存()
         _裁剪成员资料缓存()
         _清理过期消息标识()
-        _修补botpy昵称()
         _安装消息事件挂钩()
         _安装消息发送挂钩()
         _启动消息数据库恢复任务()

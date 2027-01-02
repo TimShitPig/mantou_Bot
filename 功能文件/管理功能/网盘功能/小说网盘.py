@@ -4,8 +4,6 @@ import asyncio
 import secrets
 import zipfile
 
-import aiohttp
-from urllib.parse import quote
 from datetime import date, datetime
 import json
 import re
@@ -18,6 +16,8 @@ from 功能文件.管理功能.基础功能.插件运行.权限工具 import 是
 from 功能文件.管理功能.基础功能.数据存储.运行状态数据库 import 写入运行状态值, 读取运行状态值
 from 功能文件.管理功能.基础功能.数据存储 import 文件缓存
 from 功能文件.管理功能.基础功能.插件运行 import 机器人作用域
+from 功能文件.管理功能.基础功能.QQ官方 import QQ官方消息发送
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方资料通道 import Route, 事件客户端匹配, 获取QQ认证通道
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import (
     获取QQ官方异常说明, 获取QQ已受理消息说明, 提取QQ官方错误字段,
 )
@@ -711,7 +711,7 @@ def _写入小说直发压缩包(源路径: Path, 压缩路径: Path, 文件名:
 
 async def _直接发送小说文件(event: Any, 交付结果: dict[str, Any]) -> dict[str, Any]:
     """先发送原文件；官方明确拒绝后才尝试 ZIP，未知发送结果不重放。"""
-    from 功能文件.管理功能.基础功能.插件运行.权限工具 import 是QQ官方机器人
+    from 功能文件.管理功能.基础功能.插件运行.权限工具 import 是QQ官方机器人, 读取字段
     from 功能文件.管理功能.基础功能.消息管理 import 消息记录
     from 功能文件.管理功能.小说功能.功能 import 小说下载任务
 
@@ -719,25 +719,37 @@ async def _直接发送小说文件(event: Any, 交付结果: dict[str, Any]) ->
     压缩路径: Path | None = None
     压缩任务: asyncio.Task[None] | None = None
     阶段 = "init"
-    状态码 = None
-    发送诊断 = None
     try:
         if not 是QQ官方机器人(event):
             raise ValueError("unsupported_platform")
         群 = 网盘Cookie.获取网盘群标识(event)
-        appid = 机器人作用域.获取事件机器人AppID(event)
-        http = getattr(getattr(getattr(event, "bot", None), "api", None), "_http", None)
+        机器人 = getattr(event, "bot", None)
+        消息对象 = getattr(event, "message_obj", None)
+        消息ID = str(读取字段(消息对象, "message_id") or "")
+        数据库键 = 消息记录._实时消息数据库键()
+        appid = 机器人作用域.获取QQ客户端认证AppID(机器人)
+        http = 获取QQ认证通道(机器人)
+        令牌 = getattr(http, "_token", None)
+
         def 身份有效() -> bool:
-            return bool(群 and appid and http is not None
-                        and str(getattr(getattr(http, "_token", None), "app_id", "")) == appid
-                        and 机器人作用域.获取当前机器人AppID() == appid)
-        if not 身份有效() or not callable(getattr(event, "upload_group_and_c2c_media", None)):
-            raise ValueError("identity_or_uploader_missing")
+            return (
+                令牌 is not None and 事件客户端匹配(event, 机器人)
+                and getattr(event, "message_obj", None) is 消息对象
+                and str(读取字段(消息对象, "message_id") or "") == 消息ID
+                and 读取字段(读取字段(消息对象, "raw_message"), "group_openid") in (None, "", 群)
+                and 消息记录._实时消息数据库键() == 数据库键
+                and 网盘Cookie.获取网盘群标识(event) == 群
+                and 获取QQ认证通道(机器人) is http and http._token is 令牌
+                and str(令牌.app_id) == appid == 机器人作用域.获取当前机器人AppID()
+            )
+
+        if not appid or not re.fullmatch(r"[A-Za-z0-9_-]{5,128}", 群) or not 身份有效():
+            raise ValueError("identity_missing")
+        路由 = Route("POST", "/v2/groups/{group_openid}/messages", group_openid=群)
         原文件名 = Path(交付结果["filename"]).name
         for 使用压缩包 in (False, True):
             文件名 = str(Path(原文件名).with_suffix(".zip")) if 使用压缩包 else 原文件名
             发送路径 = 路径
-            状态码 = 发送诊断 = None
             if 使用压缩包:
                 阶段 = "archive"
                 压缩路径 = 文件缓存.创建临时缓存文件("mantou-novel-", ".zip")
@@ -750,75 +762,67 @@ async def _直接发送小说文件(event: Any, 交付结果: dict[str, Any]) ->
                 发送路径 = 压缩路径
             大小 = (await asyncio.to_thread(发送路径.stat)).st_size
             阶段 = "upload"
-            媒体 = await event.upload_group_and_c2c_media(
-                str(发送路径.absolute()), 4, file_name=文件名, group_openid=群,
-            )
-            if not isinstance(媒体, dict) or not isinstance(媒体.get("file_info"), str) or not 媒体["file_info"]:
-                raise ValueError("upload_unconfirmed")
-            await http.check_session()
             if not 身份有效():
                 raise ValueError("identity_changed")
-            消息体 = {"msg_type": 7, "media": {"file_info": 媒体["file_info"]},
-                   "msg_seq": secrets.randbelow(10000) + 1}
-            消息ID = str(getattr(getattr(event, "message_obj", None), "message_id", "") or "")
+            文件引用 = await 消息记录._上传媒体(
+                http, 群, "group", 文件路径=str(发送路径.absolute()), 文件类型=4, 文件名=文件名,
+                校验身份=身份有效,
+            )
+            if not isinstance(文件引用, str) or not 文件引用.strip():
+                raise ValueError("upload_unconfirmed")
+            if not 身份有效():
+                raise ValueError("identity_changed")
+            消息体 = {"msg_type": 7, "media": {"file_info": 文件引用}, "msg_seq": secrets.randbelow(10000) + 1}
             if 消息ID:
                 消息体["msg_id"] = 消息ID
             阶段 = "send"
-            # 网络异常或未知结果也不自动重放已经提交的文件消息。
             小说下载任务.标记当前小说文件已提交()
-            主机 = "sandbox.api.sgroup.qq.com" if getattr(http, "is_sandbox", False) else "api.bot.qq.com"
-            async with http._session.post(
-                f"https://{主机}/v2/groups/{quote(群, safe='')}/messages",
-                json=消息体, headers=dict(getattr(http, "_headers", {}) or {}),
-                allow_redirects=False, timeout=aiohttp.ClientTimeout(total=60),
-            ) as 响应:
-                状态码 = 响应.status
-                数据 = bytearray()
-                async for 块 in 响应.content.iter_chunked(16384):
-                    数据.extend(块)
-                    if len(数据) > 65536:
-                        raise ValueError("response_too_large")
-                返回 = json.loads(数据)
-                if not isinstance(返回, dict):
-                    raise ValueError("invalid_response")
-                码字段 = [返回[键] for 键 in ("code", "err_code") if 键 in 返回]
-                业务码 = next((int(值) for 值 in 码字段 if type(值) in (int, str)
-                            and re.fullmatch(r"-?[0-9]{1,12}", str(值))), None)
-                码有效 = all(type(值) in (int, str) and 值 in (0, "0") for 值 in 码字段)
-                if not 200 <= 状态码 < 300 or not 码有效 or not isinstance(返回.get("id"), str) or not 返回["id"]:
-                    # 诊断保留两种错误码，是否改发 ZIP 仍用原有的明确拒绝条件。
-                    发送诊断 = 提取QQ官方错误字段(返回)
-                    发送诊断["http_status"] = 状态码
-                    已受理 = 获取QQ已受理消息说明(发送诊断)
-                    if 已受理:
-                        logger.info(
-                            "小说文件发送待确认，停止补发：http_status=%s, code=%s, err_code=%s, reason=%s",
-                            状态码, 发送诊断["code"], 发送诊断["err_code"], 已受理,
-                        )
-                        return {"sent": False, "fallback_text": "", "error": "文件发送结果待确认，请先查看群消息"}
-                    if not 使用压缩包 and not 200 <= 状态码 < 300 and 状态码 not in (401, 403, 429) and 业务码 not in (None, 0) and not 返回.get("id"):
-                        logger.warning(
-                            "小说原文件发送被拒绝，尝试压缩包：http_status=%s, code=%s, err_code=%s, reason=%s",
-                            状态码, 发送诊断["code"], 发送诊断["err_code"],
-                            获取QQ官方异常说明(发送诊断, "group_messages"),
-                        )
-                        continue
-                    raise ValueError("send_unconfirmed")
+            try:
+                返回 = await QQ官方消息发送.单次提交QQ消息(http, 路由, 消息体, appid, 校验身份=身份有效)
+            except QQ官方消息发送.QQ消息发送错误 as 异常:
+                诊断 = 提取QQ官方错误字段(异常)
+                已受理 = 获取QQ已受理消息说明(诊断)
+                if 已受理:
+                    logger.info(
+                        "小说文件发送待确认，停止补发：http_status=%s, code=%s, err_code=%s, reason=%s",
+                        异常.status, 异常.code, 异常.err_code, 已受理,
+                    )
+                    return {"sent": False, "fallback_text": "", "error": "文件发送结果待确认，请先查看群消息"}
+                # 只在原 TXT 得到完整、明确的拒绝后改发一次。认证、权限、限流和未知结果均停止。
+                业务码 = 异常.code if 异常.code is not None else 异常.err_code
+                if (使用压缩包 or 异常.reason != "http_error" or not 400 <= (异常.status or 0) < 500
+                        or 异常.status in (401, 403, 408, 429) or not 业务码
+                        or {异常.code, 异常.err_code} & {11253, 40012010, 40034133, 40034136}
+                        or QQ官方消息发送.QQ消息错误分类(异常) not in {"request_failed", "content_violation", "message_too_long"}):
+                    raise
+                logger.warning(
+                    "小说原文件发送被拒绝，尝试压缩包：http_status=%s, code=%s, err_code=%s, reason=%s",
+                    异常.status, 异常.code, 异常.err_code, 获取QQ官方异常说明(诊断, "group_messages"),
+                )
+                continue
             break
         # 确认先于记账；记账异常不能使文件再次发送。
         小说下载任务.标记当前小说完成通知()
         try:
-            消息记录.记录发送消息(群, "group", "[文件] " + 文件名, appid,
-                消息ID=返回["id"], 来源="bot_novel_file",
-                媒体={"type": "文件", "src": "", "name": 文件名,
-                    "size": 大小, "content_type": "application/zip" if 使用压缩包 else "text/plain"})
+            if 消息记录._实时消息数据库键() != 数据库键:
+                return {"sent": True, "fallback_text": "", "error": ""}
+            媒体 = {"type": "文件", "src": "", "name": 文件名, "size": 大小,
+                  "content_type": "application/zip" if 使用压缩包 else "text/plain"}
+            记录 = 消息记录.记录发送消息(
+                群, "group", "[文件] " + 文件名, appid, 消息ID=返回["id"], 来源="bot_novel_file",
+                自身REFIDX=消息记录._提取发送响应REFIDX(返回), 媒体=媒体,
+            )
+            if 记录:
+                本地来源 = await 消息记录._准备图床本地来源({0: {**媒体, "path": str(发送路径)}})
+                if 消息记录._实时消息数据库键() == 数据库键:
+                    消息记录._安排图床消息归档(记录, 本地来源=本地来源)
+                else:
+                    消息记录._清理图床本地来源(本地来源)
         except Exception as 异常:
             logger.warning("小说文件发送记账失败：error_type=%s", type(异常).__name__)
         return {"sent": True, "fallback_text": "", "error": ""}
     except Exception as 异常:
-        错误字段 = 发送诊断 or 提取QQ官方错误字段(异常)
-        if 状态码 is not None:
-            错误字段["http_status"] = 状态码
+        错误字段 = 提取QQ官方错误字段(异常)
         logger.warning(
             "小说文件直发失败：stage=%s, http_status=%s, code=%s, err_code=%s, error_type=%s, reason=%s",
             阶段, 错误字段["http_status"], 错误字段["code"], 错误字段["err_code"], type(异常).__name__,

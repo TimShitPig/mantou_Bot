@@ -8,7 +8,7 @@ import math
 import random
 import re
 import time
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -134,24 +134,32 @@ async def QQ退避等待(次数: int) -> None:
     await asyncio.sleep(2 ** 次数 + random.uniform(0, 0.4))
 
 
-async def 提交QQ消息(http: Any, route: Any, payload: dict[str, Any], appid: str) -> dict[str, Any]:
+async def 提交QQ消息(
+    http: Any, route: Any, payload: dict[str, Any], appid: str, *, 校验身份: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
     """只对有去重键且收到官方明确错误的被动回复做有限恢复。"""
     if (not isinstance(payload.get("msg_id"), str) or not payload["msg_id"].strip()
             or payload.get("event_id") or type(payload.get("msg_seq")) is not int or payload["msg_seq"] <= 0):
-        return await _提交一次(http, route, payload, appid)
+        return await 单次提交QQ消息(http, route, payload, appid, 校验身份=校验身份)
     async with asyncio.timeout(QQ调用时限(http)):
-        return await _提交被动回复(http, route, copy.deepcopy(payload), appid)
+        return await _提交被动回复(http, route, copy.deepcopy(payload), appid, 校验身份)
 
 
-async def _提交被动回复(http: Any, route: Any, 消息: dict[str, Any], appid: str) -> dict[str, Any]:
+async def _提交被动回复(
+    http: Any, route: Any, 消息: dict[str, Any], appid: str, 校验身份: Callable[[], bool] | None,
+) -> dict[str, Any]:
     句柄 = QQ官方频率限制.当前限流句柄()
     令牌 = getattr(http, "_token", None)
-    if 令牌 is None or str(getattr(令牌, "app_id", "")) != appid:
+    if (令牌 is None or str(getattr(令牌, "app_id", "")) != appid
+            or (校验身份 is not None and not 校验身份())):
         raise QQ消息发送错误(reason="auth_mismatch")
     沙盒 = bool(getattr(http, "is_sandbox", False))
     route.is_sandbox = 沙盒
     目标 = getattr(route, "url", None)
     状态 = 获取QQ认证状态(http)
+    # 新客户端可能尚未发起过任何请求，首次提交前先取得实际使用的认证代次。
+    if not getattr(令牌, "access_token", None):
+        await http.check_session()
     已续期 = False
     退避次数 = 0
     while True:
@@ -160,7 +168,9 @@ async def _提交被动回复(http: Any, route: Any, 消息: dict[str, Any], app
             raise QQ消息发送错误(reason="auth_mismatch")
         旧值, 旧代次 = getattr(令牌, "access_token", None), 状态["generation"]
         try:
-            return await _提交一次(http, route, 消息, appid, 绑定=(令牌, 目标, 沙盒, 句柄))
+            return await 单次提交QQ消息(
+                http, route, 消息, appid, 绑定=(令牌, 目标, 沙盒, 句柄), 校验身份=校验身份,
+            )
         except QQ消息发送错误 as 异常:
             if 异常.reason not in {"http_error", "business_error"}:
                 raise
@@ -174,6 +184,7 @@ async def _提交被动回复(http: Any, route: Any, 消息: dict[str, Any], app
             async with 状态["lock"]:
                 if (令牌 is not http._token or str(令牌.app_id) != appid
                         or not QQ官方频率限制.限流句柄有效(句柄)
+                        or (校验身份 is not None and not 校验身份())
                         or 状态["failed_until"] > time.monotonic()):
                     raise
                 仍是原凭证 = 旧代次 == 状态["generation"] and 旧值 == 令牌.access_token
@@ -194,51 +205,89 @@ async def _提交被动回复(http: Any, route: Any, 消息: dict[str, Any], app
                     状态["generation"] += 1
 
 
-async def _提交一次(http: Any, route: Any, payload: dict[str, Any], appid: str, *, 绑定: tuple | None = None) -> dict[str, Any]:
+async def 单次提交QQ消息(
+    http: Any, route: Any, payload: dict[str, Any], appid: str, *,
+    绑定: tuple | None = None, 校验身份: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
     if (getattr(route, "method", "") != "POST" or getattr(route, "path", "") not in {
         "/v2/groups/{group_openid}/messages", "/v2/users/{openid}/messages"
     }):
         raise QQ消息发送错误(reason="invalid_route")
     if payload.get("msg_id") and payload.get("event_id"):
         raise QQ消息发送错误(reason="invalid_reply")
-    if str(getattr(getattr(http, "_token", None), "app_id", "")) != appid:
+    结果, 状态 = await _认证提交(http, route, payload, appid, "messages", 绑定, 校验身份)
+    消息ID = 结果.get("id")
+    if not isinstance(消息ID, str) or not 消息ID.strip() or len(消息ID) > 512:
+        raise QQ消息发送错误(状态, reason="invalid_response")
+    return 结果
+
+
+async def 单次上传QQ媒体(
+    http: Any, route: Any, payload: dict[str, Any], *, 校验身份: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """上传、分片确认和合并只提交一次，兼容原生与 data 包装的回执。"""
+    端点 = route.path.rsplit("/", 1)[-1]
+    if (route.method != "POST" or 端点 not in {"files", "upload_prepare", "upload_part_finish"}
+            or payload.get("srv_send_msg", False) is not False):
+        raise QQ消息发送错误(reason="invalid_route")
+    appid = str(getattr(getattr(http, "_token", None), "app_id", ""))
+    结果, 状态 = await _认证提交(http, route, payload, appid, 端点, None, 校验身份)
+    if 端点 != "upload_part_finish" and "data" in 结果:
+        结果 = _校验业务响应(结果["data"], 状态)
+    if 端点 == "files":
+        文件信息 = 结果.get("file_info")
+        if not isinstance(文件信息, str) or not 文件信息.strip():
+            raise QQ消息发送错误(状态, reason="invalid_response")
+    return 结果
+
+
+async def _认证提交(
+    http: Any, route: Any, payload: dict[str, Any], appid: str, 端点: str,
+    绑定: tuple | None, 校验身份: Callable[[], bool] | None,
+) -> tuple[dict[str, Any], int]:
+    原令牌 = getattr(http, "_token", None)
+    if (str(getattr(原令牌, "app_id", "")) != appid or not re.fullmatch(r"[0-9]{4,32}", appid)
+            or (校验身份 is not None and not 校验身份())):
         raise QQ消息发送错误(reason="auth_mismatch")
-    route.is_sandbox = bool(getattr(http, "is_sandbox", False))
-    地址 = urlsplit(route.url)
-    if (地址.scheme != "https" or 地址.netloc not in {
-        "api.sgroup.qq.com", "sandbox.api.sgroup.qq.com", "api.bot.qq.com"
-    } or 地址.query or 地址.fragment or not re.fullmatch(
-        r"/v2/(?:groups|users)/[A-Za-z0-9_-]{5,128}/messages", 地址.path
+    沙盒 = route.is_sandbox = bool(getattr(http, "is_sandbox", False))
+    目标 = route.url
+    地址 = urlsplit(目标)
+    允许主机 = {"sandbox.api.sgroup.qq.com"} if 沙盒 else {"api.sgroup.qq.com", "api.bot.qq.com"}
+    if (地址.scheme != "https" or 地址.netloc not in 允许主机
+            or 地址.query or 地址.fragment or not re.fullmatch(
+        r"/v2/(?:groups|users)/[A-Za-z0-9_-]{5,128}/" + 端点, 地址.path
     )):
         raise QQ消息发送错误(reason="invalid_route")
+    句柄 = QQ官方频率限制.当前限流句柄()
     await http.check_session()
     令牌 = getattr(http, "_token", None)
     会话 = getattr(http, "_session", None)
     请求头 = dict(getattr(http, "_headers", None) or {})
     访问令牌 = getattr(令牌, "access_token", None)
-    if (not re.fullmatch(r"[0-9]{4,32}", appid)
+    if (原令牌 is not 令牌 or route.url != 目标 or bool(getattr(http, "is_sandbox", False)) != 沙盒
+        or not QQ官方频率限制.限流句柄有效(句柄) or (校验身份 is not None and not 校验身份())
         or str(getattr(令牌, "app_id", "")) != appid
         or str(请求头.get("X-Union-Appid", "")) != appid
         or not isinstance(访问令牌, str) or not 访问令牌
         or 请求头.get("Authorization") != "QQBot " + 访问令牌
         or 会话 is None or getattr(会话, "closed", True)):
         raise QQ消息发送错误(reason="auth_mismatch")
-    if 绑定 is not None:
-        原令牌, 目标, 沙盒, 句柄 = 绑定
-        if (原令牌 is not 令牌 or route.url != 目标 or bool(getattr(http, "is_sandbox", False)) != 沙盒
-                or not QQ官方频率限制.限流句柄有效(句柄)):
-            raise QQ消息发送错误(reason="auth_mismatch")
+    if 绑定 is not None and (绑定[0] is not 令牌 or 绑定[1] != 目标 or 绑定[2] != 沙盒 or 绑定[3] is not 句柄):
+        raise QQ消息发送错误(reason="auth_mismatch")
     async with 会话.request(
-        method="POST", url=route.url, json=payload, headers=请求头,
+        method="POST", url=目标, json=payload, headers=请求头,
         timeout=aiohttp.ClientTimeout(total=QQ调用时限(http)), allow_redirects=False,
     ) as 响应:
         状态 = 响应.status
+        上限 = _响应字节上限
+        if 端点 == "upload_prepare" and 200 <= 状态 < 300:
+            上限 = 2 * 1024 * 1024
 
         async def 读取() -> bytes:
             内容 = bytearray()
             async for 块 in 响应.content.iter_chunked(4096):
                 内容.extend(块)
-                if len(内容) > _响应字节上限:
+                if len(内容) > 上限:
                     raise QQ消息发送错误(状态, reason="response_too_large")
             return bytes(内容)
 
@@ -252,25 +301,10 @@ async def _提交一次(http: Any, route: Any, payload: dict[str, Any], appid: s
             结果 = json.loads(内容)
         except (ValueError, UnicodeError, RecursionError):
             raise QQ消息发送错误(状态, reason="invalid_json") from None
-        return _校验发送回执(结果, 状态)
+        return _校验业务响应(结果, 状态), 状态
 
 
-async def 提交新版QQ消息(api: Any, 目标: str, 群聊: bool, 消息体: dict[str, Any]) -> dict[str, Any]:
-    """AstrBot 4.31 的插件 API 由 qqbot 管理认证和请求，提交后只核验回执。"""
-    from qqbot.errors import APIError
-
-    try:
-        if 群聊:
-            结果 = await api.post_group_message(group_openid=目标, **消息体)
-        else:
-            结果 = await api.post_c2c_message(openid=目标, **消息体)
-    except APIError as 异常:
-        原因 = "business_error" if 200 <= 异常.status < 300 else "http_error"
-        raise QQ消息发送错误(异常.status, 异常.code, reason=原因) from None
-    return _校验发送回执(结果, 200)
-
-
-def _校验发送回执(结果: Any, 状态: int) -> dict[str, Any]:
+def _校验业务响应(结果: Any, 状态: int) -> dict[str, Any]:
     if not isinstance(结果, dict):
         raise QQ消息发送错误(状态, reason="invalid_response")
     错误 = QQ消息发送错误(状态, 结果.get("code"), 结果.get("err_code"))
@@ -293,7 +327,4 @@ def _校验发送回执(结果: Any, 状态: int) -> dict[str, Any]:
         if 数字码 is None or 数字码 == "0":
             raise QQ消息发送错误(状态, reason="invalid_response")
         raise QQ消息发送错误(状态, 错误.code, 错误.err_code, reason="business_error")
-    消息ID = 结果.get("id")
-    if not isinstance(消息ID, str) or not 消息ID.strip() or len(消息ID) > 512:
-        raise QQ消息发送错误(状态, reason="invalid_response")
     return 结果

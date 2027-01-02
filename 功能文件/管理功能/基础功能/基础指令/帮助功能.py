@@ -17,8 +17,9 @@ from 功能文件.管理功能.基础功能.插件运行.权限工具 import (
 
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import 获取QQ官方异常说明
 
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方资料通道 import Route, 事件客户端匹配, 获取QQ认证通道
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方消息发送 import (
-    提交QQ消息, 提交新版QQ消息, 提取QQ消息错误字段, QQ消息错误分类, 被动回复已过期,
+    提交QQ消息, 提取QQ消息错误字段, QQ消息错误分类, 被动回复已过期,
 )
 
 
@@ -1147,15 +1148,17 @@ async def 发送Markdown键盘消息(
             记录展示文本 = 构造QQ官方提及Markdown(event, 记录展示文本)
     bot = getattr(event, "bot", None)
     api = getattr(bot, "api", None) if bot else None
-    _http = getattr(api, "_http", None) if api else None
-    新版客户端 = _http is None and bot is not None and getattr(api, "_client", None) is bot
-    身份来源 = bot if 新版客户端 else getattr(_http, "_token", None)
+    _http = 获取QQ认证通道(bot)
+    身份来源 = getattr(_http, "_token", None)
     发送AppID = str(getattr(身份来源, "app_id", "") or "")
     if not re.fullmatch(r"[0-9]{4,32}", 发送AppID):
         logger.warning("QQ官方Markdown发送失败：stage=init, reason=identity_missing")
         return False
 
     消息对象 = getattr(event, "message_obj", None)
+    if not 事件客户端匹配(event, bot):
+        return False
+    原消息编号 = 读取字段(消息对象, "message_id")
     if 被动事件ID is None and 读取字段(消息对象, "mantou_help_callback") is True:
         # 由交互桥保存的外层网关事件编号；按钮 interaction.id 不是消息编号。
         被动事件ID = 读取字段(消息对象, "mantou_callback_event_id")
@@ -1198,6 +1201,7 @@ async def 发送Markdown键盘消息(
     try:
         from 功能文件.管理功能.基础功能.消息管理.消息记录 import (
             主动消息是否允许,
+            _实时消息数据库键,
             查询群主动消息权限,
             记录主动消息权限,
             主动消息无权限,
@@ -1207,6 +1211,8 @@ async def 发送Markdown键盘消息(
         查询群主动消息权限 = None
         记录主动消息权限 = lambda *args, **kwargs: None
         主动消息无权限 = lambda *args, **kwargs: False
+        _实时消息数据库键 = lambda: ""
+    数据库键 = _实时消息数据库键()
     目标会话 = str(群openid or 用户openid or "").strip()
     目标类型 = "group" if 群openid else "user"
     # msg_id 回复用户消息，event_id 响应官方支持的事件；两者都缺失才是主动推送。
@@ -1240,30 +1246,23 @@ async def 发送Markdown键盘消息(
     elif 消息ID and not 主动发送:
         消息体["msg_id"] = 消息ID
 
-    if not 新版客户端:
-        try:
-            from botpy.http import Route
-        except ImportError:
-            logger.warning("QQ官方Markdown发送失败：stage=init, reason=dependency_missing")
-            return False
-        if 群openid:
-            route = Route("POST", "/v2/groups/{group_openid}/messages", group_openid=群openid)
-        else:
-            route = Route("POST", "/v2/users/{openid}/messages", openid=用户openid)
+    if 群openid:
+        route = Route("POST", "/v2/groups/{group_openid}/messages", group_openid=目标会话)
+    else:
+        route = Route("POST", "/v2/users/{openid}/messages", openid=目标会话)
+
+    def 身份有效() -> bool:
+        return (
+            事件客户端匹配(event, bot) and getattr(bot, "api", None) is api
+            and getattr(event, "message_obj", None) is 消息对象
+            and 读取字段(消息对象, "message_id") == 原消息编号 and _实时消息数据库键() == 数据库键
+            and 获取QQ认证通道(bot) is _http and _http._token is 身份来源
+            and str(身份来源.app_id) == 发送AppID and 获取群openid同步(event) == 群openid
+            and 获取用户openid同步(event) == 用户openid
+        )
 
     async def 提交消息(内容: dict[str, Any]) -> dict[str, Any]:
-        if (getattr(event, "bot", None) is not bot or getattr(bot, "api", None) is not api
-                or str(getattr(身份来源, "app_id", "")) != 发送AppID
-                or 获取群openid同步(event) != 群openid
-                or (not 群openid and 获取用户openid同步(event) != 用户openid)):
-            raise RuntimeError("QQ官方发送身份或会话已变化")
-        if 新版客户端:
-            if getattr(api, "_client", None) is not bot:
-                raise RuntimeError("QQ官方认证客户端已变化")
-            return await 提交新版QQ消息(api, 目标会话, bool(群openid), 内容)
-        if getattr(api, "_http", None) is not _http or _http._token is not 身份来源:
-            raise RuntimeError("QQ官方认证通道已变化")
-        return await 提交QQ消息(_http, route, 内容, 发送AppID)
+        return await 提交QQ消息(_http, route, 内容, 发送AppID, 校验身份=身份有效)
 
     回复模式 = "event" if 被动事件ID is not None else "proactive" if 实际主动发送 else "message"
     记录文本 = md文本 if 记录展示文本 is None else 记录展示文本
@@ -1274,6 +1273,8 @@ async def 发送Markdown键盘消息(
                 目标类型,
             )
         发送结果 = await 提交消息(消息体)
+        if not 身份有效():
+            return True
         if 实际主动发送 and 目标会话:
             记录主动消息权限(目标会话, 目标类型, True, 发送AppID)
         响应消息ID = _提取发送响应消息ID(发送结果)
@@ -1288,9 +1289,11 @@ async def 发送Markdown键盘消息(
         )
         return True
     except Exception as e:
-        if 实际主动发送 and 目标会话 and 主动消息无权限(e):
+        if 实际主动发送 and 目标会话 and 身份有效() and 主动消息无权限(e):
             记录主动消息权限(目标会话, 目标类型, False, 发送AppID)
         分类 = QQ消息错误分类(e)
+        if not 身份有效():
+            return False
         if 分类 == "message_too_long":
             logger.info(
                 "QQ官方Markdown长度超限：code=40054007, type=%s, chars=%s, utf8_bytes=%s, reply_mode=%s, target_type=%s",
@@ -1309,6 +1312,8 @@ async def 发送Markdown键盘消息(
                         分段消息体.pop("keyboard", None)
                     try:
                         分段结果 = await 提交消息(分段消息体)
+                        if not 身份有效():
+                            return 序号 == 2
                     except Exception as 分段异常:
                         _记录QQ官方Markdown发送失败(
                             分段异常, f"length_part_{序号}", 回复模式=回复模式, 目标类型=目标类型,
@@ -1335,6 +1340,8 @@ async def 发送Markdown键盘消息(
                 消息体 = 降级消息体
                 try:
                     降级结果 = await 提交消息(降级消息体)
+                    if not 身份有效():
+                        return True
                     if 实际主动发送 and 目标会话:
                         记录主动消息权限(目标会话, 目标类型, True, 发送AppID)
                     _记录MD键盘发送(
@@ -1387,6 +1394,8 @@ async def 发送Markdown键盘消息(
                 )
         try:
             主动发送结果 = await 提交消息(主动消息体)
+            if not 身份有效():
+                return True
             if 目标会话:
                 记录主动消息权限(目标会话, 目标类型, True, 发送AppID)
             _记录MD键盘发送(
@@ -1400,7 +1409,7 @@ async def 发送Markdown键盘消息(
             )
             return True
         except Exception as 主动异常:
-            if 目标会话 and 主动消息无权限(主动异常):
+            if 目标会话 and 身份有效() and 主动消息无权限(主动异常):
                 记录主动消息权限(目标会话, 目标类型, False, 发送AppID)
             _记录QQ官方Markdown发送失败(主动异常, "http_send_retry", 回复模式="proactive", 目标类型=目标类型)
             return False

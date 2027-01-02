@@ -7,13 +7,12 @@ import math
 import re
 import time
 from datetime import datetime
-from types import SimpleNamespace
 
 import aiohttp
 from astrbot.api import logger
 from 功能文件.管理功能.基础功能.消息管理 import 消息记录
 from 功能文件.管理功能.基础功能.消息管理.消息工具 import 是本地系统消息
-from 功能文件.管理功能.基础功能.QQ官方.QQ官方资料通道 import 群资料路由
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方资料通道 import 事件客户端匹配, Route, 群资料路由, 获取QQ认证通道
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方频率限制 import QQ官方限流错误
 from 功能文件.管理功能.群聊功能 import 群管功能
 
@@ -74,27 +73,24 @@ def _检查群作用域(chat_id, appid):
     return None
 
 
-def _通道(chat_id, appid, 上下文=None, *, 仅资料=False):
+def _通道(chat_id, appid, 上下文=None):
     错误 = _检查群作用域(chat_id, appid)
     if 错误:
         return None, 错误
     平台 = 消息记录.获取QQ官方平台(上下文=上下文, appid=appid)
     if 平台 is None or not 消息记录._是QQ官方平台(平台):
         return None, _错误("platform_missing", "QQ 官方机器人尚未就绪")
-    if 仅资料:
-        http = 消息记录._可用群资料通道表(上下文).get(appid)
-    else:
-        通道 = 消息记录.获取HTTP通道(平台)
-        http = 通道[1] if 通道 is not None else None
+    http = 消息记录._可用群资料通道表(上下文).get(appid)
     if http is None:
         return None, _错误("http_missing", "QQ 官方机器人尚未就绪")
-    # 获取QQ官方平台旧版有首平台回退，认证 Token 的 AppID 必须精确匹配。
+    # 同一个 AppID 可能有多条平台配置，不能混用两个实例的会话和客户端。
+    bot = _取字段(平台, "client")
     token = getattr(http, "_token", None)
-    if str(getattr(token, "app_id", "")) != appid:
+    if str(getattr(token, "app_id", "")) != appid or 获取QQ认证通道(bot) is not http:
         return None, _错误("appid_mismatch", "群聊与机器人不匹配", 400)
     if getattr(http, "is_sandbox", False):
         return None, _错误("sandbox", "请使用正式环境的 QQ 官方机器人")
-    return (appid, http), None
+    return (appid, http, bot), None
 
 
 def _事件通道(event):
@@ -105,13 +101,16 @@ def _事件通道(event):
     if not _标识有效(chat_id):
         return None, _错误("invalid_scope", "群标识无效", 400)
     消息对象 = getattr(event, "message_obj", None)
-    for 对象 in (event, 消息对象):
+    原始消息 = _取字段(消息对象, "raw_message")
+    for 对象 in (event, 消息对象, 原始消息, _取字段(原始消息, "raw_data")):
         for 字段 in ("group_openid", "group_id"):
             标识 = _取字段(对象, 字段)
             if isinstance(标识, str) and 标识 and 标识 != chat_id:
                 return None, _错误("invalid_scope", "群聊目标不匹配", 400)
     bot = getattr(event, "bot", None)
-    http = getattr(getattr(bot, "api", None), "_http", None)
+    if not 事件客户端匹配(event, bot):
+        return None, _错误("scope_mismatch", "群聊与机器人身份不匹配", 409)
+    http = 获取QQ认证通道(bot)
     if http is None:
         return None, _错误("http_missing", "QQ 官方机器人尚未就绪")
     appid = str(getattr(getattr(http, "_token", None), "app_id", ""))
@@ -193,7 +192,6 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
             数据 = await 消息记录._请求群资料GET(http, 路由, 请求实现=读取公告, 校验通道=校验授权)
             return {"ok": True, "data": 数据}
         if stage == "member" and method == "GET":
-            from botpy.http import Route
             成员标识 = path.rsplit("/", 1)[-1]
             if path != "/v2/groups/%s/members/%s" % (chat_id, 成员标识) or not _标识有效(成员标识):
                 return _错误("invalid_member", "成员参数无效", 400)
@@ -219,7 +217,7 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
             参数["params"] = params
         if body is not None:
             参数["json"] = body
-        if 审批操作 and method != "GET" and (校验授权 is None or not 校验授权()):
+        if 审批操作 and (校验授权 is None or not 校验授权()):
             return _错误("scope_mismatch", "群聊或机器人身份已变更，请重新打开设置", 403)
         请求已提交 = True
         async with http._session.request(method, "https://api.bot.qq.com" + path, **参数) as 响应:
@@ -227,6 +225,8 @@ async def _请求(chat_id, appid, http, stage, method, path, *, params=None, bod
             if 审批操作 and 状态 == 429:
                 return _受控失败(chat_id, appid, stage, 状态)
             数据 = await 响应.json(content_type=None)
+        if 审批操作 and method == "GET" and not 校验授权():
+            return _错误("stale_read", "机器人连接已变更，请刷新重试", 409)
         if not isinstance(数据, dict):
             结果 = _受控失败(chat_id, appid, stage, 状态, error_type="invalid_response")
             if 审批操作 and method != "GET" and 200 <= 状态 < 300:
@@ -345,10 +345,10 @@ def _清缓存(appid, chat_id):
 async def _分页读取(chat_id, appid, stage, path, 字段, cursor, limit, force, 上下文):
     if not _游标有效(cursor) or type(force) is not bool:
         return _错误("invalid_page", "分页参数无效", 400)
-    通道, 错误 = _通道(chat_id, appid, 上下文, 仅资料=stage == "announces")
+    通道, 错误 = _通道(chat_id, appid, 上下文)
     if 错误:
         return 错误
-    appid, http = 通道
+    appid, http, _ = 通道
     key = (appid, chat_id, stage, cursor, limit)
 
     def 通道仍有效():
@@ -447,14 +447,14 @@ def _审批未确认():
     return _错误("approval_unconfirmed", "审批操作结果未确认，请刷新策略后核对", 502)
 
 
-async def _读取群审批策略(chat_id, appid, http):
+async def _读取群审批策略(chat_id, appid, http, 校验授权):
     # 官方返回整个机器人的策略。只投影本群匹配的展示字段，未知群号不作关联。
     策略列表, 已见标识, 已见游标 = [], set(), set()
     游标 = ""
     while True:
         已见游标.add(游标)
         结果 = await _请求(chat_id, appid, http, "group_approval_list", "GET", _审批路径,
-                       params={"limit": 50, **({"cursor": 游标} if 游标 else {})})
+                       params={"limit": 50, **({"cursor": 游标} if 游标 else {})}, 校验授权=校验授权)
         if not 结果["ok"]:
             return 结果
         数据 = 结果["data"]
@@ -491,7 +491,10 @@ async def 获取群审批策略(chat_id, appid="", 上下文=None):
     通道, 错误 = _通道(chat_id, appid, 上下文)
     if 错误:
         return 错误
-    return await _读取群审批策略(chat_id, appid, 通道[1])
+    http = 通道[1]
+    return await _读取群审批策略(
+        chat_id, appid, http, lambda: 消息记录._可用群资料通道表(上下文).get(appid) is http,
+    )
 
 
 async def 写入群审批策略(chat_id, appid="", *, 操作, 参数, 校验授权, 上下文=None):
@@ -521,18 +524,21 @@ async def 写入群审批策略(chat_id, appid="", *, 操作, 参数, 校验授�
     if 错误:
         return 错误
     http = 通道[1]
+
+    def 授权仍有效():
+        当前, _ = _通道(chat_id, appid, 上下文)
+        return 当前 is not None and 当前[1] is http and 校验授权()
+
     async with _群写入锁.setdefault((appid, chat_id), asyncio.Lock()):
+        if not 授权仍有效():
+            return _错误("scope_mismatch", "群聊或机器人身份已变更，请重新打开设置", 403)
         if 操作 != "create":
             # 写入接口只接收策略 ID，不接受群范围，须重新从官方列表确认归属。
-            读取 = await _读取群审批策略(chat_id, appid, http)
+            读取 = await _读取群审批策略(chat_id, appid, http, 授权仍有效)
             if not 读取["ok"]:
                 return 读取
             if not any(x["strategy_id"] == 标识 and x["editable"] for x in 读取["strategies"]):
                 return _错误("approval_readonly", "策略已变更或不属于本群独占策略，请刷新后核对", 409)
-
-        def 授权仍有效():
-            当前, _ = _通道(chat_id, appid, 上下文)
-            return 当前 is not None and 当前[1] is http and 校验授权()
 
         结果 = await _请求(chat_id, appid, http, "group_approval_" + 操作, 方法, 路径,
                        body=请求体, 校验授权=授权仍有效)
@@ -568,7 +574,7 @@ async def 获取群成员信息(chat_id, appid="", member_openid="", force=False
     通道, 错误 = _通道(chat_id, appid, 上下文)
     if 错误:
         return 错误
-    appid, http = 通道
+    appid, http, _ = 通道
     key = (appid, chat_id, "member", member_openid, 0)
     async with _读取锁.setdefault(key, asyncio.Lock()):
         缓存 = _读取缓存.get(key)
@@ -621,9 +627,10 @@ async def 批量移除群成员(
     通道, 错误 = _通道(chat_id, appid, 上下文)
     if 错误:
         return 错误
-    appid, http = 通道
+    appid, http, bot = 通道
     return await _执行批量移除(
         chat_id, appid, http, member_openids, add_to_member_blacklist, anchor_message_id=anchor_message_id,
+        固定机器人=bot, 校验通道=lambda: 消息记录._可用群资料通道表(上下文).get(appid) is http,
     )
 
 
@@ -649,7 +656,13 @@ async def 批量移除事件群成员(event, member_openids=None):
         return _错误("rate_limited", "操作过于频繁，请稍后重试", 429)
     # 在第一次 await 前领取；成功、超时与取消均保留，避免双事件重放 POST。
     _踢人事件记录[键] = 现在
-    return await _执行批量移除(chat_id, appid, http, member_openids, False)
+    bot = getattr(event, "bot", None)
+
+    def 同一事件():
+        return (事件客户端匹配(event, bot) and 获取QQ认证通道(bot) is http
+                and 群管功能.获取群号(event) == chat_id and 群管功能.获取当前消息编号(event) == 消息编号)
+
+    return await _执行批量移除(chat_id, appid, http, member_openids, False, 固定机器人=bot, 校验通道=同一事件)
 
 
 def _批量移除昵称快照(chat_id, appid, member_openids):
@@ -794,7 +807,9 @@ async def _提交移除(chat_id, appid, http, 请求体):
     return {"ok": True, "data": 数据}
 
 
-async def _执行批量移除(chat_id, appid, http, member_openids, add_to_member_blacklist, *, anchor_message_id=None):
+async def _执行批量移除(
+    chat_id, appid, http, member_openids, add_to_member_blacklist, *, 固定机器人, 校验通道, anchor_message_id=None,
+):
     固定数据库键 = 消息记录._群成员状态上下文()[1]
     固定令牌 = getattr(http, "_token", None)
     member_openids = list(member_openids)
@@ -805,9 +820,9 @@ async def _执行批量移除(chat_id, appid, http, member_openids, add_to_membe
         请求体["add_to_member_blacklist"] = True
 
     def 范围有效():
-        return (固定令牌 is not None and getattr(http, "_token", None) is 固定令牌
+        return (获取QQ认证通道(固定机器人) is http and 固定令牌 is not None and getattr(http, "_token", None) is 固定令牌
                 and str(getattr(固定令牌, "app_id", "")) == appid and not getattr(http, "is_sandbox", False)
-                and 消息记录._群成员状态上下文()[1] == 固定数据库键)
+                and 消息记录._群成员状态上下文()[1] == 固定数据库键 and 校验通道())
 
     async with _群写入锁.setdefault((appid, chat_id), asyncio.Lock()):
         if not 范围有效():
@@ -867,6 +882,7 @@ async def _执行批量移除(chat_id, appid, http, member_openids, add_to_membe
             联动结果 = await _移除后撤回消息(
                 chat_id, appid, http, member_openids, 确认时间, 固定数据库键,
                 固定令牌=固定令牌, 固定会话=固定会话, 清理代次=清理代次, anchor_message_id=anchor_message_id,
+                固定机器人=固定机器人, 校验通道=校验通道,
             )
         except asyncio.CancelledError:
             raise
@@ -910,7 +926,8 @@ def _联动撤回结果文案(汇总, 限制, 超时限数, 查询未完成, 有
 
 
 async def _移除后撤回消息(
-    chat_id, appid, http, member_openids, 确认时间, 固定数据库键, *, 固定令牌, 固定会话, 清理代次, anchor_message_id=None,
+    chat_id, appid, http, member_openids, 确认时间, 固定数据库键, *,
+    固定机器人, 固定令牌, 固定会话, 清理代次, 校验通道, anchor_message_id=None,
 ):
     """仅在移除已确认后处理本群目标成员；撤回失败不撤销移除结果。"""
     汇总 = {"selected": 0, "succeeded": 0, "failed": 0, "skipped": 0}
@@ -922,13 +939,12 @@ async def _移除后撤回消息(
     标记保存失败 = False
     查询未完成 = False
     超时限数 = 0
-    固定机器人 = SimpleNamespace(api=SimpleNamespace(_http=http))
 
     def 作用域仍有效():
         return 消息记录._群成员状态上下文()[1] == 固定数据库键
 
     def 撤回限制():
-        if not 作用域仍有效() or http._token is not 固定令牌 or http._session is not 固定会话:
+        if not 作用域仍有效() or not 校验通道() or http._token is not 固定令牌 or http._session is not 固定会话:
             return "scope_mismatch"
         if 消息记录.群消息清理代次(chat_id, appid) != 清理代次:
             return "history_changed"
@@ -993,6 +1009,7 @@ async def _移除后撤回消息(
     汇总["selected"] = len(待撤回)
     范围 = 群管功能.已核验群消息撤回范围(
         appid, chat_id, http, 固定令牌, 固定数据库键, 固定会话, 清理代次, frozenset(待撤回), time.monotonic(),
+        校验通道=校验通道,
     )
 
     被拒成员 = set()
@@ -1102,7 +1119,7 @@ async def 操作群黑名单(chat_id, appid="", op="", member_openids=None, 上�
     通道, 错误 = _通道(chat_id, appid, 上下文)
     if 错误:
         return 错误
-    appid, http = 通道
+    appid, http, _ = 通道
     async with _群写入锁.setdefault((appid, chat_id), asyncio.Lock()):
         try:
             结果 = await _请求(chat_id, appid, http, "blacklist_op", "POST", "/v2/groups/%s/member_blacklist" % chat_id,

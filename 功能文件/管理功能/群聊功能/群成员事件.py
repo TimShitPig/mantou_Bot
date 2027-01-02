@@ -15,9 +15,11 @@ import aiohttp
 from 功能文件.管理功能.基础功能.基础指令 import 帮助功能
 from 功能文件.管理功能.基础功能.插件运行 import 权限工具
 from 功能文件.管理功能.基础功能.QQ官方 import QQ官方频率限制
+from 功能文件.管理功能.基础功能.QQ官方.QQ官方资料通道 import 事件客户端匹配, 获取QQ认证通道
 from 功能文件.管理功能.基础功能.QQ官方.QQ官方错误 import (
     获取QQ官方错误码, 获取QQ官方异常说明, 提取QQ官方错误字段,
 )
+from 功能文件.管理功能.群聊功能 import 群管功能
 
 try:
     from astrbot.api import logger
@@ -39,6 +41,31 @@ def _读取字段(对象: Any, 字段名: str, 默认值: Any = None) -> Any:
     if isinstance(对象, dict):
         return 对象.get(字段名, 默认值)
     return getattr(对象, 字段名, 默认值)
+
+
+def _固定发送身份(event: Any):
+    """准备菜单、素材或好友链接期间，继续绑定同一接收客户端和会话。"""
+    bot = _读取字段(event, "bot")
+    http = 获取QQ认证通道(bot)
+    token = _读取字段(http, "_token")
+    appid = str(_读取字段(token, "app_id") or "")
+    if not 事件客户端匹配(event, bot) or not re.fullmatch(r"[0-9]{4,32}", appid):
+        return None
+    群号 = 帮助功能.获取群openid同步(event)
+    用户 = 帮助功能.获取用户openid同步(event)
+    消息 = _读取字段(event, "message_obj")
+    事件编号 = _读取字段(消息, "mantou_callback_event_id")
+
+    def 仍匹配() -> bool:
+        return (
+            事件客户端匹配(event, bot) and 获取QQ认证通道(bot) is http
+            and _读取字段(http, "_token") is token and str(_读取字段(token, "app_id")) == appid
+            and _读取字段(event, "message_obj") is 消息
+            and _读取字段(消息, "mantou_callback_event_id") == 事件编号
+            and 帮助功能.获取群openid同步(event) == 群号 and 帮助功能.获取用户openid同步(event) == 用户
+        )
+
+    return http, appid, 仍匹配
 
 
 def _提取群成员加入数据(event: Any) -> dict[str, Any] | None:
@@ -147,11 +174,11 @@ async def 处理使用教程回调(event: Any, 文本: str, 配置: Any = None) 
         return False
     from 功能文件.管理功能.基础功能.QQ官方 import QQ官方素材
 
-    http = _读取字段(_读取字段(_读取字段(event, "bot"), "api"), "_http")
-    appid = str(_读取字段(_读取字段(http, "_token"), "app_id", "") or "").strip()
-    if http is None or not re.fullmatch(r"[0-9]{4,32}", appid):
+    身份 = _固定发送身份(event)
+    if 身份 is None:
         logger.warning("QQ使用教程发送失败：stage=identity_missing")
         return True
+    http, appid, 仍匹配 = 身份
     原图目录 = Path(__file__).resolve().parents[2] / "页面功能" / "教程图片"
 
     def 读取原图() -> dict[str, bytes]:
@@ -173,9 +200,12 @@ async def 处理使用教程回调(event: Any, 文本: str, 配置: Any = None) 
         raise
     except OSError:
         logger.warning("QQ使用教程发送失败：stage=local_image")
-        await 帮助功能.发送QQ官方提及Markdown(event, "教程图片暂时无法发送，请稍后重试")
+        if 仍匹配():
+            await 帮助功能.发送QQ官方提及Markdown(event, "教程图片暂时无法发送，请稍后重试")
         return True
 
+    if not 仍匹配():
+        return True
     任务 = [asyncio.create_task(QQ官方素材.获取Markdown图片(http, appid, 原图[文件名]))
           for 文件名, _, _ in 教程图片规格]
     try:
@@ -200,9 +230,10 @@ async def 处理使用教程回调(event: Any, 文本: str, 配置: Any = None) 
                        异常.stage if isinstance(异常, QQ官方素材.QQ素材错误) else "local_material",
                        异常.status if isinstance(异常, QQ官方素材.QQ素材错误) and 异常.status is not None else "none",
                        异常.code if isinstance(异常, QQ官方素材.QQ素材错误) and 异常.code is not None else "none")
-        await 帮助功能.发送QQ官方提及Markdown(event, "教程图片暂时无法发送，请稍后重试")
+        if 仍匹配():
+            await 帮助功能.发送QQ官方提及Markdown(event, "教程图片暂时无法发送，请稍后重试")
         return True
-    if str(_读取字段(_读取字段(http, "_token"), "app_id", "") or "").strip() != appid:
+    if not 仍匹配():
         logger.warning("QQ使用教程发送失败：stage=identity_changed")
         return True
     素材地址 = {规格[0]: 资料["url"] for 规格, 资料 in zip(教程图片规格, 结果)}
@@ -262,17 +293,15 @@ async def _获取好友邀请链接(event: Any, *, 公开菜单: bool = False) -
                     标识 = _读取字段(资料, 字段)
                     if 标识 not in (None, "") and 标识 != 群号:
                         return ""
-        http = _读取字段(_读取字段(_读取字段(event, "bot"), "api"), "_http")
-        if http is None or getattr(http, "is_sandbox", False):
+        身份 = _固定发送身份(event)
+        if 身份 is None:
             return ""
-        appid = str(getattr(getattr(http, "_token", None), "app_id", ""))
-        if not re.fullmatch(r"[0-9]{4,32}", appid):
+        http, appid, 仍匹配 = 身份
+        if getattr(http, "is_sandbox", False):
             return ""
 
         def 身份一致() -> bool:
-            return (not getattr(http, "is_sandbox", False)
-                    and str(getattr(getattr(http, "_token", None), "app_id", "")) == appid
-                    and _读取字段(_读取字段(_读取字段(event, "bot"), "api"), "_http") is http)
+            return not getattr(http, "is_sandbox", False) and 仍匹配()
 
         async def 请求链接() -> str:
             nonlocal 阶段, HTTP状态
@@ -420,7 +449,8 @@ def _是否仅提及机器人(event: Any) -> bool:
         if not isinstance(正文, str):
             return False
         for 标识 in 自身标识:
-            正文 = re.sub(r"<@!?" + re.escape(标识) + r">", "", 正文)
+            编号 = re.escape(标识)
+            正文 = re.sub(rf'<@!?{编号}>|<qqbot-at-user\s+id="{编号}"\s*/>', "", 正文)
         if 正文.strip():
             return False
     方法 = _读取字段(event, "get_messages")
@@ -458,10 +488,12 @@ async def 处理公开帮助入口(event: Any, 命令文本: str, 配置: Any = 
             return False
     elif not _是否仅提及机器人(event):
         return False
+    身份 = _固定发送身份(event)
+    if 身份 is None:
+        return True
+    _, appid, 仍匹配 = 身份
     消息ID = _获取事件标识(event, "get_message_id", "message_id")
     if 消息ID:
-        http = _读取字段(_读取字段(_读取字段(event, "bot"), "api"), "_http")
-        appid = _读取字段(_读取字段(http, "_token"), "app_id", "")
         群号 = 帮助功能.获取群openid同步(event)
         用户 = 帮助功能.获取用户openid同步(event)
         键 = (str(appid), "group" if 群号 else "private", 群号 or 用户, 用户, 消息ID)
@@ -475,6 +507,8 @@ async def 处理公开帮助入口(event: Any, 命令文本: str, 配置: Any = 
             _公开帮助已处理.pop(next(iter(_公开帮助已处理)))
         _公开帮助已处理[键] = 当前
     好友邀请链接 = await _获取好友邀请链接(event, 公开菜单=True)
+    if not 仍匹配():
+        return True
     提示 = "点击下方按钮查看下载方法或添加机器人。" if 好友邀请链接 else "点击下方按钮查看下载方法。"
     await 帮助功能.发送Markdown键盘消息(
         event, 提示,
@@ -487,16 +521,19 @@ async def _发送欢迎消息(
     event: Any, 成员openid: str, *, 被动事件ID: str | None = None,
 ) -> bool:
     from 功能文件.管理功能.基础功能.消息管理 import 消息记录
-    from 功能文件.管理功能.群聊功能 import 群管功能
 
     群号 = 帮助功能.获取群openid同步(event).strip()
     事件数据 = _提取群成员加入数据(event)
     if not 群号 or (事件数据 is not None and str(事件数据.get("group_openid") or "").strip() != 群号):
         return False
+    身份 = _固定发送身份(event)
+    if 身份 is None:
+        return False
+    _, _, 仍匹配 = 身份
     配置 = 消息记录.当前插件配置
     版本 = 群管功能.进群欢迎设置版本
     try:
-        if not await asyncio.to_thread(群管功能.读取进群欢迎开关, 配置, 群号):
+        if not await asyncio.to_thread(群管功能.读取进群欢迎开关, 配置, 群号) or not 仍匹配():
             return False
         好友邀请链接 = await _获取好友邀请链接(event)
         # 等待 QQ 返回期间可能已关闭欢迎。只在设置变更时复核，避免每次都读两次库。
@@ -506,7 +543,7 @@ async def _发送欢迎消息(
     except Exception as exc:
         logger.warning("本次进群欢迎已跳过：错误类型=%s", type(exc).__name__)
         return False
-    if 配置 is not 消息记录.当前插件配置 or 帮助功能.获取群openid同步(event).strip() != 群号:
+    if 配置 is not 消息记录.当前插件配置 or not 仍匹配():
         return False
     文本 = "\n".join(
         [
